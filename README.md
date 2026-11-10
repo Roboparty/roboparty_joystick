@@ -71,7 +71,7 @@ Use the Obtainium badge above or open the latest GitHub Release. Tagged CI build
 
 ### OTA Self-Update
 - **Version check**: query the separate OTA service over UDP
-- **HTTP download**: APK download with progress display and MD5 verification
+- **HTTP download**: APK download with progress display and SHA-256 verification (legacy MD5 fallback)
 - **System installer**: invokes the system installer via FileProvider
 - **Independent config**: OTA server address is configurable separately
 

@@ -31,6 +31,7 @@ data class OtaVersionCheckResponse(
     @SerialName("latest_version") val latestVersion: String? = null,
     @SerialName("download_url") val downloadUrl: String? = null,
     @SerialName("file_size") val fileSize: Long? = null,
+    @SerialName("sha256") val sha256: String? = null,
     @SerialName("md5") val md5: String? = null,
     @SerialName("changelog") val changelog: String? = null
 )

@@ -85,6 +85,7 @@ class OtaManager(
             latestVersion = null,
             downloadUrl = null,
             fileSize = null,
+            sha256 = null,
             md5 = null,
             changelog = null,
             isDownloadComplete = false,
@@ -126,6 +127,7 @@ class OtaManager(
                     latestVersion = response.latestVersion,
                     downloadUrl = response.downloadUrl,
                     fileSize = response.fileSize,
+                    sha256 = response.sha256,
                     md5 = response.md5,
                     changelog = response.changelog
                 )
@@ -217,9 +219,23 @@ class OtaManager(
 
                 Log.d(TAG, "APK download complete: $downloadedBytes bytes")
 
-                // MD5 校验
+                // 优先 SHA-256；旧服务器仍可回退 MD5。
+                val expectedSha256 = _otaState.value.sha256
                 val expectedMd5 = _otaState.value.md5
-                if (!expectedMd5.isNullOrEmpty()) {
+                if (!expectedSha256.isNullOrEmpty()) {
+                    val actualSha256 = calculateSha256(outputFile)
+                    if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                        Log.e(TAG, "SHA-256 mismatch: expected=$expectedSha256, actual=$actualSha256")
+                        _otaState.value = _otaState.value.copy(
+                            isDownloading = false,
+                            downloadError = "文件校验失败，请重新下载"
+                        )
+                        outputFile.delete()
+                        return@withContext
+                    }
+                    Log.d(TAG, "SHA-256 verified: $actualSha256")
+                } else if (!expectedMd5.isNullOrEmpty()) {
+                    Log.w(TAG, "OTA server returned legacy MD5; prefer SHA-256")
                     val actualMd5 = calculateMd5(outputFile)
                     if (actualMd5 != expectedMd5) {
                         Log.e(TAG, "MD5 mismatch: expected=$expectedMd5, actual=$actualMd5")
@@ -308,7 +324,22 @@ class OtaManager(
     }
 
     /**
-     * 计算文件的 MD5 值
+     * 计算文件的 SHA-256 值
+     */
+    private fun calculateSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { inputStream ->
+            val buffer = ByteArray(BUFFER_SIZE)
+            var bytesRead: Int
+            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                digest.update(buffer, 0, bytesRead)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * 计算文件的 MD5 值（旧服务器兼容）
      */
     private fun calculateMd5(file: File): String {
         val digest = MessageDigest.getInstance("MD5")

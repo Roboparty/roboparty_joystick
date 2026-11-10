@@ -79,6 +79,11 @@ jobs:
           RELEASE_KEY_PASSWORD=${KEY_PASS}
           EOF
 
+      - name: Unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon
+
       - name: Build APKs
         run: |
           chmod +x gradlew

@@ -23,7 +23,9 @@ data class OtaState(
     val downloadUrl: String? = null,
     /** 文件大小（字节） */
     val fileSize: Long? = null,
-    /** 文件 MD5 校验值 */
+    /** 文件 SHA-256 校验值（优先） */
+    val sha256: String? = null,
+    /** 文件 MD5 校验值（旧服务器兼容） */
     val md5: String? = null,
     /** 更新日志 */
     val changelog: String? = null,
