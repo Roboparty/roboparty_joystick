@@ -1,6 +1,6 @@
 {
   "control": {
-    "host": "10.43.21.32",
+    "host": "192.168.12.1",
     "port": 9000,
     "tls": true
   },
@@ -22,9 +22,9 @@
     "reconnect_max_count": 5
   },
   "ota": {
-    "host": "10.43.21.32",
+    "host": "192.168.12.1",
     "port": 9001,
     "timeout_ms": 5000,
-    "http_base_url": "http://10.43.21.32:8080/releases"
+    "http_base_url": "http://192.168.12.1:8080/releases"
   }
 }
