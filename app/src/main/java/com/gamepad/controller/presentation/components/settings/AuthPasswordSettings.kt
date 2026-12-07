@@ -18,6 +18,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +58,22 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
     var pairStatus by remember { mutableStateOf("") }
     var appKeyId by remember { mutableStateOf(appKeyStore.appKeyId()) }
     var showClearBindingDialog by remember { mutableStateOf(false) }
+
+    // 现场联调：adb push pair_uri.txt 后自动填入配对 URI。
+    LaunchedEffect(Unit) {
+        try {
+            val candidates = listOf(
+                java.io.File(context.filesDir, "pair_uri.txt"),
+                java.io.File(context.getExternalFilesDir(null), "pair_uri.txt")
+            )
+            val f = candidates.firstOrNull { it.isFile }
+            if (f != null) {
+                pairUri = f.readText().trim()
+                pairStatus = "已读取 pair_uri.txt，请点击配对"
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     val scanLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
