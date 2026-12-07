@@ -350,6 +350,18 @@ class RobotControlViewModel @Inject constructor(
             )
         } else if (input.isButtonEvent) {
             val button = input.button!!
+            val pressed = if (input.isActionDown) {
+                _uiState.value.pressedButtons + button
+            } else {
+                _uiState.value.pressedButtons - button
+            }
+            _uiState.value = _uiState.value.copy(
+                pressedButtons = pressed,
+                lastKeyCode = input.keyCode,
+                lastKeySource = input.keySource,
+                lastKeyAction = input.keyAction,
+                lastKeyButton = button
+            )
             if (input.isActionDown) {
                 sendIntent(UiIntent.ButtonPressed(input.deviceId, button))
             } else {

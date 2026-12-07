@@ -196,11 +196,13 @@ class GamepadInputManager @Inject constructor(
         when (event.action) {
             KeyEvent.ACTION_DOWN -> {
                 if (event.repeatCount == 0) {
-                    emitInput(deviceId, button = button, isActionDown = true)
+                    emitInput(deviceId, button = button, isActionDown = true,
+                              keyCode = event.keyCode, keySource = event.source, keyAction = event.action)
                 }
             }
             KeyEvent.ACTION_UP -> {
-                emitInput(deviceId, button = button, isActionDown = false)
+                emitInput(deviceId, button = button, isActionDown = false,
+                          keyCode = event.keyCode, keySource = event.source, keyAction = event.action)
             }
         }
         return true
@@ -332,14 +334,20 @@ class GamepadInputManager @Inject constructor(
         deviceId: Int,
         axes: AxesState = AxesState.ZERO,
         button: GamepadButton? = null,
-        isActionDown: Boolean = false
+        isActionDown: Boolean = false,
+        keyCode: Int = -1,
+        keySource: Int = -1,
+        keyAction: Int = -1
     ) {
         val input = RawInput(
             deviceId = deviceId,
             axes = axes,
             button = button,
             isActionDown = isActionDown,
-            eventTime = System.currentTimeMillis()
+            eventTime = System.currentTimeMillis(),
+            keyCode = keyCode,
+            keySource = keySource,
+            keyAction = keyAction
         )
         // 同步回调
         inputCallback?.invoke(input)

@@ -22,7 +22,11 @@ data class RawInput(
     val axes: AxesState = AxesState.ZERO,
     val button: GamepadButton? = null,
     val isActionDown: Boolean = false,
-    val eventTime: Long = System.currentTimeMillis()
+    val eventTime: Long = System.currentTimeMillis(),
+    /** 原始 KeyEvent 信息，供输入调试浮层使用。 */
+    val keyCode: Int = -1,
+    val keySource: Int = -1,
+    val keyAction: Int = -1
 ) {
     /** 是否为摇杆/轴事件（含归零） */
     val isAxisEvent: Boolean get() = button == null

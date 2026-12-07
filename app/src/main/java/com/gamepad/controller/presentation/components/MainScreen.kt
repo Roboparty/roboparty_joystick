@@ -247,6 +247,16 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                         .padding(bottom = 19.dp)
                 )
             }
+
+            // ---- 输入调试浮层（不遮挡设置/技能等面板） ----
+            if (!showSettings && !showNotification && !showSkillLibrary && !showCard && !showConnectionDialog) {
+                DebugInputOverlay(
+                    uiState = uiState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 16.dp)
+                )
+            }
         }
 
         // ---- 弹出卡片（全屏遮罩 + 模糊背景） ----

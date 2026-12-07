@@ -9,6 +9,7 @@ import com.gamepad.controller.data.model.ImuData
 import com.gamepad.controller.data.model.MotorStatus
 import com.gamepad.controller.data.model.MotorStatusResponse
 import com.gamepad.controller.data.model.enums.ConnectionStatus
+import com.gamepad.controller.data.model.enums.GamepadButton
 import com.gamepad.controller.domain.model.OtaState
 
 /**
@@ -58,6 +59,11 @@ data class UiState(
     // 模拟扳机（0~1，0=松开）
     val leftTrigger: Float = 0f,
     val rightTrigger: Float = 0f,
+    val pressedButtons: Set<GamepadButton> = emptySet(),
+    val lastKeyCode: Int = -1,
+    val lastKeySource: Int = -1,
+    val lastKeyAction: Int = -1,
+    val lastKeyButton: GamepadButton? = null,
     // 电机状态
     val motors: List<MotorStatus> = emptyList(),
     val motorCount: Int = 0,
