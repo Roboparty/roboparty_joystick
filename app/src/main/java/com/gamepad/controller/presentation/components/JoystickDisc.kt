@@ -3,10 +3,12 @@
 
 package com.gamepad.controller.presentation.components
 
+import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import com.gamepad.controller.data.service.StickLatencyProbe
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -28,18 +30,20 @@ import kotlin.math.sqrt
  * - 实时反映手柄摇杆位置（stickX, stickY）
  * - 触屏拖拽圆盘可发送摇杆控制（onMove / onRelease）
  *
- * @param stickX 左摇杆 X 轴（-1=左, 1=右）
+ * @param stickX 左摇杆 X 轴（-1=左, 1=右）；用 lambda 是为了在绘制阶段才读值，
+ *               值变化只触发重绘，不触发重组
  * @param stickY 左摇杆 Y 轴（-1=上, 1=下）
  * @param onMove 触屏拖拽回调 (x, y) 范围 -1~1
  * @param onRelease 触屏释放回调
  */
 @Composable
 fun JoystickDisc(
-    stickX: Float,
-    stickY: Float,
+    stickX: () -> Float,
+    stickY: () -> Float,
     onMove: (Float, Float) -> Unit = { _, _ -> },
     onRelease: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    label: String = ""
 ) {
     val activeColor = Color(0xFF2D7FF9)
     val trackColor = Color(0xFFE2E8F0)
@@ -133,10 +137,12 @@ fun JoystickDisc(
 
         // ---- 滑块 ----
         val maxDist = radius - knobRadius
-        val clampedX = stickX.coerceIn(-1f, 1f)
-        val clampedY = stickY.coerceIn(-1f, 1f)
+        val clampedX = stickX().coerceIn(-1f, 1f)
+        val clampedY = stickY().coerceIn(-1f, 1f)
         val knobCx = cx + clampedX * maxDist
         val knobCy = cy + clampedY * maxDist
+
+        StickLatencyProbe.onDraw(label, clampedX, clampedY)?.let { Log.d("StickLatency", it) }
 
         // 滑块阴影
         drawCircle(

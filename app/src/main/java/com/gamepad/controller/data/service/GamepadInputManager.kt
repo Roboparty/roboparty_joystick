@@ -224,6 +224,8 @@ class GamepadInputManager @Inject constructor(
             !event.isFromSource(InputDevice.SOURCE_GAMEPAD)
         ) return false
 
+        StickLatencyProbe.onMotionEvent(event.eventTime)
+
         val deviceId = event.deviceId
         ensureDevice(deviceId, event.device)
         val profile = deviceRegistry[deviceId] ?: return false

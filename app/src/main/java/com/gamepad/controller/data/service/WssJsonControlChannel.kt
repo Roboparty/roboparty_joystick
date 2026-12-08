@@ -85,7 +85,7 @@ class WssJsonControlChannel(
     private var targetPort = 0
     private var pendingPairingHost = ""
     private var targetTlsPin = ""
-    private var webSocket: WebSocket? = null
+    @Volatile private var webSocket: WebSocket? = null
     private var client: OkHttpClient? = null
     private var authCompletable = CompletableDeferred<Boolean>()
     private var leaseCompletable = CompletableDeferred<Boolean>()

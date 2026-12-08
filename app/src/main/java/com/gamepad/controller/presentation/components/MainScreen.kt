@@ -85,11 +85,13 @@ fun MainScreen(viewModel: RobotControlViewModel) {
             contentScale = ContentScale.Crop
         )
 
-        // ---- 主内容（卡片弹出时添加模糊效果） ----
+        // ---- 主内容（卡片弹出时才挂模糊层，平时不建离屏图层） ----
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .blur(if (showCard) 20.dp else 0.dp)
+            modifier = if (showCard) {
+                Modifier.fillMaxSize().blur(20.dp)
+            } else {
+                Modifier.fillMaxSize()
+            }
         ) {
             // 主内容列
             Column(
@@ -148,14 +150,15 @@ fun MainScreen(viewModel: RobotControlViewModel) {
 
             // ---- 左下角：左摇杆圆盘（触屏 + 手柄双向） ----
             JoystickDisc(
-                stickX = uiState.stickX,
-                stickY = uiState.stickY,
+                stickX = { viewModel.sticks.leftX },
+                stickY = { viewModel.sticks.leftY },
                 onMove = { x, y -> viewModel.onJoystickTouchMove(x, y) },
                 onRelease = { viewModel.onJoystickTouchRelease() },
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = 24.dp, bottom = 24.dp)
-                    .size(200.dp)
+                    .size(200.dp),
+                label = "L"
             )
 
             // ---- 右侧上部：全部技能 ----
@@ -167,14 +170,15 @@ fun MainScreen(viewModel: RobotControlViewModel) {
 
             // ---- 右下角：右摇杆圆盘 ----
             JoystickDisc(
-                stickX = uiState.rightStickX,
-                stickY = uiState.rightStickY,
+                stickX = { viewModel.sticks.rightX },
+                stickY = { viewModel.sticks.rightY },
                 onMove = { x, y -> viewModel.onRightJoystickTouchMove(x, y) },
                 onRelease = { viewModel.onRightJoystickTouchRelease() },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 24.dp, bottom = 24.dp)
-                    .size(120.dp)
+                    .size(120.dp),
+                label = "R"
             )
 
             // ---- 右下角：悬浮球 ----
@@ -213,12 +217,13 @@ fun MainScreen(viewModel: RobotControlViewModel) {
 
             // ---- 通知面板（屏幕下半部分） ----
             if (showNotification) {
+                val telemetry by viewModel.telemetry.collectAsState()
                 NotificationPanel(
                     onBack = { showNotification = false },
                     onRefresh = { /* TODO: 请求最新的电池数据 */ },
-                    batteryData = uiState.batteryData,
-                    imuData = uiState.imuData,
-                    motors = uiState.motors,
+                    batteryData = telemetry.batteryData,
+                    imuData = telemetry.imuData,
+                    motors = telemetry.motors,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 19.dp)
@@ -261,6 +266,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
 
         // ---- 弹出卡片（全屏遮罩 + 模糊背景） ----
         if (showCard) {
+            val telemetry by viewModel.telemetry.collectAsState()
             FloatingCard(
                 onDismiss = { showCard = false },
                 isEstopping = uiState.isEstopping,
@@ -269,8 +275,8 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                     if (enabled) viewModel.sendIntent(UiIntent.Estop)
                     else viewModel.sendIntent(UiIntent.EstopRelease)
                 },
-                motors = uiState.motors,
-                imuData = uiState.imuData
+                motors = telemetry.motors,
+                imuData = telemetry.imuData
             )
         }
 

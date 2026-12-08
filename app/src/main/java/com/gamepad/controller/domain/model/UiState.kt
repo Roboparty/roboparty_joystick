@@ -3,14 +3,10 @@
 
 package com.gamepad.controller.domain.model
 
-import com.gamepad.controller.data.model.BatteryData
+import androidx.compose.runtime.Immutable
 import com.gamepad.controller.data.model.DeviceIdentity
-import com.gamepad.controller.data.model.ImuData
-import com.gamepad.controller.data.model.MotorStatus
-import com.gamepad.controller.data.model.MotorStatusResponse
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.model.enums.GamepadButton
-import com.gamepad.controller.domain.model.OtaState
 
 /**
  * 姿态模式
@@ -34,7 +30,11 @@ enum class EstopStatus(val label: String, val description: String) {
 
 /**
  * UI 唯一可信状态（MVI 架构）
+ *
+ * 只放低频状态。摇杆位置在 [com.gamepad.controller.presentation.state.StickState]，
+ * 遥测在 [TelemetryState] —— 它们更新频率高，混进来会让整屏反复重组。
  */
+@Immutable
 data class UiState(
     val connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
     val activeDeviceId: Int = -1,
@@ -50,27 +50,11 @@ data class UiState(
     val serverPort: Int = 9000,
     // 姿态
     val posture: PostureMode = PostureMode.STAND,
-    // 左摇杆实时位置（-1~1）
-    val stickX: Float = 0f,
-    val stickY: Float = 0f,
-    // 右摇杆实时位置（-1~1）
-    val rightStickX: Float = 0f,
-    val rightStickY: Float = 0f,
-    // 模拟扳机（0~1，0=松开）
-    val leftTrigger: Float = 0f,
-    val rightTrigger: Float = 0f,
     val pressedButtons: Set<GamepadButton> = emptySet(),
     val lastKeyCode: Int = -1,
     val lastKeySource: Int = -1,
     val lastKeyAction: Int = -1,
     val lastKeyButton: GamepadButton? = null,
-    // 电机状态
-    val motors: List<MotorStatus> = emptyList(),
-    val motorCount: Int = 0,
-    // IMU 数据
-    val imuData: ImuData? = null,
-    // BMS 电池数据
-    val batteryData: BatteryData? = null,
     // OTA 更新状态
     val otaState: OtaState = OtaState()
 ) {

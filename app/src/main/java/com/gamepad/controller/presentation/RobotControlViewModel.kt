@@ -3,6 +3,8 @@
 
 package com.gamepad.controller.presentation
 
+import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,31 +14,43 @@ import com.gamepad.controller.data.model.ImuData
 import com.gamepad.controller.data.model.MotorStatusResponse
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.model.enums.GamepadButton
-import com.gamepad.controller.data.model.packet.AxesState
 import com.gamepad.controller.data.model.packet.ControlPacket
 import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.ReliableActionSender
+import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.data.service.WssJsonControlChannel
 import com.gamepad.controller.domain.model.ActionRequestState
+import com.gamepad.controller.domain.model.ControlSnapshot
 import com.gamepad.controller.domain.model.EstopStatus
 import com.gamepad.controller.domain.model.PostureMode
 import com.gamepad.controller.domain.model.RawInput
+import com.gamepad.controller.domain.model.TelemetryState
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.domain.model.UiState
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.domain.service.GamepadInputService
-import android.content.Context
+import com.gamepad.controller.presentation.state.StickState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.sample
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 
 /**
@@ -70,13 +84,29 @@ class RobotControlViewModel @Inject constructor(
     )
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
+    /** 摇杆实时位置：UI 在绘制阶段直读，更新不触发重组 */
+    val sticks = StickState()
+
+    private val _telemetry = MutableStateFlow(TelemetryState())
+    val telemetry: StateFlow<TelemetryState> = _telemetry.asStateFlow()
+
     // ==================== 内部状态 ====================
 
-    /** 按键状态表：GamepadButton → 是否按下 */
-    private val buttonStates = mutableMapOf<GamepadButton, Boolean>()
+    /** 主线程写、控制线程读的输入快照，整体替换，不做逐字段共享 */
+    private val controlSnapshot = AtomicReference(ControlSnapshot())
 
     private var seqCounter = 0L
     private var controlSendJob: Job? = null
+
+    /**
+     * 控制线程：组包、JSON 编码、WSS 发送全部离开主线程。
+     * 主线程卡顿不再拖慢机器人控制，反之亦然。
+     */
+    private val controlDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "robot-control").apply { priority = Thread.NORM_PRIORITY + 1 }
+    }.asCoroutineDispatcher()
+
+    private val controlScope = CoroutineScope(SupervisorJob() + controlDispatcher)
 
     // ==================== 技能动作 ====================
 
@@ -170,7 +200,7 @@ class RobotControlViewModel @Inject constructor(
      * 处理电池数据
      */
     fun handleBatteryData(batteryData: BatteryData) {
-        _uiState.value = _uiState.value.copy(batteryData = batteryData)
+        _telemetry.update { it.copy(batteryData = batteryData) }
         Log.d(TAG, "Battery data: voltage=${batteryData.voltage}V, soc=${batteryData.soc}%, temp=${batteryData.temp}°C")
     }
 
@@ -178,7 +208,7 @@ class RobotControlViewModel @Inject constructor(
      * 处理 IMU 数据
      */
     fun handleImuData(imuData: ImuData) {
-        _uiState.value = _uiState.value.copy(imuData = imuData)
+        _telemetry.update { it.copy(imuData = imuData) }
         Log.d(TAG, "IMU data: pitch=${imuData.euler.pitch}°, roll=${imuData.euler.roll}°, yaw=${imuData.euler.yaw}°")
     }
 
@@ -187,10 +217,9 @@ class RobotControlViewModel @Inject constructor(
      */
     fun handleMotorData(motorResponse: MotorStatusResponse) {
         val motors = motorResponse.toMotorStatusList()
-        _uiState.value = _uiState.value.copy(
-            motors = motors,
-            motorCount = motorResponse.motorCount
-        )
+        _telemetry.update {
+            it.copy(motors = motors, motorCount = motorResponse.motorCount)
+        }
         Log.d(TAG, "Motor data: ${motorResponse.motorCount} motors")
     }
 
@@ -253,10 +282,12 @@ class RobotControlViewModel @Inject constructor(
 
     private fun setupControlLoop() {
         val intervalMs = 1000L / config.controlParams.sendFrequencyHz
-        controlSendJob = viewModelScope.launch {
-            while (true) {
+        controlSendJob = controlScope.launch {
+            while (isActive) {
+                val start = SystemClock.uptimeMillis()
                 sendControlPacket()
-                kotlinx.coroutines.delay(intervalMs)
+                val spent = SystemClock.uptimeMillis() - start
+                delay((intervalMs - spent).coerceAtLeast(0L))
             }
         }
     }
@@ -340,14 +371,10 @@ class RobotControlViewModel @Inject constructor(
 
     private fun handleRawInput(input: RawInput) {
         if (input.isAxisEvent) {
-            _uiState.value = _uiState.value.copy(
-                stickX = input.axes.lx,
-                stickY = input.axes.ly,
-                rightStickX = input.axes.rx,
-                rightStickY = input.axes.ry,
-                leftTrigger = input.axes.lt,
-                rightTrigger = input.axes.rt
-            )
+            // 只写两处：绘制用的 Compose 状态 + 控制线程读的快照
+            sticks.applyAxes(input.axes)
+            controlSnapshot.set(ControlSnapshot(input.axes, controlSnapshot.get().buttons))
+            StickLatencyProbe.onStateApplied()
         } else if (input.isButtonEvent) {
             val button = input.button!!
             val pressed = if (input.isActionDown) {
@@ -362,21 +389,16 @@ class RobotControlViewModel @Inject constructor(
                 lastKeyAction = input.keyAction,
                 lastKeyButton = button
             )
-            if (input.isActionDown) {
-                sendIntent(UiIntent.ButtonPressed(input.deviceId, button))
-            } else {
-                sendIntent(UiIntent.ButtonReleased(input.deviceId, button))
-            }
+            controlSnapshot.updateAndGet { it.copy(buttons = pressed) }
         }
     }
 
     private fun handleButtonPressed(intent: UiIntent.ButtonPressed) {
-        buttonStates[intent.button] = true
         Log.d(TAG, "Button pressed: ${intent.button}")
     }
 
     private fun handleButtonReleased(intent: UiIntent.ButtonReleased) {
-        buttonStates[intent.button] = false
+        // 状态已在 controlSnapshot 中同步，这里只保留分发入口
     }
 
     private fun handleDeviceChanged(intent: UiIntent.DeviceChanged) {
@@ -404,21 +426,25 @@ class RobotControlViewModel @Inject constructor(
     fun onJoystickTouchMove(x: Float, y: Float) {
         val nx = x.coerceIn(-1f, 1f)
         val ny = y.coerceIn(-1f, 1f)
-        _uiState.value = _uiState.value.copy(stickX = nx, stickY = ny)
+        sticks.setLeft(nx, ny)
+        controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(lx = nx, ly = ny)) }
     }
 
     fun onJoystickTouchRelease() {
-        _uiState.value = _uiState.value.copy(stickX = 0f, stickY = 0f)
+        sticks.setLeft(0f, 0f)
+        controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(lx = 0f, ly = 0f)) }
     }
 
     fun onRightJoystickTouchMove(x: Float, y: Float) {
         val nx = x.coerceIn(-1f, 1f)
         val ny = y.coerceIn(-1f, 1f)
-        _uiState.value = _uiState.value.copy(rightStickX = nx, rightStickY = ny)
+        sticks.setRight(nx, ny)
+        controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(rx = nx, ry = ny)) }
     }
 
     fun onRightJoystickTouchRelease() {
-        _uiState.value = _uiState.value.copy(rightStickX = 0f, rightStickY = 0f)
+        sticks.setRight(0f, 0f)
+        controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(rx = 0f, ry = 0f)) }
     }
 
     // ==================== 连接管理 ====================
@@ -477,11 +503,14 @@ class RobotControlViewModel @Inject constructor(
      * }
      */
     private fun sendControlPacket() {
-        if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) return
-        if (_uiState.value.isEstopping) return
-
-        // 直接从 uiState 读取最新值
         val state = _uiState.value
+        if (state.connectionStatus != ConnectionStatus.CONNECTED) return
+        if (state.isEstopping) return
+
+        // 控制线程只读快照，不与主线程逐字段共享
+        val snapshot = controlSnapshot.get()
+        val axes = snapshot.axes
+        val pressed = snapshot.buttons
 
         // 截断为小数点后3位，减少数据传输量
         fun Float.truncate3(): Float = (Math.round(this * 1000) / 1000f)
@@ -489,25 +518,25 @@ class RobotControlViewModel @Inject constructor(
         val packet = ControlPacket(
             timestamp = System.currentTimeMillis(),
             sequence = ++seqCounter,
-            leftStickX = state.stickX.truncate3(),
-            leftStickY = state.stickY.truncate3(),
+            leftStickX = axes.lx.truncate3(),
+            leftStickY = axes.ly.truncate3(),
             // 左摇杆 X/Y 都取负，修正 RX/RY 方向。
-            rightStickX = (-state.stickX).truncate3(),
-            rightStickY = (-state.stickY).truncate3(),
-            btnA = buttonStates[GamepadButton.A] == true,
-            btnB = buttonStates[GamepadButton.B] == true,
-            btnX = buttonStates[GamepadButton.X] == true,
-            btnY = buttonStates[GamepadButton.Y] == true,
-            btnLb = buttonStates[GamepadButton.LB] == true,
-            btnRb = buttonStates[GamepadButton.RB] == true,
-            btnLt = buttonStates[GamepadButton.LT] == true,
-            btnRt = buttonStates[GamepadButton.RT] == true,
-            lt = state.leftTrigger.truncate3(),
-            rt = state.rightTrigger.truncate3(),
-            dpadUp = buttonStates[GamepadButton.DPAD_UP] == true,
-            dpadDown = buttonStates[GamepadButton.DPAD_DOWN] == true,
-            dpadLeft = buttonStates[GamepadButton.DPAD_LEFT] == true,
-            dpadRight = buttonStates[GamepadButton.DPAD_RIGHT] == true
+            rightStickX = (-axes.lx).truncate3(),
+            rightStickY = (-axes.ly).truncate3(),
+            btnA = GamepadButton.A in pressed,
+            btnB = GamepadButton.B in pressed,
+            btnX = GamepadButton.X in pressed,
+            btnY = GamepadButton.Y in pressed,
+            btnLb = GamepadButton.LB in pressed,
+            btnRb = GamepadButton.RB in pressed,
+            btnLt = GamepadButton.LT in pressed,
+            btnRt = GamepadButton.RT in pressed,
+            lt = axes.lt.truncate3(),
+            rt = axes.rt.truncate3(),
+            dpadUp = GamepadButton.DPAD_UP in pressed,
+            dpadDown = GamepadButton.DPAD_DOWN in pressed,
+            dpadLeft = GamepadButton.DPAD_LEFT in pressed,
+            dpadRight = GamepadButton.DPAD_RIGHT in pressed
         )
 
         Log.d(TAG, "Sending ${packet.type} packet, seq=${packet.sequence}")
@@ -569,9 +598,9 @@ class RobotControlViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
         controlSendJob?.cancel()
-        viewModelScope.launch {
-            controlChannel.disconnect()
-        }
+        controlScope.cancel()
+        controlDispatcher.close()
+        controlChannel.disconnect()
         // 解除单例持有的 ViewModel 引用，防止内存泄漏
         (gamepadInputService as? GamepadInputManager)?.setInputCallback(null)
         gamepadInputService.stopListening()
