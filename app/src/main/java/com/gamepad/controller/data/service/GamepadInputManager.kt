@@ -41,7 +41,6 @@ class GamepadInputManager @Inject constructor(
 ) : GamepadInputService, InputManager.InputDeviceListener {
 
     companion object {
-        private const val TAG = "GamepadInput"
         /** 归零阈值 — 当摇杆值非常接近中心时，强制归零 */
         private const val ZERO_THRESHOLD = 0.1f
     }
@@ -63,8 +62,8 @@ class GamepadInputManager @Inject constructor(
 
     private var deviceChangeListener: GamepadInputService.DeviceChangeListener? = null
 
-    /** 上一帧 HAT 轴对应的方向键（用于检测状态变化） */
-    private var lastHatButtons = emptySet<GamepadButton>()
+    /** 每个设备上一帧 HAT 方向键，用于检测变化 */
+    private val lastHatButtons = mutableMapOf<Int, Set<GamepadButton>>()
 
     // ==================== GamepadInputService 实现 ====================
 
@@ -84,6 +83,7 @@ class GamepadInputManager @Inject constructor(
     override fun stopListening() {
         inputManager.unregisterInputDeviceListener(this)
         deviceRegistry.clear()
+        lastHatButtons.clear()
         _activeDevice.value = null
     }
 
@@ -103,11 +103,18 @@ class GamepadInputManager @Inject constructor(
     }
 
     private fun isGamepad(device: InputDevice): Boolean {
+        // 虚拟键盘（deviceId = -1）也带 DPAD source，不能当手柄注册。
+        if (device.isVirtual) return false
         val sources = device.sources
         return (sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD) ||
                 (sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK) ||
                 (sources and InputDevice.SOURCE_DPAD == InputDevice.SOURCE_DPAD)
     }
+
+    /** 设备是否暴露了该轴，用于 LTRIGGER/RTRIGGER 与 BRAKE/GAS 的回退判断。 */
+    private fun InputDevice.hasAxis(axis: Int): Boolean =
+        getMotionRange(axis, InputDevice.SOURCE_JOYSTICK) != null ||
+                getMotionRange(axis, InputDevice.SOURCE_GAMEPAD) != null
 
     private fun addDevice(device: InputDevice) {
         val profile = DeviceProfile(
@@ -156,6 +163,7 @@ class GamepadInputManager @Inject constructor(
     }
 
     override fun onInputDeviceRemoved(deviceId: Int) {
+        lastHatButtons.remove(deviceId)
         val removed = deviceRegistry.remove(deviceId)
         if (removed != null) {
             deviceChangeListener?.onDeviceRemoved(deviceId)
@@ -222,12 +230,28 @@ class GamepadInputManager @Inject constructor(
 
         _activeDevice.value = profile
 
+        val device = event.device
+
+        // 输入层只读原始轴；左摇杆到 RX/RY 的映射在 ViewModel 里做。
         val rawLx = event.getAxisValue(MotionEvent.AXIS_X)
         val rawLy = event.getAxisValue(MotionEvent.AXIS_Y)
-        val rawRx = event.getAxisValue(MotionEvent.AXIS_Z)
-        val rawRy = event.getAxisValue(MotionEvent.AXIS_RZ)
-        val rawLt = event.getAxisValue(MotionEvent.AXIS_BRAKE)
-        val rawRt = event.getAxisValue(MotionEvent.AXIS_GAS)
+        val (rawRx, rawRy) = if (device?.hasAxis(MotionEvent.AXIS_RX) == true) {
+            event.getAxisValue(MotionEvent.AXIS_RX) to
+                    event.getAxisValue(MotionEvent.AXIS_RY)
+        } else {
+            event.getAxisValue(MotionEvent.AXIS_Z) to
+                    event.getAxisValue(MotionEvent.AXIS_RZ)
+        }
+        val rawLt = if (device?.hasAxis(MotionEvent.AXIS_LTRIGGER) == true) {
+            event.getAxisValue(MotionEvent.AXIS_LTRIGGER)
+        } else {
+            event.getAxisValue(MotionEvent.AXIS_BRAKE)
+        }
+        val rawRt = if (device?.hasAxis(MotionEvent.AXIS_RTRIGGER) == true) {
+            event.getAxisValue(MotionEvent.AXIS_RTRIGGER)
+        } else {
+            event.getAxisValue(MotionEvent.AXIS_GAS)
+        }
 
         // 归零阈值：绝对值 <= 0.01 时归零
         val THRESHOLD = 0.01f
@@ -266,9 +290,10 @@ class GamepadInputManager @Inject constructor(
     private fun processHatAxis(deviceId: Int, event: MotionEvent) {
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        val previous = lastHatButtons[deviceId] ?: emptySet()
 
         // 如果两个轴都是 0，说明这个手柄没有 HAT 轴，直接跳过
-        if (hatX == 0f && hatY == 0f && lastHatButtons.isEmpty()) return
+        if (hatX == 0f && hatY == 0f && previous.isEmpty()) return
 
         val currentHatButtons = mutableSetOf<GamepadButton>()
         if (hatX < -0.5f) currentHatButtons.add(GamepadButton.DPAD_LEFT)
@@ -277,13 +302,13 @@ class GamepadInputManager @Inject constructor(
         if (hatY > 0.5f) currentHatButtons.add(GamepadButton.DPAD_DOWN)
 
         // 计算变化：新按下 + 新释放
-        val pressed = currentHatButtons - lastHatButtons
-        val released = lastHatButtons - currentHatButtons
+        val pressed = currentHatButtons - previous
+        val released = previous - currentHatButtons
 
         pressed.forEach { emitInput(deviceId, button = it, isActionDown = true) }
         released.forEach { emitInput(deviceId, button = it, isActionDown = false) }
 
-        lastHatButtons = currentHatButtons
+        lastHatButtons[deviceId] = currentHatButtons
     }
 
     // ==================== 死区过滤算法 ====================
@@ -321,7 +346,8 @@ class GamepadInputManager @Inject constructor(
         KeyEvent.KEYCODE_BUTTON_L2 -> GamepadButton.LT
         KeyEvent.KEYCODE_BUTTON_R2 -> GamepadButton.RT
         KeyEvent.KEYCODE_BUTTON_START -> GamepadButton.START
-        KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_THUMBL -> GamepadButton.SELECT
+        KeyEvent.KEYCODE_BUTTON_SELECT -> GamepadButton.SELECT
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> GamepadButton.L3
         KeyEvent.KEYCODE_BUTTON_THUMBR -> GamepadButton.R3
         KeyEvent.KEYCODE_DPAD_UP -> GamepadButton.DPAD_UP
         KeyEvent.KEYCODE_DPAD_DOWN -> GamepadButton.DPAD_DOWN

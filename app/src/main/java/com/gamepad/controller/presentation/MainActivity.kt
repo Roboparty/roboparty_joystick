@@ -4,8 +4,6 @@
 package com.gamepad.controller.presentation
 
 import android.os.Bundle
-import android.util.Log
-import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -22,15 +20,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.presentation.components.MainScreen
 import com.gamepad.controller.presentation.theme.GamepadControllerTheme
@@ -47,10 +40,6 @@ import javax.inject.Inject
  */
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
-
-    companion object {
-        private const val TAG = "MainActivity"
-    }
 
     private val viewModel: RobotControlViewModel by viewModels()
 
@@ -82,22 +71,8 @@ class MainActivity : ComponentActivity() {
                         .focusRequester(focusRequester)
                         .focusable()
                         .onPreviewKeyEvent { keyEvent ->
-                            val keyCode = keyEvent.key.nativeKeyCode
-                            val isKeyDown = keyEvent.type == KeyEventType.KeyDown
-                            val action = if (isKeyDown) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
-                            val nativeKeyEvent = KeyEvent(
-                                System.currentTimeMillis(),
-                                System.currentTimeMillis(),
-                                action,
-                                keyCode,
-                                0,
-                                0,
-                                InputDevice.SOURCE_GAMEPAD,
-                                0,
-                                KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE
-                            )
-                            gamepadInputManager.processKeyEvent(nativeKeyEvent)
-                            true
+                            // 用原始 KeyEvent，避免合成 deviceId=0 导致设备名变成 Synthetic。
+                            gamepadInputManager.processKeyEvent(keyEvent.nativeKeyEvent)
                         },
                     color = MaterialTheme.colorScheme.background
                 ) {

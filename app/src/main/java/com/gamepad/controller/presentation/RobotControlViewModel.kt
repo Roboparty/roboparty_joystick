@@ -491,8 +491,9 @@ class RobotControlViewModel @Inject constructor(
             sequence = ++seqCounter,
             leftStickX = state.stickX.truncate3(),
             leftStickY = state.stickY.truncate3(),
-            rightStickX = state.rightStickX.truncate3(),
-            rightStickY = state.rightStickY.truncate3(),
+            // 左摇杆 X/Y 都取负，修正 RX/RY 方向。
+            rightStickX = (-state.stickX).truncate3(),
+            rightStickY = (-state.stickY).truncate3(),
             btnA = buttonStates[GamepadButton.A] == true,
             btnB = buttonStates[GamepadButton.B] == true,
             btnX = buttonStates[GamepadButton.X] == true,
