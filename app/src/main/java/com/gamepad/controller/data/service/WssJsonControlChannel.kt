@@ -9,6 +9,7 @@ import com.gamepad.controller.data.auth.SpkiPinTrustManager
 import com.gamepad.controller.data.auth.IdentityClient
 
 import android.content.Context
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
 import com.gamepad.controller.data.config.ConnectionConfig
@@ -62,6 +63,9 @@ class WssJsonControlChannel(
     companion object {
         private const val TAG = "WssJsonControl"
     }
+
+    /** 遥控期间抑制 WiFi 省电：PS/DTIM 唤醒会把上行命令拖到 40~100ms。 */
+    private var wifiLock: WifiManager.WifiLock? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true; isLenient = true }
@@ -139,6 +143,7 @@ class WssJsonControlChannel(
             }
             _connectionStatus.value = ConnectionStatus.CONNECTED
             _isConnected.value = true
+            acquireWifiLock()
             Log.i(TAG, "Connected (control lease deferred): $url")
         } catch (e: Exception) {
             Log.e(TAG, "Connect failed: ${e.message}", e)
@@ -160,6 +165,7 @@ class WssJsonControlChannel(
     }
 
     private fun cleanup() {
+        releaseWifiLock()
         hasControlLease = false
         leaseRequested = false
         _isConnected.value = false
@@ -168,6 +174,45 @@ class WssJsonControlChannel(
         webSocket?.close(1000, "client disconnect")
         webSocket = null
         client = null
+    }
+
+    private fun acquireWifiLock() {
+        try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                ?: return
+            val lock = wifiLock ?: run {
+                val created = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "roboparty-control")
+                } else {
+                    @Suppress("DEPRECATION")
+                    wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "roboparty-control")
+                }
+                created.setReferenceCounted(false)
+                wifiLock = created
+                created
+            }
+            if (!lock.isHeld) {
+                lock.acquire()
+                Log.i(TAG, "WiFi lock acquired (${
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "low-latency" else "high-perf"
+                })")
+            }
+        } catch (e: Exception) {
+            // 缺 WAKE_LOCK 或被 ROM 拒绝时不能让连接失败。
+            Log.w(TAG, "WiFi lock unavailable: ${e.message}")
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            val lock = wifiLock ?: return
+            if (lock.isHeld) {
+                lock.release()
+                Log.i(TAG, "WiFi lock released")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "WiFi lock release failed: ${e.message}")
+        }
     }
 
     override fun sendControl(packet: ControlPacket) {
