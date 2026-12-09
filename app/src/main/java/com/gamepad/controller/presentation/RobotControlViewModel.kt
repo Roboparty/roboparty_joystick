@@ -43,6 +43,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,6 +76,10 @@ class RobotControlViewModel @Inject constructor(
 
     companion object {
         private const val TAG = "RobotControlVM"
+        private const val RECONNECT_BASE_MS = 1_000L
+        private const val RECONNECT_MAX_MS = 30_000L
+        private const val RECONNECT_MAX_SHIFT = 5  // 1s<<5 = 32s，已超上限，仅防溢出
+        private const val STABLE_CONNECTION_MS = 10_000L
     }
 
     // ==================== UI 状态 ====================
@@ -109,6 +115,11 @@ class RobotControlViewModel @Inject constructor(
     }.asCoroutineDispatcher()
 
     private val controlScope = CoroutineScope(SupervisorJob() + controlDispatcher)
+
+    private val reconnecting = AtomicBoolean(false)
+    private var reconnectJob: Job? = null
+    private var reconnectAttempt = 0
+    private var connectedSinceElapsed = 0L
 
     // ==================== 技能动作 ====================
 
@@ -272,6 +283,8 @@ class RobotControlViewModel @Inject constructor(
             wss.onMotorDataReceived = motorCallback
             wss.onSkillActionAckReceived = ackReceivedCallback
             wss.onSkillActionAckCompleted = ackCompletedCallback
+            // 会话建立后任何非用户主动的断开都由这里兜底重连。
+            wss.onSessionLost = { reconnectRobot() }
         }
     }
 
@@ -297,6 +310,16 @@ class RobotControlViewModel @Inject constructor(
     private fun observeConnectionStatus() {
         viewModelScope.launch {
             controlChannel.connectionStatus.collect { status ->
+                if (status == ConnectionStatus.CONNECTED) {
+                    connectedSinceElapsed = SystemClock.elapsedRealtime()
+                } else if (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.FAILED) {
+                    // 只在连接稳定过之后才清零退避，避免“连上就被踢”把间隔钉在 1s。
+                    if (connectedSinceElapsed > 0
+                        && SystemClock.elapsedRealtime() - connectedSinceElapsed >= STABLE_CONNECTION_MS) {
+                        reconnectAttempt = 0
+                    }
+                    connectedSinceElapsed = 0L
+                }
                 _uiState.value = _uiState.value.copy(
                     connectionStatus = status,
                     connectionError = if (status == com.gamepad.controller.data.model.enums.ConnectionStatus.CONNECTED) {
@@ -332,9 +355,9 @@ class RobotControlViewModel @Inject constructor(
         viewModelScope.launch {
             controlChannel.isTokenValid.collect { isValid ->
                 _uiState.value = _uiState.value.copy(isTokenValid = isValid)
-                if (!isValid && _uiState.value.isConnected) {
+                if (!isValid && controlChannel.isConnected.value) {
                     Log.w(TAG, "Token expired or invalid, attempting reconnection")
-                    // Token 过期，尝试重新连接
+                    // 续期没赶上：在服务端 1008 关闭前主动重连
                     reconnectRobot()
                 }
             }
@@ -345,11 +368,25 @@ class RobotControlViewModel @Inject constructor(
      * 重新连接机器人
      */
     private fun reconnectRobot() {
-        viewModelScope.launch {
-            Log.i(TAG, "Reconnecting due to token expiration")
-            controlChannel.disconnect()
-            kotlinx.coroutines.delay(1000)
-            connectRobot()
+        if (!reconnecting.compareAndSet(false, true)) return
+        reconnectJob = viewModelScope.launch {
+            try {
+                while (isActive) {
+                    Log.i(TAG, "Reconnecting (attempt ${reconnectAttempt + 1})")
+                    controlChannel.disconnect()
+                    val waitMs = (RECONNECT_BASE_MS shl minOf(reconnectAttempt, RECONNECT_MAX_SHIFT))
+                        .coerceAtMost(RECONNECT_MAX_MS)
+                    reconnectAttempt++
+                    delay(waitMs)
+                    connectRobotInternal().join()
+                    if (_uiState.value.connectionStatus == ConnectionStatus.CONNECTED) {
+                        return@launch
+                    }
+                }
+            } finally {
+                reconnectJob = null
+                reconnecting.set(false)
+            }
         }
     }
 
@@ -458,23 +495,26 @@ class RobotControlViewModel @Inject constructor(
     // ==================== 连接管理 ====================
 
     fun connectRobot() {
-        viewModelScope.launch {
-            val host = _uiState.value.serverHost
-            val port = _uiState.value.serverPort
+        if (reconnecting.get()) return
+        connectRobotInternal()
+    }
+
+    private fun connectRobotInternal(): Job = viewModelScope.launch {
+        val host = _uiState.value.serverHost
+        val port = _uiState.value.serverPort
+        _uiState.value = _uiState.value.copy(
+            connectionStatus = ConnectionStatus.CONNECTING,
+            connectionError = null
+        )
+        try {
+            controlChannel.connect(host, port)
+            Log.i(TAG, "Connected to robot at $host:$port")
+        } catch (e: Exception) {
+            Log.e(TAG, "Connect failed: ${e.message}")
             _uiState.value = _uiState.value.copy(
-                connectionStatus = ConnectionStatus.CONNECTING,
-                connectionError = null
+                connectionStatus = ConnectionStatus.FAILED,
+                connectionError = e.message
             )
-            try {
-                controlChannel.connect(host, port)
-                Log.i(TAG, "Connected to robot at $host:$port")
-            } catch (e: Exception) {
-                Log.e(TAG, "Connect failed: ${e.message}")
-                _uiState.value = _uiState.value.copy(
-                    connectionStatus = ConnectionStatus.FAILED,
-                    connectionError = e.message
-                )
-            }
         }
     }
 
@@ -491,6 +531,8 @@ class RobotControlViewModel @Inject constructor(
     }
 
     fun disconnectRobot() {
+        reconnectJob?.cancel()
+        reconnectJob = null
         viewModelScope.launch {
             controlChannel.disconnect()
         }

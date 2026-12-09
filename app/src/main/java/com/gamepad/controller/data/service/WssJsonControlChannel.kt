@@ -11,6 +11,7 @@ import com.gamepad.controller.data.auth.IdentityClient
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import com.gamepad.controller.data.config.ConnectionConfig
 import com.gamepad.controller.data.model.BatteryData
@@ -36,6 +37,8 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -62,6 +65,14 @@ class WssJsonControlChannel(
 
     companion object {
         private const val TAG = "WssJsonControl"
+        private const val RENEW_TIMEOUT_MS = 10_000L
+        private const val RENEW_RETRY_BASE_MS = 5_000L
+        private const val RENEW_RETRY_MAX_MS = 60_000L
+        private const val RENEW_STOP_BEFORE_EXP_MS = 2_000L   // 到期前停止重试
+        private const val RENEW_MIN_DELAY_MS = 1_000L        // 续期排期下界
+        private const val RENEW_AWAIT_MARGIN_MS = 1_000L     // 等响应最多到到期前 1s
+        private const val RENEW_MIN_AWAIT_MS = 500L
+        private const val TOKEN_EXPIRY_MARGIN_MS = 1_500L    // 比停止重试晚，留给最后一搏
     }
 
     /** 遥控期间抑制 WiFi 省电：PS/DTIM 唤醒会把上行命令拖到 40~100ms。 */
@@ -84,7 +95,8 @@ class WssJsonControlChannel(
     private val _pendingPairing = MutableStateFlow<DeviceIdentity?>(null)
     override val pendingPairing: StateFlow<DeviceIdentity?> = _pendingPairing.asStateFlow()
 
-    private var tokenExpiresAt = 0L
+    @Volatile private var tokenExpiresAtElapsed = 0L
+    @Volatile private var userDisconnectRequested = false
     private var targetHost = ""
     private var targetPort = 0
     private var pendingPairingHost = ""
@@ -98,20 +110,26 @@ class WssJsonControlChannel(
     private var stopCompletable = CompletableDeferred<Boolean>()
     private var clearCompletable = CompletableDeferred<Boolean>()
     private var heartbeatJob: Job? = null
-    private var lastHeartbeat = 0L
+    private var renewalJob: Job? = null
+    private var expiryJob: Job? = null
+    @Volatile private var tokenTtlMs = 0L
+    @Volatile private var renewalSupported = false
+    @Volatile private var renewalCompletable: CompletableDeferred<Boolean>? = null
+    @Volatile private var lastHeartbeatElapsed = 0L
 
     var onBatteryDataReceived: ((BatteryData) -> Unit)? = null
     var onImuDataReceived: ((ImuData) -> Unit)? = null
     var onMotorDataReceived: ((MotorStatusResponse) -> Unit)? = null
     var onSkillActionAckReceived: ((String) -> Unit)? = null
     var onSkillActionAckCompleted: ((String, String, Long) -> Unit)? = null
+    @Volatile var onSessionLost: (() -> Unit)? = null
 
     override fun checkTokenValidity(): Boolean {
         if (_token.value == null) {
             _isTokenValid.value = false
             return false
         }
-        if (tokenExpiresAt > 0 && System.currentTimeMillis() >= tokenExpiresAt) {
+        if (tokenExpiresAtElapsed > 0 && SystemClock.elapsedRealtime() >= tokenExpiresAtElapsed) {
             _isTokenValid.value = false
             return false
         }
@@ -120,6 +138,7 @@ class WssJsonControlChannel(
     }
 
     override suspend fun connect(host: String, port: Int): Unit = withContext(Dispatchers.IO) {
+        userDisconnectRequested = false
         cleanup()
         targetHost = host
         targetPort = port
@@ -143,6 +162,7 @@ class WssJsonControlChannel(
             }
             _connectionStatus.value = ConnectionStatus.CONNECTED
             _isConnected.value = true
+            scheduleTokenRenewal()
             acquireWifiLock()
             Log.i(TAG, "Connected (control lease deferred): $url")
         } catch (e: Exception) {
@@ -154,12 +174,9 @@ class WssJsonControlChannel(
     }
 
     override fun disconnect() {
+        userDisconnectRequested = true
         cleanup()
-        _isConnected.value = false
         _connectionStatus.value = ConnectionStatus.DISCONNECTED
-        _token.value = null
-        tokenExpiresAt = 0L
-        _isTokenValid.value = false
         _pendingPairing.value = null
         Log.i(TAG, "Disconnected")
     }
@@ -171,6 +188,21 @@ class WssJsonControlChannel(
         _isConnected.value = false
         heartbeatJob?.cancel()
         heartbeatJob = null
+        renewalJob?.cancel()
+        renewalJob = null
+        expiryJob?.cancel()
+        expiryJob = null
+        renewalCompletable?.complete(false)
+        renewalCompletable = null
+        if (!authCompletable.isCompleted) authCompletable.complete(false)
+        if (!leaseCompletable.isCompleted) leaseCompletable.complete(false)
+        if (!stopCompletable.isCompleted) stopCompletable.complete(false)
+        if (!clearCompletable.isCompleted) clearCompletable.complete(false)
+        _token.value = null
+        tokenExpiresAtElapsed = 0L
+        tokenTtlMs = 0L
+        renewalSupported = false
+        _isTokenValid.value = false
         webSocket?.close(1000, "client disconnect")
         webSocket = null
         client = null
@@ -291,7 +323,7 @@ class WssJsonControlChannel(
         }.toString())
         val acquired = withTimeoutOrNull(config.auth.timeoutMs) { leaseCompletable.await() } ?: false
         if (acquired && hasControlLease) {
-            lastHeartbeat = System.currentTimeMillis()
+            lastHeartbeatElapsed = SystemClock.elapsedRealtime()
             startHeartbeat()
         }
         return acquired && hasControlLease
@@ -397,22 +429,28 @@ class WssJsonControlChannel(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             if (webSocket !== this@WssJsonControlChannel.webSocket) return
             Log.w(TAG, "WebSocket failure: ${t.message}")
-            if (!authCompletable.isCompleted) authCompletable.complete(false)
-            if (!leaseCompletable.isCompleted) leaseCompletable.complete(false)
-            cleanup()
-            _isConnected.value = false
-            _connectionStatus.value = ConnectionStatus.FAILED
+            failSession()
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             if (webSocket !== this@WssJsonControlChannel.webSocket) return
-            if (!leaseCompletable.isCompleted) leaseCompletable.complete(false)
+            val wasConnected = _isConnected.value
             cleanup()
             _isConnected.value = false
             if (_connectionStatus.value != ConnectionStatus.FAILED) {
                 _connectionStatus.value = ConnectionStatus.DISCONNECTED
             }
+            if (wasConnected && !userDisconnectRequested) onSessionLost?.invoke()
         }
+    }
+
+    /** 已建立的会话本地判定失败：清状态并通知上层重连。 */
+    private fun failSession() {
+        val wasConnected = _isConnected.value
+        cleanup()
+        _isConnected.value = false
+        _connectionStatus.value = ConnectionStatus.FAILED
+        if (wasConnected && !userDisconnectRequested) onSessionLost?.invoke()
     }
 
     private fun handleMessage(text: String) {
@@ -420,36 +458,76 @@ class WssJsonControlChannel(
         when (obj["type"]?.jsonPrimitive?.content) {
             "challenge" -> {
                 val challenge = obj["challenge_code"]?.jsonPrimitive?.content ?: return
-                val appKeyId = appKeyStore.appKeyId()
-                val signature = appKeyStore.signBase64("$appKeyId:$challenge")
-                webSocket?.send(buildJsonObject {
-                    put("type", "challenge_response")
-                    put("device_id", appKeyId)
-                    put("signature", signature)
-                }.toString())
+                val socket = webSocket ?: return
+                scope.launch {
+                    // Keystore 签名放到 IO 上，别占 OkHttp 的读线程。
+                    val appKeyId = appKeyStore.appKeyId()
+                    val signature = runCatching {
+                        appKeyStore.signBase64("$appKeyId:$challenge")
+                    }.onFailure {
+                        Log.e(TAG, "Keystore signing failed", it)
+                    }.getOrNull()
+                    if (signature == null) {
+                        renewalCompletable?.complete(false)
+                        if (!authCompletable.isCompleted) authCompletable.complete(false)
+                        return@launch
+                    }
+                    if (webSocket !== socket) return@launch
+                    socket.send(buildJsonObject {
+                        put("type", "challenge_response")
+                        put("device_id", appKeyId)
+                        put("signature", signature)
+                    }.toString())
+                }
             }
             "auth_result" -> {
                 val ok = obj["ok"]?.jsonPrimitive?.content == "true"
                 if (ok) {
                     _token.value = obj["token"]?.jsonPrimitive?.content
-                    tokenExpiresAt = obj["expires_at"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                    val expiresAt = obj["expires_at"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                    // 优先用相对 TTL，避免机器人时钟不准时把续期/过期算错。
+                    tokenTtlMs = obj["expires_in_ms"]?.jsonPrimitive?.content?.toLongOrNull()
+                        ?: if (expiresAt > 0) {
+                            (expiresAt - System.currentTimeMillis()).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                    tokenExpiresAtElapsed = SystemClock.elapsedRealtime() + tokenTtlMs
+                    renewalSupported = obj["features"]?.jsonArray?.any {
+                        it.jsonPrimitive.contentOrNull == "token-renew-v2"
+                    } ?: false
                     _isTokenValid.value = true
-                    lastHeartbeat = System.currentTimeMillis()
+                    lastHeartbeatElapsed = SystemClock.elapsedRealtime()
+                    val waiting = renewalCompletable
+                    if (waiting != null) {
+                        waiting.complete(true)
+                    } else if (_isConnected.value) {
+                        // 迟到的续期响应：没人在等它，按新 token 重新排期。
+                        scheduleTokenRenewal()
+                    }
+                    scheduleTokenExpiry()
+                } else {
+                    val reason = obj["reason"]?.jsonPrimitive?.content
+                    if (renewalCompletable != null) {
+                        Log.w(TAG, "Token renewal refused: $reason")
+                    } else {
+                        Log.w(TAG, "Auth failed: $reason")
+                    }
+                    renewalCompletable?.complete(false)
                 }
                 if (!authCompletable.isCompleted) authCompletable.complete(ok)
             }
             "battery" -> onBatteryDataReceived?.invoke(json.decodeFromString<BatteryData>(text))
             "imu" -> onImuDataReceived?.invoke(json.decodeFromString<ImuData>(text))
             "motors" -> onMotorDataReceived?.invoke(json.decodeFromString<MotorStatusResponse>(text))
-            "heartbeat" -> lastHeartbeat = System.currentTimeMillis()
+            "heartbeat" -> lastHeartbeatElapsed = SystemClock.elapsedRealtime()
             "lease" -> {
                 val status = obj["status"]?.jsonPrimitive?.content
                 if (status == "acquired") {
                     hasControlLease = true
                     if (!leaseCompletable.isCompleted) leaseCompletable.complete(true)
                 } else if (status != "renewed" && status != "active") {
-                    _connectionStatus.value = ConnectionStatus.FAILED
-                    cleanup()
+                    failSession()
                 }
             }
             "stop" -> when (obj["status"]?.jsonPrimitive?.content) {
@@ -469,8 +547,83 @@ class WssJsonControlChannel(
             "error" -> {
                 Log.w(TAG, "server error: ${obj["message"]?.jsonPrimitive?.content}")
                 if (!leaseCompletable.isCompleted) leaseCompletable.complete(false)
-                _connectionStatus.value = ConnectionStatus.FAILED
-                cleanup()
+                failSession()
+            }
+        }
+    }
+
+    /**
+     * 在 TTL 的 2/3 处续期：原地重跑挑战-响应换新 JWT，连接和 control lease
+     * 都不动。仅对声明 `token-renew-v2` 的服务端启用；否则不续期，到期前由
+     * `scheduleTokenExpiry` 报 invalid，交给上层重连。
+     */
+    private fun scheduleTokenRenewal() {
+        renewalJob?.cancel()
+        renewalJob = null
+        if (tokenTtlMs <= 0 || !renewalSupported) return
+        val delayMs = (tokenTtlMs * 2 / 3).coerceAtLeast(RENEW_MIN_DELAY_MS)
+        renewalJob = scope.launch {
+            delay(delayMs)
+            renewToken()
+        }
+    }
+
+    private suspend fun renewToken() {
+        var backoff = RENEW_RETRY_BASE_MS
+        while (_isConnected.value) {
+            if (tryRenewOnce()) {
+                Log.i(TAG, "Token renewed")
+                // 重排下一轮：scheduleTokenRenewal 会取消当前 job，这里紧接着返回。
+                scheduleTokenRenewal()
+                return
+            }
+            val remaining = tokenExpiresAtElapsed - SystemClock.elapsedRealtime()
+            if (remaining <= RENEW_STOP_BEFORE_EXP_MS) break
+            val waitMs = minOf(backoff, remaining - RENEW_STOP_BEFORE_EXP_MS)
+            Log.w(TAG, "Token renewal failed, retry in ${waitMs}ms (${remaining}ms left)")
+            delay(waitMs)
+            backoff = (backoff * 2).coerceAtMost(RENEW_RETRY_MAX_MS)
+        }
+        Log.w(TAG, "Token renewal gave up near expiry; reconnect fallback takes over")
+    }
+
+    private suspend fun tryRenewOnce(): Boolean {
+        val socket = webSocket ?: return false
+        if (!_isConnected.value) return false
+        val deferred = CompletableDeferred<Boolean>()
+        renewalCompletable = deferred
+        socket.send(buildJsonObject {
+            put("type", "auth_request")
+            put("device_id", appKeyStore.appKeyId())
+            // 带上当前 token：服务端据此判断是否早续。
+            put("token", _token.value ?: "")
+            put("timestamp", System.currentTimeMillis())
+        }.toString())
+        // 别把一次续期等成过期：最多等到 token 到期前 1 秒。
+        val remaining = if (tokenExpiresAtElapsed > 0) {
+            tokenExpiresAtElapsed - SystemClock.elapsedRealtime() - RENEW_AWAIT_MARGIN_MS
+        } else {
+            RENEW_TIMEOUT_MS
+        }
+        val timeout = remaining.coerceIn(RENEW_MIN_AWAIT_MS, RENEW_TIMEOUT_MS)
+        val renewed = withTimeoutOrNull(timeout) { deferred.await() } ?: false
+        renewalCompletable = null
+        return renewed
+    }
+
+    private fun scheduleTokenExpiry() {
+        expiryJob?.cancel()
+        val remaining = tokenExpiresAtElapsed - SystemClock.elapsedRealtime()
+        if (remaining <= 0) return
+        // 留 1.5 秒余量：服务端看门狗一到 exp 就 1008 断连并停 policy，
+        // 必须抢在它前面把 invalid 报给上层，才能触发重连。
+        val delayMs = (remaining - TOKEN_EXPIRY_MARGIN_MS).coerceAtLeast(0L)
+        expiryJob = scope.launch {
+            delay(delayMs)
+            if (_isTokenValid.value
+                && SystemClock.elapsedRealtime() >= tokenExpiresAtElapsed - TOKEN_EXPIRY_MARGIN_MS) {
+                Log.w(TAG, "Token near expiry after failed renewal")
+                _isTokenValid.value = false
             }
         }
     }
@@ -486,12 +639,10 @@ class WssJsonControlChannel(
                     put("token", _token.value ?: "")
                     put("timestamp", System.currentTimeMillis())
                 }.toString())
-                if (lastHeartbeat > 0
-                    && System.currentTimeMillis() - lastHeartbeat > config.auth.heartbeatTimeoutMs) {
+                if (lastHeartbeatElapsed > 0
+                    && SystemClock.elapsedRealtime() - lastHeartbeatElapsed > config.auth.heartbeatTimeoutMs) {
                     Log.w(TAG, "Heartbeat timeout")
-                    _isConnected.value = false
-                    _connectionStatus.value = ConnectionStatus.FAILED
-                    cleanup()
+                    failSession()
                     break
                 }
             }
