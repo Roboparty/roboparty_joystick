@@ -4,6 +4,9 @@
 package com.gamepad.controller.presentation
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -11,24 +14,26 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.focusable
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.gamepad.controller.data.model.DeviceProfile
 import com.gamepad.controller.data.service.GamepadInputManager
+import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.presentation.components.MainScreen
 import com.gamepad.controller.presentation.theme.GamepadControllerTheme
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlin.math.abs
 
 /**
  * 主 Activity
@@ -37,6 +42,7 @@ import javax.inject.Inject
  * - 横屏模式
  * - 分发手柄事件到 GamepadInputManager
  * - 管理生命周期（onPause/onResume → Fail-safe）
+ * - 熄屏超时：闲置到期后释放 KEEP_SCREEN_ON
  */
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -45,6 +51,28 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var gamepadInputManager: GamepadInputManager
+
+    @Inject
+    lateinit var settingsStore: SettingsStore
+
+    private val focusRequester = FocusRequester()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** 最近一次用户输入的 uptime，熄屏倒计时从这里开始 */
+    private var lastInputUptimeMs = 0L
+
+    /** 当前是否持有 KEEP_SCREEN_ON，避免每次 tick 都重复 add/clear */
+    private var keepScreenOn = false
+
+    /** 按在屏幕上的手指数，按住期间不熄屏 */
+    private var touchPointers = 0
+
+    private val screenTimeoutTicker = object : Runnable {
+        override fun run() {
+            updateKeepScreenOn()
+            mainHandler.postDelayed(this, SCREEN_TIMEOUT_TICK_MS)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,14 +84,14 @@ class MainActivity : ComponentActivity() {
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
-        // 保持屏幕常亮
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // 默认常亮；闲置超过设置时长后清掉标志，由系统显示超时熄灭。
+        // 注意：实际熄屏 = 配置时长 + 系统显示超时（系统超时通常 30 秒）。
+        // TODO(机器人使能状态接入后)：行驶/使能期间应禁止熄屏，目前只按时间。
+        setKeepScreenOn(true)
 
         gamepadInputManager.startListening()
 
         setContent {
-            val focusRequester = remember { FocusRequester() }
-
             GamepadControllerTheme {
                 Surface(
                     modifier = Modifier
@@ -87,6 +115,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        markUserActivity()
         if (gamepadInputManager.processKeyEvent(event)) {
             return true
         }
@@ -94,24 +123,88 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        markUserActivity()
         if (gamepadInputManager.processMotionEvent(event)) {
             return true
         }
         return super.onGenericMotionEvent(event)
     }
 
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> touchPointers = 1
+            MotionEvent.ACTION_POINTER_DOWN -> touchPointers++
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touchPointers = 0
+            MotionEvent.ACTION_POINTER_UP -> touchPointers = (touchPointers - 1).coerceAtLeast(0)
+        }
+        markUserActivity()
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun onPause() {
         super.onPause()
         viewModel.onPause()
+        mainHandler.removeCallbacks(screenTimeoutTicker)
+        // 触摸序列可能被系统打断而收不到 UP/CANCEL，不能让计数卡住。
+        touchPointers = 0
     }
 
     override fun onResume() {
         super.onResume()
         viewModel.onResume()
+        markUserActivity()
+        mainHandler.removeCallbacks(screenTimeoutTicker)
+        mainHandler.post(screenTimeoutTicker)
+        // 熄屏唤醒后输入焦点可能丢失，重新请求，保证物理手柄按键仍能到达。
+        window.decorView.post { runCatching { focusRequester.requestFocus() } }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        mainHandler.removeCallbacks(screenTimeoutTicker)
         gamepadInputManager.stopListening()
+    }
+
+    private fun markUserActivity() {
+        lastInputUptimeMs = SystemClock.uptimeMillis()
+    }
+
+    private fun updateKeepScreenOn() {
+        val now = SystemClock.uptimeMillis()
+        val timeoutMs = settingsStore.screenOffTimeoutMs
+        val shouldKeepOn = timeoutMs <= SettingsStore.SCREEN_OFF_ALWAYS_ON ||
+            isUserActive(now) ||
+            now - lastInputUptimeMs < timeoutMs
+        setKeepScreenOn(shouldKeepOn)
+    }
+
+    /** 摇杆偏移或按键/触摸按住都算“正在操作”，此时不熄屏。 */
+    private fun isUserActive(now: Long): Boolean {
+        if (touchPointers > 0) return true
+        // 手柄状态以“最近有事件”为准：手柄掉线时收不到抬起/回中事件，
+        // 否则 pressedButtons / 摇杆值会永久停在最后状态，屏幕就再也不熄了。
+        if (now - lastInputUptimeMs >= INPUT_FRESH_MS) return false
+        if (viewModel.uiState.value.pressedButtons.isNotEmpty()) return true
+        val deadzone = DeviceProfile.DEFAULT_DEADZONE
+        val sticks = viewModel.sticks
+        return abs(sticks.leftX) > deadzone || abs(sticks.leftY) > deadzone ||
+            abs(sticks.rightX) > deadzone || abs(sticks.rightY) > deadzone
+    }
+
+    private fun setKeepScreenOn(on: Boolean) {
+        if (keepScreenOn == on) return
+        keepScreenOn = on
+        if (on) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private companion object {
+        const val SCREEN_TIMEOUT_TICK_MS = 500L
+
+        /** 手柄状态的有效期：超过这么久没有输入事件，就不再认为它“正在操作”。 */
+        const val INPUT_FRESH_MS = 2_000L
     }
 }

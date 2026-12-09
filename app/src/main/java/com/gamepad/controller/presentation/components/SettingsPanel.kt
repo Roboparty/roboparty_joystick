@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NetworkWifi
 import androidx.compose.material.icons.filled.Refresh
@@ -50,6 +51,7 @@ import com.gamepad.controller.presentation.components.settings.AuthPasswordSetti
 import com.gamepad.controller.presentation.components.settings.MotionSettings
 import com.gamepad.controller.presentation.components.settings.NetworkSettings
 import com.gamepad.controller.presentation.components.settings.OtaSettings
+import com.gamepad.controller.presentation.components.settings.ScreenSettings
 import com.gamepad.controller.presentation.components.settings.VoiceSettings
 import com.gamepad.controller.presentation.components.settings.VolumeSettings
 
@@ -80,6 +82,8 @@ fun SettingsPanel(
     onCheckOtaUpdate: () -> Unit = {},
     onDownloadOta: () -> Unit = {},
     onInstallOta: () -> Unit = {},
+    screenOffTimeoutMs: Long = 5 * 60 * 1000L,
+    onScreenOffTimeoutChanged: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedNavIndex by remember { mutableStateOf(0) }
@@ -88,6 +92,7 @@ fun SettingsPanel(
         SettingsNavItem(Icons.Filled.NetworkWifi, "网络"),
         SettingsNavItem(Icons.Filled.Key, "授权与绑定"),
         SettingsNavItem(Icons.Filled.Speed, "运动"),
+        SettingsNavItem(Icons.Filled.Brightness6, "屏幕"),
         SettingsNavItem(Icons.Filled.SettingsVoice, "语音"),
         SettingsNavItem(Icons.AutoMirrored.Filled.VolumeUp, "音量"),
         SettingsNavItem(Icons.Filled.Info, "关于"),
@@ -200,16 +205,20 @@ fun SettingsPanel(
                         estopStatus = estopStatus,
                         onEstopChanged = onEstopChanged
                     )
-                    3 -> VoiceSettings()
-                    4 -> VolumeSettings()
-                    5 -> AboutSettings()
-                    6 -> OtaSettings(
+                    3 -> ScreenSettings(
+                        timeoutMs = screenOffTimeoutMs,
+                        onTimeoutChanged = onScreenOffTimeoutChanged
+                    )
+                    4 -> VoiceSettings()
+                    5 -> VolumeSettings()
+                    6 -> AboutSettings()
+                    7 -> OtaSettings(
                         otaState = otaState,
                         onCheckUpdate = onCheckOtaUpdate,
                         onDownload = onDownloadOta,
                         onInstall = onInstallOta
                     )
-                    7 -> {
+                    8 -> {
                         // 还原 — 空内容
                         Text(
                             text = "还原设置",

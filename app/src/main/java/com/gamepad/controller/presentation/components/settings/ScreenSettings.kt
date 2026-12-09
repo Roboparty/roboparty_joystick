@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 [cenliey]
+
+package com.gamepad.controller.presentation.components.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/**
+ * 屏幕设置
+ *
+ * 熄屏超时：手势/按键/摇杆连续无输入达到该时长后清掉 KEEP_SCREEN_ON，
+ * 由系统显示超时熄灭屏幕（实际熄屏 = 配置时长 + 系统显示超时）。
+ */
+@Composable
+fun ScreenSettings(
+    timeoutMs: Long,
+    onTimeoutChanged: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text(
+            text = "屏幕设置",
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF1A1A2E)
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFFF8F9FA))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "熄屏超时",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFF1A1A2E)
+            )
+
+            SCREEN_TIMEOUT_OPTIONS.forEach { option ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onTimeoutChanged(option.ms) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RadioButton(
+                        selected = timeoutMs == option.ms,
+                        onClick = { onTimeoutChanged(option.ms) },
+                        colors = RadioButtonDefaults.colors(
+                            selectedColor = Color(0xFF2D7FF9)
+                        )
+                    )
+                    Text(
+                        text = option.label,
+                        fontSize = 15.sp,
+                        color = Color(0xFF1A1A2E)
+                    )
+                }
+            }
+
+            Text(
+                text = "停止操作后开始计时；摇杆偏移或按键按住时不熄屏。" +
+                    "机器人使能状态接入后，行驶中应禁用熄屏。",
+                fontSize = 12.sp,
+                color = Color(0xFF999999),
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+    }
+}
+
+private data class ScreenTimeoutOption(val ms: Long, val label: String)
+
+private val SCREEN_TIMEOUT_OPTIONS = listOf(
+    ScreenTimeoutOption(0L, "关（常亮）"),
+    ScreenTimeoutOption(30_000L, "30 秒"),
+    ScreenTimeoutOption(60_000L, "1 分钟"),
+    ScreenTimeoutOption(5 * 60_000L, "5 分钟"),
+    ScreenTimeoutOption(10 * 60_000L, "10 分钟")
+)

@@ -48,6 +48,8 @@ data class UiState(
     // 服务器配置
     val serverHost: String = "10.43.21.32",
     val serverPort: Int = 9000,
+    // 熄屏超时（毫秒），0 = 常亮
+    val screenOffTimeoutMs: Long = 5 * 60 * 1000L,
     // 姿态
     val posture: PostureMode = PostureMode.STAND,
     val pressedButtons: Set<GamepadButton> = emptySet(),

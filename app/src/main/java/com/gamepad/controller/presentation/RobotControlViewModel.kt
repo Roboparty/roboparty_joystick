@@ -21,6 +21,7 @@ import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.ReliableActionSender
 import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.data.service.WssJsonControlChannel
+import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.domain.model.ActionRequestState
 import com.gamepad.controller.domain.model.ControlSnapshot
 import com.gamepad.controller.domain.model.EstopStatus
@@ -73,7 +74,8 @@ class RobotControlViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val controlChannel: ControlChannel,
     private val gamepadInputService: GamepadInputService,
-    private val config: ConnectionConfig
+    private val config: ConnectionConfig,
+    private val settingsStore: SettingsStore
 ) : ViewModel() {
 
     companion object {
@@ -89,7 +91,8 @@ class RobotControlViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(
         UiState(
             serverHost = config.control.host,
-            serverPort = config.control.port
+            serverPort = config.control.port,
+            screenOffTimeoutMs = settingsStore.screenOffTimeoutMs
         )
     )
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -408,6 +411,7 @@ class RobotControlViewModel @Inject constructor(
             is UiIntent.EstopRelease -> releaseEstop()
             is UiIntent.PostureChanged -> handlePostureChanged(intent)
             is UiIntent.ServerConfigChanged -> handleServerConfigChanged(intent)
+            is UiIntent.ScreenTimeoutChanged -> handleScreenTimeoutChanged(intent)
         }
     }
 
@@ -462,6 +466,12 @@ class RobotControlViewModel @Inject constructor(
             serverPort = intent.port
         )
         Log.i(TAG, "Server config changed: ${intent.host}:${intent.port}")
+    }
+
+    private fun handleScreenTimeoutChanged(intent: UiIntent.ScreenTimeoutChanged) {
+        settingsStore.screenOffTimeoutMs = intent.timeoutMs
+        _uiState.value = _uiState.value.copy(screenOffTimeoutMs = intent.timeoutMs)
+        Log.i(TAG, "Screen timeout changed: ${intent.timeoutMs}ms")
     }
 
     /**

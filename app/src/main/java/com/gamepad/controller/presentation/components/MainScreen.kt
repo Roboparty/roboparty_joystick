@@ -209,6 +209,10 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                     onCheckOtaUpdate = { viewModel.checkOtaUpdate() },
                     onDownloadOta = { viewModel.downloadOtaApk() },
                     onInstallOta = { viewModel.installOtaApk() },
+                    screenOffTimeoutMs = uiState.screenOffTimeoutMs,
+                    onScreenOffTimeoutChanged = { timeoutMs ->
+                        viewModel.sendIntent(UiIntent.ScreenTimeoutChanged(timeoutMs))
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 19.dp)
