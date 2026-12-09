@@ -12,6 +12,7 @@ import com.gamepad.controller.data.model.DeviceProfile
 import com.gamepad.controller.data.model.enums.GamepadButton
 import com.gamepad.controller.data.model.packet.AxesState
 import com.gamepad.controller.domain.model.RawInput
+import com.gamepad.controller.domain.model.StickMath
 import com.gamepad.controller.domain.service.GamepadInputService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -22,8 +23,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.math.pow
-import kotlin.math.sqrt
 
 /**
  * 手柄输入管理器
@@ -39,11 +38,6 @@ import kotlin.math.sqrt
 class GamepadInputManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) : GamepadInputService, InputManager.InputDeviceListener {
-
-    companion object {
-        /** 归零阈值 — 当摇杆值非常接近中心时，强制归零 */
-        private const val ZERO_THRESHOLD = 0.1f
-    }
 
     private val inputManager: InputManager =
         context.getSystemService(Context.INPUT_SERVICE) as InputManager
@@ -255,22 +249,24 @@ class GamepadInputManager @Inject constructor(
             event.getAxisValue(MotionEvent.AXIS_GAS)
         }
 
-        // 归零阈值：绝对值 <= 0.01 时归零
-        val THRESHOLD = 0.01f
-        val lx = if (kotlin.math.abs(rawLx) <= THRESHOLD) 0f else rawLx
-        val ly = if (kotlin.math.abs(rawLy) <= THRESHOLD) 0f else rawLy
-        val rx = if (kotlin.math.abs(rawRx) <= THRESHOLD) 0f else rawRx
-        val ry = if (kotlin.math.abs(rawRy) <= THRESHOLD) 0f else rawRy
-
-        // Y 轴反转
-        val finalLy = if (profile.invertY) -ly else ly
-        val finalRy = if (profile.invertY) -ry else ry
+        // 按二维向量做径向死区 + 单位圆限幅；方形限位的斜向 (1,1)
+        // 会压回 (0.707,0.707)，和圆形限位的手柄保持一致。
+        val (lx, ly) = StickMath.shape(
+            rawLx,
+            if (profile.invertY) -rawLy else rawLy,
+            profile.deadzone
+        )
+        val (rx, ry) = StickMath.shape(
+            rawRx,
+            if (profile.invertY) -rawRy else rawRy,
+            profile.deadzone
+        )
 
         val axes = AxesState(
             lx = lx,
-            ly = finalLy,
+            ly = ly,
             rx = rx,
-            ry = finalRy,
+            ry = ry,
             lt = rawLt.coerceIn(0f, 1f),
             rt = rawRt.coerceIn(0f, 1f)
         )
@@ -311,29 +307,6 @@ class GamepadInputManager @Inject constructor(
         released.forEach { emitInput(deviceId, button = it, isActionDown = false) }
 
         lastHatButtons[deviceId] = currentHatButtons
-    }
-
-    // ==================== 死区过滤算法 ====================
-
-    private fun applyRadialDeadzone(x: Float, y: Float, deadzone: Float): Pair<Float, Float> {
-        val magnitude = sqrt(x * x + y * y)
-
-        // 归零阈值：非常接近中心时强制归零
-        if (magnitude <= ZERO_THRESHOLD) return 0f to 0f
-
-        // 死区过滤
-        if (magnitude <= deadzone) return 0f to 0f
-
-        val scale = (magnitude - deadzone) / (1f - deadzone)
-        val unitX = x / magnitude
-        val unitY = y / magnitude
-        return (unitX * scale) to (unitY * scale)
-    }
-
-    private fun applyGamma(value: Float, gamma: Float): Float {
-        if (gamma == 1.0f) return value
-        val sign = if (value >= 0) 1f else -1f
-        return sign * kotlin.math.abs(value).toDouble().pow(gamma.toDouble()).toFloat()
     }
 
     // ==================== 辅助方法 ====================

@@ -15,7 +15,7 @@ package com.gamepad.controller.data.model
  * @param vendorId 厂商 ID
  * @param productId 产品 ID
  * @param axisMap 逻辑轴 → 物理轴映射（key=逻辑轴名, value=物理轴编号）
- * @param deadzone 死区半径（默认 0.12）
+ * @param deadzone 径向死区半径（默认 0.05，和机器人 joy_node 一致）
  * @param invertY 是否反转 Y 轴（部分手柄 Y 轴上为负）
  * @param gamma 灵敏度曲线参数（幂函数指数，1.0=线性，>1=微操区放大）
  */
@@ -31,7 +31,7 @@ data class DeviceProfile(
     val buttonMap: Map<Int, Int> = emptyMap() // 原始按键码 → GamepadButton.ordinal
 ) {
     companion object {
-        const val DEFAULT_DEADZONE = 0.5f
+        const val DEFAULT_DEADZONE = 0.05f
 
         /** 通用轴映射：左摇杆=X/Y，右摇杆=Z/RZ，扳机=BRAKE/GAS */
         val DEFAULT_AXIS_MAP = mapOf(

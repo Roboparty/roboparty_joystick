@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gamepad.controller.data.config.ConnectionConfig
 import com.gamepad.controller.data.model.BatteryData
+import com.gamepad.controller.data.model.DeviceProfile
 import com.gamepad.controller.data.model.ImuData
 import com.gamepad.controller.data.model.MotorStatusResponse
 import com.gamepad.controller.data.model.enums.ConnectionStatus
@@ -25,6 +26,7 @@ import com.gamepad.controller.domain.model.ControlSnapshot
 import com.gamepad.controller.domain.model.EstopStatus
 import com.gamepad.controller.domain.model.PostureMode
 import com.gamepad.controller.domain.model.RawInput
+import com.gamepad.controller.domain.model.StickMath
 import com.gamepad.controller.domain.model.TelemetryState
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.domain.model.UiState
@@ -424,8 +426,11 @@ class RobotControlViewModel @Inject constructor(
      * 触屏摇杆拖拽 — 更新 UI + 控制通道
      */
     fun onJoystickTouchMove(x: Float, y: Float) {
-        val nx = x.coerceIn(-1f, 1f)
-        val ny = y.coerceIn(-1f, 1f)
+        val (nx, ny) = StickMath.shape(
+            x.coerceIn(-1f, 1f),
+            y.coerceIn(-1f, 1f),
+            DeviceProfile.DEFAULT_DEADZONE
+        )
         sticks.setLeft(nx, ny)
         controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(lx = nx, ly = ny)) }
     }
@@ -436,8 +441,11 @@ class RobotControlViewModel @Inject constructor(
     }
 
     fun onRightJoystickTouchMove(x: Float, y: Float) {
-        val nx = x.coerceIn(-1f, 1f)
-        val ny = y.coerceIn(-1f, 1f)
+        val (nx, ny) = StickMath.shape(
+            x.coerceIn(-1f, 1f),
+            y.coerceIn(-1f, 1f),
+            DeviceProfile.DEFAULT_DEADZONE
+        )
         sticks.setRight(nx, ny)
         controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(rx = nx, ry = ny)) }
     }

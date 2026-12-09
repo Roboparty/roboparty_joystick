@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import com.gamepad.controller.data.service.StickLatencyProbe
+import com.gamepad.controller.domain.model.StickMath
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -137,8 +138,10 @@ fun JoystickDisc(
 
         // ---- 滑块 ----
         val maxDist = radius - knobRadius
-        val clampedX = stickX().coerceIn(-1f, 1f)
-        val clampedY = stickY().coerceIn(-1f, 1f)
+        val (clampedX, clampedY) = StickMath.clampToUnitCircle(
+            stickX().coerceIn(-1f, 1f),
+            stickY().coerceIn(-1f, 1f)
+        )
         val knobCx = cx + clampedX * maxDist
         val knobCy = cy + clampedY * maxDist
 
