@@ -463,11 +463,8 @@ class RobotControlViewModel @Inject constructor(
      * 触屏摇杆拖拽 — 更新 UI + 控制通道
      */
     fun onJoystickTouchMove(x: Float, y: Float) {
-        val (nx, ny) = StickMath.shape(
-            x.coerceIn(-1f, 1f),
-            y.coerceIn(-1f, 1f),
-            DeviceProfile.DEFAULT_DEADZONE
-        )
+        // 逐轴 clamp 会压扁斜向比例；限幅交给 shape() 的单位圆。
+        val (nx, ny) = StickMath.shape(x, y, DeviceProfile.DEFAULT_DEADZONE)
         sticks.setLeft(nx, ny)
         controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(lx = nx, ly = ny)) }
     }
@@ -478,11 +475,7 @@ class RobotControlViewModel @Inject constructor(
     }
 
     fun onRightJoystickTouchMove(x: Float, y: Float) {
-        val (nx, ny) = StickMath.shape(
-            x.coerceIn(-1f, 1f),
-            y.coerceIn(-1f, 1f),
-            DeviceProfile.DEFAULT_DEADZONE
-        )
+        val (nx, ny) = StickMath.shape(x, y, DeviceProfile.DEFAULT_DEADZONE)
         sticks.setRight(nx, ny)
         controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(rx = nx, ry = ny)) }
     }
