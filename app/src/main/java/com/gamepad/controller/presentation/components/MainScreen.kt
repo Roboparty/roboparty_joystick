@@ -257,6 +257,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
             if (!showSettings && !showNotification && !showSkillLibrary && !showCard && !showConnectionDialog) {
                 DebugInputOverlay(
                     uiState = uiState,
+                    sticks = viewModel.sticks,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 16.dp)
