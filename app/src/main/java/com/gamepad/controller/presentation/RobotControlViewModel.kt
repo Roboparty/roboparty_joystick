@@ -35,6 +35,7 @@ import com.gamepad.controller.domain.service.GamepadInputService
 import com.gamepad.controller.presentation.state.StickState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -43,6 +44,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -118,6 +120,7 @@ class RobotControlViewModel @Inject constructor(
 
     private val reconnecting = AtomicBoolean(false)
     private var reconnectJob: Job? = null
+    private var connectJob: Job? = null
     private var reconnectAttempt = 0
     private var connectedSinceElapsed = 0L
 
@@ -378,7 +381,9 @@ class RobotControlViewModel @Inject constructor(
                         .coerceAtMost(RECONNECT_MAX_MS)
                     reconnectAttempt++
                     delay(waitMs)
-                    connectRobotInternal().join()
+                    // Child of this job: cancelling the reconnect also cancels
+                    // an attempt that is still dialling.
+                    connectRobotInternal(this@launch).join()
                     if (_uiState.value.connectionStatus == ConnectionStatus.CONNECTED) {
                         return@launch
                     }
@@ -489,10 +494,12 @@ class RobotControlViewModel @Inject constructor(
 
     fun connectRobot() {
         if (reconnecting.get()) return
-        connectRobotInternal()
+        connectJob = connectRobotInternal()
     }
 
-    private fun connectRobotInternal(): Job = viewModelScope.launch {
+    private fun connectRobotInternal(
+        parent: CoroutineScope = viewModelScope
+    ): Job = parent.launch {
         val host = _uiState.value.serverHost
         val port = _uiState.value.serverPort
         _uiState.value = _uiState.value.copy(
@@ -501,7 +508,13 @@ class RobotControlViewModel @Inject constructor(
         )
         try {
             controlChannel.connect(host, port)
+            // The user may have disconnected while the socket was dialling;
+            // connect() flips the status before this coroutine resumes.
+            ensureActive()
             Log.i(TAG, "Connected to robot at $host:$port")
+        } catch (e: CancellationException) {
+            controlChannel.disconnect()
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Connect failed: ${e.message}")
             _uiState.value = _uiState.value.copy(
@@ -526,6 +539,8 @@ class RobotControlViewModel @Inject constructor(
     fun disconnectRobot() {
         reconnectJob?.cancel()
         reconnectJob = null
+        connectJob?.cancel()
+        connectJob = null
         viewModelScope.launch {
             controlChannel.disconnect()
         }

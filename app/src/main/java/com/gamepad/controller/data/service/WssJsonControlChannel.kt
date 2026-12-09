@@ -493,9 +493,13 @@ class WssJsonControlChannel(
                             0L
                         }
                     tokenExpiresAtElapsed = SystemClock.elapsedRealtime() + tokenTtlMs
-                    renewalSupported = obj["features"]?.jsonArray?.any {
-                        it.jsonPrimitive.contentOrNull == "token-renew-v2"
-                    } ?: false
+                    // A malformed `features` must not discard the whole
+                    // auth_result (that would leave connect() waiting).
+                    renewalSupported = runCatching {
+                        obj["features"]?.jsonArray?.any {
+                            it.jsonPrimitive.contentOrNull == "token-renew-v2"
+                        }
+                    }.getOrNull() ?: false
                     _isTokenValid.value = true
                     lastHeartbeatElapsed = SystemClock.elapsedRealtime()
                     val waiting = renewalCompletable
