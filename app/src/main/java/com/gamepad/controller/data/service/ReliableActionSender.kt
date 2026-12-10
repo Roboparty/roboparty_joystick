@@ -116,8 +116,7 @@ class ReliableActionSender(
             actionId = actionId,
             requestId = requestId,
             sequence = ++sequenceCounter,
-            timestamp = System.currentTimeMillis(),
-            token = controlChannel.token.value ?: ""
+            timestamp = System.currentTimeMillis()
         )
 
         return try {

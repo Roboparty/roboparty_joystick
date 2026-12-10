@@ -9,12 +9,12 @@ import com.gamepad.controller.data.model.packet.ControlPacket
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * 控制通道接口 — WSS/JSON 实现（rp_server /ws-json）
+ * 控制通道接口 — WSS 实现（rp_server /ws）
  *
  * 职责：
  * - App 配对密钥挑战-响应认证（ECDSA-P256）
  * - 控制租约（lease.acquire/heartbeat）
- * - 高频发送摇杆/速度/按键数据（50Hz）
+ * - 高频发送摇杆/按键数据（50Hz，protobuf 二进制帧）
  * - 心跳保活与断线重连
  */
 interface ControlChannel {
@@ -56,12 +56,12 @@ interface ControlChannel {
     fun rejectPairing()
 
     /**
-     * 连接到机器人 /ws-json
+     * 连接到机器人 /ws
      *
      * 1. 读取 /identity 并校验 SN/设备密钥绑定
      * 2. auth_request → challenge → challenge_response（ECDSA-P256）
      * 3. auth_result 保存 JWT
-     * 4. lease.acquire 获取控制权
+     * 4. 租约推迟到第一帧控制指令时才申请（lease.acquire）
      *
      * @param host 机器人 IP 地址
      * @param port rp_server 端口（默认 9000）
@@ -76,16 +76,12 @@ interface ControlChannel {
     /**
      * 发送控制指令（50Hz）
      *
-     * 将 ControlPacket 序列化为 JSON，自动携带认证 Token。
+     * 将 ControlPacket 编码为 protobuf `ControlFrame`；鉴权用会话 token，帧里不带 token。
      */
     fun sendControl(packet: ControlPacket)
 
     /**
-     * 发送软件停止并锁存 — 三步确认协议
-     *
-     * 1. 发送 stop request
-     * 2. 等待服务器返回 accepted
-     * 3. 发送 stop received
+     * 发送软件停止并锁存，等待服务器 StopAck 确认。
      *
      * @return 是否收到服务器确认
      */
@@ -101,7 +97,7 @@ interface ControlChannel {
     /**
      * 发送原始JSON数据
      *
-     * 用于发送技能动作等非控制指令
+     * 用于发送技能动作等仍走 JSON 文本帧的指令
      *
      * @param json JSON字符串
      */

@@ -17,8 +17,7 @@ data class SkillActionPacket(
     @SerialName("action_id") val actionId: String,
     @SerialName("request_id") val requestId: String,
     @SerialName("sequence") val sequence: Long,
-    @SerialName("timestamp") val timestamp: Long = System.currentTimeMillis(),
-    @SerialName("token") val token: String = ""
+    @SerialName("timestamp") val timestamp: Long = System.currentTimeMillis()
 )
 
 /**

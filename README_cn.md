@@ -12,7 +12,7 @@
 
 <p align="center">
   面向 Roboparty 机器人的 Android 控制端。<br>
-  物理手柄、触屏摇杆、WSS/JSON 机器人链路、遥测和技能动作集中在一个控制台中。
+  物理手柄、触屏摇杆、protobuf over WSS 机器人链路、遥测和技能动作集中在一个控制台中。
 </p>
 
 <p align="center">
@@ -27,14 +27,14 @@
 
 ## 不被黑盒限制的控制台
 
-**Roboparty Joystick 是面向真实机器人的 Android 操作控制台。** 它把 WSS/JSON 机器人链路、手柄输入、触屏控制、遥测、技能动作和带锁存的软件停止流程集中到一个界面中。
+**Roboparty Joystick 是面向真实机器人的 Android 操作控制台。** 它把 protobuf over WSS 机器人链路、手柄输入、触屏控制、遥测、技能动作和带锁存的软件停止流程集中到一个界面中。
 
 <table width="100%">
 <thead>
 <tr><th align="left" width="33%">控制</th><th align="left" width="33%">连接</th><th align="left" width="34%">运行</th></tr>
 </thead>
 <tbody>
-<tr><td valign="top">双虚拟摇杆、物理手柄、姿态切换和 50 Hz 控制包发送。</td><td valign="top">WSS/JSON 是 rp_server 的传输方式。认证使用配对密钥的 ECDSA 挑战（Android Keystore）。</td><td valign="top">电池、IMU 和电机状态面板，可靠技能动作，软件停止锁存和 OTA 更新。</td></tr>
+<tr><td valign="top">双虚拟摇杆、物理手柄、姿态切换和 50 Hz 控制包发送。</td><td valign="top">protobuf over WSS 是 rp_server 的传输方式。认证使用配对密钥的 ECDSA 挑战（Android Keystore）。</td><td valign="top">电池、IMU 和电机状态面板，可靠技能动作，软件停止锁存和 OTA 更新。</td></tr>
 </tbody>
 </table>
 
@@ -47,7 +47,7 @@
 ## 功能特性
 
 ### 核心控制
-- **控制通道**：WSS/JSON（`/ws-json`），带显式控制租约
+- **控制通道**：WSS `/ws` —— 控制帧与遥测走 protobuf 二进制帧，认证 / 租约 / 心跳 / 技能动作走 JSON 文本帧，带显式控制租约
 - **手柄输入**：支持物理游戏手柄（摇杆、按键、十字键）
 - **触屏操控**：虚拟摇杆圆盘，支持触屏拖拽控制
 - **高频发送**：50Hz 控制包发送频率（20ms/帧）
@@ -56,7 +56,7 @@
 
 ### 认证与安全
 - **三步认证**：AuthRequest → Challenge → ChallengeResponse → Token
-- **挑战-响应认证**：WSS/JSON 使用 Android Keystore 的 ECDSA-P256，由已配对 App 公钥验签
+- **挑战-响应认证**：在 `/ws` 上带内完成，使用 Android Keystore 的 ECDSA-P256，由已配对 App 公钥验签
 - **密钥存储**：密钥在「设置 → 授权与绑定」中设置，使用 Android Keystore 加密，APK 内不再硬编码
 - **SN 绑定**：认证前读取 `GET /identity`（SN 来自 TUI）；SN 变化会拒绝连接，需清除绑定后重新配对
 - **一次性配对码**：机器人运行 `rp-server-pair code`，App 在「授权与绑定」输入 6 位码登记 App 公钥（EC P-256，Keystore 私钥）
@@ -214,42 +214,30 @@ app/src/main/java/com/gamepad/controller/
 | auth | 认证、心跳、重连参数 |
 | ota | OTA 更新服务器配置 |
 
-> rp_server 只启用 `/ws-json`。`tls=false` 时使用 `ws://`，`tls=true` 时使用 `wss://` 并校验 `/identity.tlsSpkiSha256`。
+> 掌机 App 连的是 rp_server 的 `/ws`（子协议 `roboparty.v2.proto`），固定使用 `wss://` 并校验 `/identity.tlsSpkiSha256`；服务端未启用 TLS 时拒绝连接。
+> 需要 rp_server 1.7.0 或更新：App 走 `/ws` 带内认证，更老的服务端会拒绝握手。
 
 ## 通信协议
 
-### 控制包
+链路是 WSS `/ws`（子协议 `roboparty.v2.proto`）。控制帧和遥测走 protobuf 二进制帧
+（一帧一个 `roboparty.v1.Envelope`），控制面仍走 JSON 文本帧。
 
-```json
-{
-  "type": "control",
-  "token": "xxx",
-  "timestamp": 1723024800000,
-  "sequence": 1,
-  "left_stick_x": 0.5,
-  "left_stick_y": -0.3,
-  "right_stick_x": 0.0,
-  "right_stick_y": 0.0,
-  "btn_a": false,
-  "btn_b": false,
-  "btn_x": false,
-  "btn_y": false,
-  "btn_lb": false,
-  "btn_rb": false,
-  "btn_lt": false,
-  "btn_rt": false,
-  "lt": 0.0,
-  "rt": 0.0,
-  "dpad_up": false,
-  "dpad_down": false,
-  "dpad_left": false,
-  "dpad_right": false
-}
-```
+| 消息 | 帧类型 |
+|---|---|
+| 控制帧、IMU / 电池 / 电机遥测、软件停止 | protobuf 二进制 |
+| 认证握手与带内续期、租约、心跳、技能动作及其 ack、错误 | JSON 文本 |
 
-`lt`/`rt` 为 `[0,1]` 的模拟扳机，rp_server 会映射为负的 `AXIS_LT/RT` 用于转向；`btn_lt`/`btn_rt` 作为数字量兜底。
+### 控制帧
+
+`Envelope.control` 是 `ControlFrame`：`Header`（时间戳、`uint32` 序列号）、
+六个 `Joystick` 轴和十个 `ButtonEvent`。轴归一化到 `[-1,1]`；`lt`/`rt` 以负的
+`AXIS_LT`/`AXIS_RT` 发出（推理侧把它们当转向），按键位作为数字量兜底。
+
+帧里不带 token：rp_server 用会话 token 鉴权。
 
 ### 技能动作
+
+仍是 JSON 文本帧，两阶段确认：
 
 ```json
 {
@@ -257,31 +245,24 @@ app/src/main/java/com/gamepad/controller/
   "action_id": "handshake",
   "request_id": "uuid-xxx",
   "sequence": 1,
-  "timestamp": 1723024800000,
-  "token": "xxx"
+  "timestamp": 1723024800000
 }
 ```
 
-### 软件停止协议
+### 软件停止
 
-三步确认协议，确保急停指令可靠送达：
-
-```
-客户端 → 服务器: { type: "stop", status: "request" }
-服务器 → 客户端: { type: "stop", status: "accepted" }
-客户端 → 服务器: { type: "stop", status: "received" }
-```
-
-服务端会锁存这次软件停止，直到显式清除前拒绝新的 `lease.acquire`：
+一次 protobuf `StopRequest` 对一次 `StopAck`。服务端会锁存这次软件停止，
+直到显式清除前拒绝新的 `lease.acquire`：
 
 ```
-客户端 → 服务器: { type: "stop", status: "clear" }
-服务器 → 客户端: { type: "stop", status: "cleared" }
+客户端 -> 服务器: Envelope.stop { status: "request", request_id }
+服务器 -> 客户端: Envelope.stop_ack { status: "stopped" | "failed", request_id }
+
+客户端 -> 服务器: Envelope.stop { status: "clear", request_id }
+服务器 -> 客户端: Envelope.stop_ack { status: "cleared", request_id }
 ```
 
-清除后需要重新申请控制权。
-
-UI 状态反馈：发送中 → 等待确认 → 已确认（或确认失败）。
+清除后需要重新申请控制权。UI 状态反馈：发送中 -> 等待确认 -> 已确认（或确认失败）。
 
 ### 认证流程
 

@@ -6,6 +6,7 @@ plugins {
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.protobuf)
 }
 
 val localProperties = Properties().apply {
@@ -23,8 +24,8 @@ android {
         applicationId = "com.gamepad.controller"
         minSdk = 28
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.2.0"
+        versionCode = 5
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -81,6 +82,20 @@ android {
     }
 }
 
+protobuf {
+    protoc {
+        // Keep in sync with `protobuf-runtime` in gradle/libs.versions.toml.
+        artifact = "com.google.protobuf:protoc:3.25.5"
+    }
+    generateProtoTasks {
+        all().forEach { task ->
+            task.builtins {
+                create("java") { option("lite") }
+            }
+        }
+    }
+}
+
 dependencies {
     // --- AndroidX Core ---
     implementation(libs.core.ktx)
@@ -118,6 +133,9 @@ dependencies {
 
     // --- WSS/JSON app gateway ---
     implementation(libs.okhttp)
+
+    // --- Protocol Buffers (rp_server /ws binary frames) ---
+    implementation(libs.protobuf.javalite)
 
     // --- Testing ---
     testImplementation(libs.junit)

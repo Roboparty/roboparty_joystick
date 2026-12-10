@@ -6,7 +6,7 @@ package com.gamepad.controller.di
 import android.content.Context
 import com.gamepad.controller.data.config.ConnectionConfig
 import com.gamepad.controller.data.service.GamepadInputManager
-import com.gamepad.controller.data.service.WssJsonControlChannel
+import com.gamepad.controller.data.service.WssControlChannel
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.domain.service.GamepadInputService
 import dagger.Binds
@@ -26,7 +26,7 @@ object NetworkModule {
     fun provideControlChannel(
         @ApplicationContext context: Context,
         config: ConnectionConfig
-    ): ControlChannel = WssJsonControlChannel(context, config)
+    ): ControlChannel = WssControlChannel(context, config)
 }
 
 @Module

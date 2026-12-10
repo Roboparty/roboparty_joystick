@@ -12,7 +12,7 @@
 
 <p align="center">
   A focused Android control surface for Roboparty robots.<br>
-  Physical gamepads, touch joysticks, a WSS/JSON robot link, telemetry and skills in one cockpit.
+  Physical gamepads, touch joysticks, a protobuf-over-WSS robot link, telemetry and skills in one cockpit.
 </p>
 
 <p align="center">
@@ -27,14 +27,14 @@
 
 ## Control Without the Black Box
 
-**Roboparty Joystick is the Android operator console for real-time robot control.** It combines the WSS/JSON robot link with gamepad input, touch control, telemetry, skill actions and a latched software stop.
+**Roboparty Joystick is the Android operator console for real-time robot control.** It combines the protobuf-over-WSS robot link with gamepad input, touch control, telemetry, skill actions and a latched software stop.
 
 <table width="100%">
 <thead>
 <tr><th align="left" width="33%">Control</th><th align="left" width="33%">Connection</th><th align="left" width="34%">Operations</th></tr>
 </thead>
 <tbody>
-<tr><td valign="top">Dual virtual joysticks, physical gamepads, posture switching and 50 Hz control packets.</td><td valign="top">WSS/JSON is the rp_server transport. Auth uses a paired-key ECDSA challenge (Android Keystore).</td><td valign="top">Live battery, IMU and motor panels, reliable skills, latched software stop and OTA updates.</td></tr>
+<tr><td valign="top">Dual virtual joysticks, physical gamepads, posture switching and 50 Hz control packets.</td><td valign="top">Protobuf over WSS is the rp_server transport. Auth uses a paired-key ECDSA challenge (Android Keystore).</td><td valign="top">Live battery, IMU and motor panels, reliable skills, latched software stop and OTA updates.</td></tr>
 </tbody>
 </table>
 
@@ -47,7 +47,7 @@ Use the Obtainium badge above or open the latest GitHub Release. Tagged CI build
 ## Features
 
 ### Core Control
-- **Control channel**: WSS/JSON (`/ws-json`) with explicit control lease
+- **Control channel**: WSS `/ws` — protobuf binary control/telemetry, JSON control plane (auth, lease, heartbeat, skill actions), with explicit control lease
 - **Gamepad input**: physical gamepads supported (sticks, buttons, D-pad)
 - **Touch control**: virtual joystick discs with touch-drag support
 - **High-frequency sending**: 50Hz control packet rate (20ms/frame)
@@ -56,7 +56,7 @@ Use the Obtainium badge above or open the latest GitHub Release. Tagged CI build
 
 ### Authentication & Security
 - **Three-step authentication**: AuthRequest → Challenge → ChallengeResponse → Token
-- **Challenge-response auth**: ECDSA-P256 with an Android Keystore key, verified by the paired app key on `/ws-json`
+- **Challenge-response auth**: ECDSA-P256 with an Android Keystore key, verified by the paired app key in-band on `/ws`
 - **Key storage**: the shared key is set in Settings → 授权与绑定 and encrypted with Android Keystore; no key is hardcoded in the APK
 - **SN binding**: `GET /identity` (SN from TUI) is checked before auth; a changed SN blocks the connection until the binding is cleared
 - **One-time pairing code**: run `rp-server-pair code` on the robot, enter the 6-digit code under Settings → 授权与绑定 to register the app EC P-256 key
@@ -216,38 +216,28 @@ The configuration file is located at `app/src/main/assets/connection_config.json
 
 ## Communication Protocol
 
-### Control Packet
+The link is WSS `/ws` with the `roboparty.v2.proto` subprotocol. Control and
+telemetry are protobuf binary frames (one `roboparty.v1.Envelope` per frame);
+the control plane stays JSON text frames.
 
-```json
-{
-  "type": "control",
-  "token": "xxx",
-  "timestamp": 1723024800000,
-  "sequence": 1,
-  "left_stick_x": 0.5,
-  "left_stick_y": -0.3,
-  "right_stick_x": 0.0,
-  "right_stick_y": 0.0,
-  "btn_a": false,
-  "btn_b": false,
-  "btn_x": false,
-  "btn_y": false,
-  "btn_lb": false,
-  "btn_rb": false,
-  "btn_lt": false,
-  "btn_rt": false,
-  "lt": 0.0,
-  "rt": 0.0,
-  "dpad_up": false,
-  "dpad_down": false,
-  "dpad_left": false,
-  "dpad_right": false
-}
-```
+| Messages | Frame type |
+|---|---|
+| Control frames, IMU / battery / motor telemetry, software stop | protobuf binary |
+| Auth handshake and in-band renewal, lease, heartbeat, skill actions and their acks, errors | JSON text |
 
-`lt`/`rt` are analog triggers in `[0,1]`; rp_server maps them to negative `AXIS_LT/RT` for yaw. `btn_lt`/`btn_rt` remain the digital fallback.
+### Control Frame
+
+`Envelope.control` is a `ControlFrame`: a `Header` (timestamp, `uint32`
+sequence), six `Joystick` axes and ten `ButtonEvent` entries. Axes are
+normalised to `[-1,1]`. `lt`/`rt` go out as negative `AXIS_LT`/`AXIS_RT`
+because inference reads them as yaw, with the button bit as the digital
+fallback.
+
+The frame carries no token: rp_server authorises from the session token.
 
 ### Skill Action
+
+Still a JSON text frame with a two-phase ack:
 
 ```json
 {
@@ -255,33 +245,29 @@ The configuration file is located at `app/src/main/assets/connection_config.json
   "action_id": "handshake",
   "request_id": "uuid-xxx",
   "sequence": 1,
-  "timestamp": 1723024800000,
-  "token": "xxx"
+  "timestamp": 1723024800000
 }
 ```
 
-### Software Stop Protocol
+### Software Stop
 
-Three-step confirmation protocol to ensure reliable delivery of the e-stop command:
-
-```
-Client → Server: { type: "stop", status: "request" }
-Server → Client: { type: "stop", status: "accepted" }
-Client → Server: { type: "stop", status: "received" }
-```
-
-The server latches the software stop and rejects new `lease.acquire` requests until
-it is explicitly cleared:
+One protobuf `StopRequest` and one `StopAck`. The server latches the software
+stop and rejects new `lease.acquire` requests until it is explicitly cleared:
 
 ```
-Client → Server: { type: "stop", status: "clear" }
-Server → Client: { type: "stop", status: "cleared" }
+Client -> Server: Envelope.stop { status: "request", request_id }
+Server -> Client: Envelope.stop_ack { status: "stopped" | "failed", request_id }
+
+Client -> Server: Envelope.stop { status: "clear", request_id }
+Server -> Client: Envelope.stop_ack { status: "cleared", request_id }
 ```
 
 After clearing, the client must acquire the control lease again. UI status
-feedback: sending → waiting for confirmation → confirmed (or failed).
+feedback: sending -> waiting for confirmation -> confirmed (or failed).
 
 ### WSS control (recommended)
+
+Requires rp_server 1.7.0 or newer: the app dials `/ws` and authenticates in-band, which older servers reject.
 
 Set `control.tls` to `true` for WSS. Pair first with `rp-server-pair code`, then the app signs the challenge with its Keystore EC key; TLS is pinned to `/identity.tlsSpkiSha256`.
 

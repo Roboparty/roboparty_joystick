@@ -42,7 +42,7 @@ data class ConnectionConfig(
 data class ControlConfig(
     @SerialName("host") val host: String = "10.43.21.32",
     @SerialName("port") val port: Int = 9000,
-    /** Use HTTPS for /identity and WSS for /ws-json. */
+    /** Use HTTPS for /identity and WSS for /ws. */
     @SerialName("tls") val tls: Boolean = true
 )
 

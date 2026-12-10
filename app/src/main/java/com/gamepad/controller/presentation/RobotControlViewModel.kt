@@ -20,7 +20,7 @@ import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.ReliableActionSender
 import com.gamepad.controller.data.service.StickLatencyProbe
-import com.gamepad.controller.data.service.WssJsonControlChannel
+import com.gamepad.controller.data.service.WssControlChannel
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.domain.model.ActionRequestState
 import com.gamepad.controller.domain.model.ControlSnapshot
@@ -282,8 +282,8 @@ class RobotControlViewModel @Inject constructor(
             handleSkillActionAckCompleted(requestId, status, executionTime)
         }
 
-        // 设置 WSS/JSON 通道回调
-        (controlChannel as? WssJsonControlChannel)?.let { wss ->
+        // 设置 WSS 通道回调
+        (controlChannel as? WssControlChannel)?.let { wss ->
             wss.onBatteryDataReceived = batteryCallback
             wss.onImuDataReceived = imuCallback
             wss.onMotorDataReceived = motorCallback
@@ -559,16 +559,7 @@ class RobotControlViewModel @Inject constructor(
     // ==================== 指令发送 ====================
 
     /**
-     * 构建目标 JSON 格式的 ControlPacket 并发送
-     *
-     * 格式：
-     * {
-     *   "timestamp": ..., "sequence": ...,
-     *   "left_stick_x": ..., "left_stick_y": ...,
-     *   "right_stick_x": ..., "right_stick_y": ...,
-     *   "btn_a": true/false, "btn_b": ..., ...
-     *   "dpad_up": ..., "dpad_down": ..., ...
-     * }
+     * 构建 ControlPacket 并发送（由通道编码为 protobuf ControlFrame）
      */
     private fun sendControlPacket() {
         val state = _uiState.value
@@ -607,7 +598,7 @@ class RobotControlViewModel @Inject constructor(
             dpadRight = GamepadButton.DPAD_RIGHT in pressed
         )
 
-        Log.d(TAG, "Sending ${packet.type} packet, seq=${packet.sequence}")
+        Log.d(TAG, "Sending control packet, seq=${packet.sequence}")
         controlChannel.sendControl(packet)
     }
 

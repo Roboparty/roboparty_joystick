@@ -20,21 +20,24 @@ import com.gamepad.controller.data.model.ImuData
 import com.gamepad.controller.data.model.MotorStatusResponse
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.model.packet.ControlPacket
+import com.gamepad.controller.data.proto.EnvelopeMapping
+import com.gamepad.controller.data.proto.ServerEnvelopeDispatcher
 import com.gamepad.controller.domain.service.ControlChannel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -47,24 +50,35 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+import roboparty.v1.Auth.StopAck
+import roboparty.v1.EnvelopeOuterClass.Envelope
+import roboparty.v1.Responses.ConnResponse
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 
 /**
- * JSON over WebSocket 控制通道（/ws-json），支持 WSS + SPKI pin。
+ * 控制通道（rp_server /ws），支持 WSS + SPKI pin。
+ *
+ * 控制帧与遥测走 protobuf 二进制帧；认证、续期、租约、心跳、技能动作仍走
+ * JSON 文本帧——这些消息低频且服务器契约里本就如此。
  *
  * 认证：App 私钥（Keystore, EC P-256）对 `<appKeyId>:<challenge>` 做
  * SHA256withECDSA；服务端验签后下发 JWT。传输安全完全交给 TLS，不手搓加密。
  */
-class WssJsonControlChannel(
+class WssControlChannel(
     private val context: Context,
     private val config: ConnectionConfig
 ) : ControlChannel {
 
     companion object {
-        private const val TAG = "WssJsonControl"
+        private const val TAG = "WssControl"
+        private const val SUBPROTOCOL = "roboparty.v2.proto"
+        private const val MIN_PROTOCOL_VERSION = 2
         private const val RENEW_TIMEOUT_MS = 10_000L
         private const val RENEW_RETRY_BASE_MS = 5_000L
         private const val RENEW_RETRY_MAX_MS = 60_000L
@@ -73,6 +87,7 @@ class WssJsonControlChannel(
         private const val RENEW_AWAIT_MARGIN_MS = 1_000L     // 等响应最多到到期前 1s
         private const val RENEW_MIN_AWAIT_MS = 500L
         private const val TOKEN_EXPIRY_MARGIN_MS = 1_500L    // 比停止重试晚，留给最后一搏
+        private val AUTH_ERROR_CODES = setOf("UNAUTHORIZED", "FORBIDDEN", "INVALID_TOKEN")
     }
 
     /** 遥控期间抑制 WiFi 省电：PS/DTIM 唤醒会把上行命令拖到 40~100ms。 */
@@ -105,8 +120,10 @@ class WssJsonControlChannel(
     private var client: OkHttpClient? = null
     private var authCompletable = CompletableDeferred<Boolean>()
     private var leaseCompletable = CompletableDeferred<Boolean>()
+    @Volatile private var leaseJob: Job? = null
+    private val leaseMutex = Mutex()
     @Volatile private var hasControlLease = false
-    @Volatile private var leaseRequested = false
+    private val leaseBackoff = LeaseBackoff()
     private var stopCompletable = CompletableDeferred<Boolean>()
     private var clearCompletable = CompletableDeferred<Boolean>()
     private var heartbeatJob: Job? = null
@@ -115,7 +132,8 @@ class WssJsonControlChannel(
     @Volatile private var tokenTtlMs = 0L
     @Volatile private var renewalSupported = false
     @Volatile private var renewalCompletable: CompletableDeferred<Boolean>? = null
-    @Volatile private var lastHeartbeatElapsed = 0L
+    private val heartbeatClock = HeartbeatClock(config.auth.heartbeatTimeoutMs)
+    private val loggedUnhandledBodies = ConcurrentHashMap.newKeySet<Envelope.BodyCase>()
 
     var onBatteryDataReceived: ((BatteryData) -> Unit)? = null
     var onImuDataReceived: ((ImuData) -> Unit)? = null
@@ -150,10 +168,16 @@ class WssJsonControlChannel(
                 throw IllegalStateException("尚未配对：请在设置→授权与绑定中粘贴配对 URI")
             }
             client = buildClient()
-            val url = "wss://$host:$port/ws-json"
+            val url = "wss://$host:$port/ws"
             authCompletable = CompletableDeferred()
             leaseCompletable = CompletableDeferred()
-            webSocket = client?.newWebSocket(Request.Builder().url(url).build(), listener)
+            webSocket = client?.newWebSocket(
+                Request.Builder()
+                    .url(url)
+                    .header("Sec-WebSocket-Protocol", SUBPROTOCOL)
+                    .build(),
+                listener
+            )
             val authenticated = withTimeoutOrNull(config.auth.timeoutMs.toLong() * 3) {
                 authCompletable.await()
             } ?: false
@@ -183,8 +207,17 @@ class WssJsonControlChannel(
 
     private fun cleanup() {
         releaseWifiLock()
+        // 先让 socket 失效：旧协程和回调看到 null 就不会改新会话的状态。
+        val socket = webSocket
+        webSocket = null
+        client = null
+        socket?.close(1000, "client disconnect")
+
         hasControlLease = false
-        leaseRequested = false
+        leaseJob?.cancel()
+        leaseJob = null
+        leaseBackoff.reset()
+        loggedUnhandledBodies.clear()
         _isConnected.value = false
         heartbeatJob?.cancel()
         heartbeatJob = null
@@ -203,9 +236,6 @@ class WssJsonControlChannel(
         tokenTtlMs = 0L
         renewalSupported = false
         _isTokenValid.value = false
-        webSocket?.close(1000, "client disconnect")
-        webSocket = null
-        client = null
     }
 
     private fun acquireWifiLock() {
@@ -254,49 +284,41 @@ class WssJsonControlChannel(
             requestLease()
             return
         }
-        socket.send(json.encodeToString(packet.copy(token = _token.value ?: "")))
+        socket.send(EnvelopeMapping.controlEnvelope(packet).toWire())
     }
 
     private fun requestLease() {
-        if (leaseRequested || hasControlLease) return
-        leaseRequested = true
-        scope.launch {
-            try {
-                ensureLease()
-            } finally {
-                leaseRequested = false
-            }
-        }
+        if (hasControlLease || leaseJob?.isActive == true) return
+        if (!leaseBackoff.mayRetry(SystemClock.elapsedRealtime())) return
+        leaseJob = scope.launch { acquireLease() }
     }
 
-    private suspend fun ensureLease(): Boolean {
-        val socket = webSocket ?: return false
-        if (hasControlLease) return true
-        if (!_isConnected.value) return false
-        leaseCompletable = CompletableDeferred()
-        socket.send(buildJsonObject {
-            put("type", "lease.acquire")
-            put("token", _token.value ?: "")
-        }.toString())
-        val acquired = withTimeoutOrNull(config.auth.timeoutMs) { leaseCompletable.await() } ?: false
-        if (acquired && hasControlLease) {
-            startHeartbeat()
-            return true
-        }
-        return false
+    /**
+     * 申请控制租约。[leaseMutex] 让控制循环和急停清除两条入口串行，
+     * 不会各等各的 deferred。
+     *
+     * 退避只在 [requestLease] 里判断，所以 [clearEstop] 直接调这里是立刻重取。
+     */
+    private suspend fun acquireLease(): Boolean = leaseMutex.withLock {
+        if (hasControlLease) return@withLock true
+        if (!_isConnected.value) return@withLock false
+        val socket = webSocket ?: return@withLock false
+        val deferred = CompletableDeferred<Boolean>()
+        leaseCompletable = deferred
+        socket.send(buildJsonObject { put("type", "lease.acquire") }.toString())
+        withTimeoutOrNull(config.auth.timeoutMs) { deferred.await() }
+        // 用 hasControlLease 而不是 await 的结果：租约可能在超时之后才到手。
+        if (hasControlLease) return@withLock true
+        // 只在还是同一条连接时记退避：cleanup 之后的旧协程不能改新会话的状态。
+        if (webSocket === socket) leaseBackoff.recordFailure(SystemClock.elapsedRealtime())
+        return@withLock false
     }
 
     override suspend fun sendEstop(): Boolean {
         val socket = webSocket ?: return false
         stopCompletable = CompletableDeferred()
         val requestId = "joy-${System.currentTimeMillis()}"
-        socket.send(buildJsonObject {
-            put("type", "stop")
-            put("status", "request")
-            put("request_id", requestId)
-            put("token", _token.value ?: "")
-            put("timestamp", System.currentTimeMillis())
-        }.toString())
+        socket.send(EnvelopeMapping.stopEnvelope("request", requestId).toWire())
         val stopped = withTimeoutOrNull(config.auth.timeoutMs.toLong() * 3) {
             stopCompletable.await()
         } ?: false
@@ -307,26 +329,15 @@ class WssJsonControlChannel(
     override suspend fun clearEstop(): Boolean {
         val socket = webSocket ?: return false
         clearCompletable = CompletableDeferred()
-        socket.send(buildJsonObject {
-            put("type", "stop")
-            put("status", "clear")
-            put("token", _token.value ?: "")
-            put("timestamp", System.currentTimeMillis())
-        }.toString())
+        socket.send(
+            EnvelopeMapping.stopEnvelope("clear", "joy-${System.currentTimeMillis()}").toWire()
+        )
         val cleared = withTimeoutOrNull(config.auth.timeoutMs) { clearCompletable.await() } ?: false
         if (!cleared) return false
-
-        leaseCompletable = CompletableDeferred()
-        socket.send(buildJsonObject {
-            put("type", "lease.acquire")
-            put("token", _token.value ?: "")
-        }.toString())
-        val acquired = withTimeoutOrNull(config.auth.timeoutMs) { leaseCompletable.await() } ?: false
-        if (acquired && hasControlLease) {
-            lastHeartbeatElapsed = SystemClock.elapsedRealtime()
-            startHeartbeat()
-        }
-        return acquired && hasControlLease
+        // 结束在途的获取，免得排队等一个服务端会以 CONTROL_STOPPED 回绝的尝试。
+        // 句柄留着：清空它可能抹掉这期间新起的那一次。
+        leaseJob?.cancelAndJoin()
+        return acquireLease()
     }
 
     override fun sendJson(json: String) {
@@ -366,7 +377,7 @@ class WssJsonControlChannel(
         } catch (e: Exception) {
             throw IllegalStateException("无法在 pin 下读取机器人身份: ${e.message}")
         }
-        if (identity.protocolVersion < 2 || "pair-pin-v2" !in identity.features) {
+        if (identity.protocolVersion < MIN_PROTOCOL_VERSION || "pair-pin-v2" !in identity.features) {
             throw IllegalStateException("机器人协议版本过旧，需要 v2 配对协议")
         }
         if (identity.tlsEnabled != true) {
@@ -418,22 +429,31 @@ class WssJsonControlChannel(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-            if (webSocket !== this@WssJsonControlChannel.webSocket) return
+            if (webSocket !== this@WssControlChannel.webSocket) return
             try {
-                handleMessage(text)
+                handleText(text)
             } catch (e: Exception) {
-                Log.w(TAG, "Bad server message: ${e.message}")
+                Log.w(TAG, "Bad server text message: ${e.message}")
+            }
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (webSocket !== this@WssControlChannel.webSocket) return
+            try {
+                handleBinary(bytes)
+            } catch (e: Exception) {
+                Log.w(TAG, "Bad server protobuf frame (${bytes.size} bytes): ${e.message}")
             }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (webSocket !== this@WssJsonControlChannel.webSocket) return
+            if (webSocket !== this@WssControlChannel.webSocket) return
             Log.w(TAG, "WebSocket failure: ${t.message}")
             failSession()
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (webSocket !== this@WssJsonControlChannel.webSocket) return
+            if (webSocket !== this@WssControlChannel.webSocket) return
             val wasConnected = _isConnected.value
             cleanup()
             _isConnected.value = false
@@ -453,7 +473,57 @@ class WssJsonControlChannel(
         if (wasConnected && !userDisconnectRequested) onSessionLost?.invoke()
     }
 
-    private fun handleMessage(text: String) {
+    private fun handleBinary(bytes: ByteString) {
+        ServerEnvelopeDispatcher.dispatch(Envelope.parseFrom(bytes.toByteArray()), binarySink)
+    }
+
+    private val binarySink = object : ServerEnvelopeDispatcher.Sink {
+        override fun onConn(conn: ConnResponse) = handleConn(conn)
+        override fun onImu(data: ImuData) {
+            onImuDataReceived?.invoke(data)
+        }
+
+        override fun onBattery(data: BatteryData) {
+            onBatteryDataReceived?.invoke(data)
+        }
+
+        override fun onMotors(data: MotorStatusResponse) {
+            onMotorDataReceived?.invoke(data)
+        }
+
+        override fun onStopAck(ack: StopAck) = handleStopAck(ack)
+        override fun onError(message: String) {
+            Log.w(TAG, "server error: $message")
+        }
+
+        override fun onUnhandled(body: Envelope.BodyCase) {
+            // An unsupported telemetry body can repeat at its own rate; log the
+            // shape once per session instead of once per frame.
+            if (loggedUnhandledBodies.add(body)) {
+                Log.d(TAG, "Unhandled envelope body: $body")
+            }
+        }
+    }
+
+    private fun handleConn(conn: ConnResponse) {
+        if (conn.protocolVersion < MIN_PROTOCOL_VERSION) {
+            Log.e(TAG, "Server protocol v${conn.protocolVersion} < $MIN_PROTOCOL_VERSION")
+            failSession()
+            return
+        }
+        Log.i(TAG, "Server conn: v${conn.protocolVersion} hw_ok=${conn.hardwareOk} " +
+            "features=${conn.featuresList}")
+    }
+
+    private fun handleStopAck(ack: StopAck) {
+        when (ack.status) {
+            "stopped" -> if (!stopCompletable.isCompleted) stopCompletable.complete(true)
+            "failed" -> if (!stopCompletable.isCompleted) stopCompletable.complete(false)
+            "cleared" -> if (!clearCompletable.isCompleted) clearCompletable.complete(true)
+        }
+    }
+
+    private fun handleText(text: String) {
         val obj = json.parseToJsonElement(text).jsonObject
         when (obj["type"]?.jsonPrimitive?.content) {
             "challenge" -> {
@@ -501,7 +571,7 @@ class WssJsonControlChannel(
                         }
                     }.getOrNull() ?: false
                     _isTokenValid.value = true
-                    lastHeartbeatElapsed = SystemClock.elapsedRealtime()
+                    heartbeatClock.mark(SystemClock.elapsedRealtime())
                     val waiting = renewalCompletable
                     if (waiting != null) {
                         waiting.complete(true)
@@ -521,23 +591,20 @@ class WssJsonControlChannel(
                 }
                 if (!authCompletable.isCompleted) authCompletable.complete(ok)
             }
-            "battery" -> onBatteryDataReceived?.invoke(json.decodeFromString<BatteryData>(text))
-            "imu" -> onImuDataReceived?.invoke(json.decodeFromString<ImuData>(text))
-            "motors" -> onMotorDataReceived?.invoke(json.decodeFromString<MotorStatusResponse>(text))
-            "heartbeat" -> lastHeartbeatElapsed = SystemClock.elapsedRealtime()
+            "heartbeat" -> heartbeatClock.mark(SystemClock.elapsedRealtime())
             "lease" -> {
                 val status = obj["status"]?.jsonPrimitive?.content
                 if (status == "acquired") {
+                    // 拿到租约的唯一入口：即使等它的协程已经超时，心跳也必须在这里启动。
                     hasControlLease = true
+                    leaseBackoff.reset()
+                    heartbeatClock.mark(SystemClock.elapsedRealtime())
+                    startHeartbeat()
                     if (!leaseCompletable.isCompleted) leaseCompletable.complete(true)
-                } else if (status != "renewed" && status != "active") {
+                } else {
+                    // /ws 只会回 acquired / released / expired / cleared。
                     failSession()
                 }
-            }
-            "stop" -> when (obj["status"]?.jsonPrimitive?.content) {
-                "stopped" -> if (!stopCompletable.isCompleted) stopCompletable.complete(true)
-                "failed" -> if (!stopCompletable.isCompleted) stopCompletable.complete(false)
-                "cleared" -> if (!clearCompletable.isCompleted) clearCompletable.complete(true)
             }
             "skill_action_ack_received" -> {
                 obj["request_id"]?.jsonPrimitive?.content?.let { onSkillActionAckReceived?.invoke(it) }
@@ -549,9 +616,17 @@ class WssJsonControlChannel(
                 onSkillActionAckCompleted?.invoke(id, status, elapsed)
             }
             "error" -> {
-                Log.w(TAG, "server error: ${obj["message"]?.jsonPrimitive?.content}")
+                // 服务器对无法识别的文本帧也回 error；连接本身没坏，只记日志。
+                val code = obj["code"]?.jsonPrimitive?.content.orEmpty()
+                Log.w(TAG, "server error: $code ${obj["message"]?.jsonPrimitive?.content}")
                 if (!leaseCompletable.isCompleted) leaseCompletable.complete(false)
-                failSession()
+                // 这三个码都说明这条会话拿不到 control scope，而 stop/clear/lease
+                // 都要 control scope，所以挂起的急停必然失败，让它立刻返回而不是干等超时。
+                // ControlError 码不能这么判：错误不带 request id，无从知道是哪一次操作。
+                if (code in AUTH_ERROR_CODES) {
+                    if (!stopCompletable.isCompleted) stopCompletable.complete(false)
+                    if (!clearCompletable.isCompleted) clearCompletable.complete(false)
+                }
             }
         }
     }
@@ -617,6 +692,7 @@ class WssJsonControlChannel(
 
     private fun scheduleTokenExpiry() {
         expiryJob?.cancel()
+        expiryJob = null
         val remaining = tokenExpiresAtElapsed - SystemClock.elapsedRealtime()
         if (remaining <= 0) return
         // 留 1.5 秒余量：服务端看门狗一到 exp 就 1008 断连并停 policy，
@@ -640,11 +716,9 @@ class WssJsonControlChannel(
                 if (!hasControlLease) break
                 webSocket?.send(buildJsonObject {
                     put("type", "heartbeat")
-                    put("token", _token.value ?: "")
                     put("timestamp", System.currentTimeMillis())
                 }.toString())
-                if (lastHeartbeatElapsed > 0
-                    && SystemClock.elapsedRealtime() - lastHeartbeatElapsed > config.auth.heartbeatTimeoutMs) {
+                if (heartbeatClock.isTimedOut(SystemClock.elapsedRealtime())) {
                     Log.w(TAG, "Heartbeat timeout")
                     failSession()
                     break
@@ -652,4 +726,6 @@ class WssJsonControlChannel(
             }
         }
     }
+
+    private fun Envelope.toWire(): ByteString = toByteArray().toByteString()
 }
