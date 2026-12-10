@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gamepad.controller.domain.model.InputSourceId
 import com.gamepad.controller.domain.model.UiState
 import com.gamepad.controller.presentation.state.StickState
 import java.util.Locale
@@ -53,7 +54,9 @@ fun DebugInputOverlay(
             }.joinToString(" ")
         }
     }
-    val buttonText = if (pressed.isEmpty()) "" else pressed.joinToString(" ") { it.name.removePrefix("DPAD_") }
+    val buttonText = pressed
+        .filterNot { it.isTrigger }
+        .joinToString(" ") { it.name.removePrefix("DPAD_") }
     val inputText = listOf(buttonText, axesText).filter { it.isNotEmpty() }
         .joinToString("  ")
         .ifEmpty { "—" }
@@ -75,7 +78,10 @@ fun DebugInputOverlay(
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    uiState.deviceName.ifBlank { "手柄" },
+                    when (sticks.inputSource) {
+                        InputSourceId.Virtual -> "虚拟摇杆"
+                        else -> uiState.deviceName.ifBlank { "输入设备" }
+                    },
                     color = Color(0xFFB0BEC5),
                     fontSize = 9.sp
                 )

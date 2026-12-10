@@ -7,11 +7,11 @@ import com.gamepad.controller.data.model.enums.GamepadButton
 import com.gamepad.controller.data.model.packet.AxesState
 
 /**
- * 原始手柄输入事件
+ * 原始输入事件
  *
  * 从 GamepadInputManager 传入 ViewModel 的原始输入封装
  *
- * @param deviceId 产生输入的手柄设备 ID
+ * @param deviceId 产生输入的输入设备 ID
  * @param axes 摇杆轴值（死区处理后）
  * @param button 映射后的按键（仅按键事件有效，null 表示轴事件）
  * @param isActionDown 是否为按下事件（true=按下, false=抬起）

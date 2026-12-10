@@ -4,7 +4,7 @@
 package com.gamepad.controller.data.model.enums
 
 /**
- * 手柄按键归一枚举
+ * 按键归一枚举
  *
  * 对应设计文档 2.3 "按键码归一"：将各厂商按键码统一为内部枚举
  * 业务层只使用此枚举，不关心具体硬件按键码
@@ -31,6 +31,9 @@ enum class GamepadButton(val bit: Int) {
 
     /** 该按键对应的位掩码值 */
     val mask: Int get() = 1 shl bit
+
+    /** 扳机键：模拟量和按键两条路径都可能出现。 */
+    val isTrigger: Boolean get() = this == LT || this == RT
 }
 
 /**

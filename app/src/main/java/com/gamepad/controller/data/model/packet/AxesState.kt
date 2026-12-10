@@ -22,5 +22,8 @@ data class AxesState(
 ) {
     companion object {
         val ZERO = AxesState()
+
+        /** 扳机模拟量的静息容差：不高于它就当没按下。 */
+        const val TRIGGER_EPSILON = 0.01f
     }
 }

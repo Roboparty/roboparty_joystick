@@ -24,6 +24,9 @@ import com.gamepad.controller.data.service.WssControlChannel
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.domain.model.ActionRequestState
 import com.gamepad.controller.domain.model.ControlSnapshot
+import com.gamepad.controller.domain.model.FieldGroup
+import com.gamepad.controller.domain.model.InputMerger
+import com.gamepad.controller.domain.model.InputSourceId
 import com.gamepad.controller.domain.model.EstopStatus
 import com.gamepad.controller.domain.model.PostureMode
 import com.gamepad.controller.domain.model.RawInput
@@ -65,7 +68,7 @@ import javax.inject.Inject
  *
  * MVI 架构核心：
  * - UiState 唯一可信源（StateFlow）
- * - 手柄输入 → 按键状态跟踪 → 节流 → WSS/JSON 发送
+ * - 输入 → 按键状态跟踪 → 节流 → WSS/JSON 发送
  * - Fail-safe：后台 → 急停
  */
 @OptIn(FlowPreview::class)
@@ -107,6 +110,18 @@ class RobotControlViewModel @Inject constructor(
 
     /** 主线程写、控制线程读的输入快照，整体替换，不做逐字段共享 */
     private val controlSnapshot = AtomicReference(ControlSnapshot())
+
+    /** 每个输入源一份快照；合并结果发布到 [controlSnapshot]。 */
+    private val inputMerger = InputMerger()
+
+    /** 虚拟摇杆各组当前是否在拖动，只用来在日志里打一次进出。 */
+    private val virtualStickActive = mutableMapOf<FieldGroup, Boolean>()
+
+    init {
+        gamepadInputService.setDeviceChangeListener { deviceId ->
+            dropSource(InputSourceId.Device(deviceId))
+        }
+    }
 
     private var seqCounter = 0L
     private var controlSendJob: Job? = null
@@ -402,8 +417,6 @@ class RobotControlViewModel @Inject constructor(
 
     fun sendIntent(intent: UiIntent) {
         when (intent) {
-            is UiIntent.ButtonPressed -> handleButtonPressed(intent)
-            is UiIntent.ButtonReleased -> handleButtonReleased(intent)
             is UiIntent.ConnectRobot -> connectRobot()
             is UiIntent.DisconnectRobot -> disconnectRobot()
             is UiIntent.DeviceChanged -> handleDeviceChanged(intent)
@@ -418,40 +431,43 @@ class RobotControlViewModel @Inject constructor(
     // ==================== Intent 处理 ====================
 
     private fun handleRawInput(input: RawInput) {
+        val id = InputSourceId.Device(input.deviceId)
+        sticks.markInputSource(id)
         if (input.isAxisEvent) {
-            // 只写两处：绘制用的 Compose 状态 + 控制线程读的快照
-            sticks.applyAxes(input.axes)
-            controlSnapshot.set(ControlSnapshot(input.axes, controlSnapshot.get().buttons))
+            inputMerger.writeAxes(id, input.axes)
+            publish()
             StickLatencyProbe.onStateApplied()
         } else if (input.isButtonEvent) {
             val button = input.button!!
-            val pressed = if (input.isActionDown) {
-                _uiState.value.pressedButtons + button
-            } else {
-                _uiState.value.pressedButtons - button
-            }
+            Log.d(TAG, "input[device] button=$button dev=${input.deviceId}")
+            if (input.isActionDown) inputMerger.press(id, button) else inputMerger.release(id, button)
             _uiState.value = _uiState.value.copy(
-                pressedButtons = pressed,
+                pressedButtons = publish().buttons,
                 lastKeyCode = input.keyCode,
                 lastKeySource = input.keySource,
                 lastKeyAction = input.keyAction,
                 lastKeyButton = button
             )
-            controlSnapshot.updateAndGet { it.copy(buttons = pressed) }
         }
     }
 
-    private fun handleButtonPressed(intent: UiIntent.ButtonPressed) {
-        Log.d(TAG, "Button pressed: ${intent.button}")
+    /** 合并各输入源，重新发布给控制线程。 */
+    private fun publish(): ControlSnapshot {
+        val snapshot = inputMerger.current()
+        controlSnapshot.set(snapshot)
+        sticks.applyAxes(snapshot.axes)
+        return snapshot
     }
 
-    private fun handleButtonReleased(intent: UiIntent.ButtonReleased) {
-        // 状态已在 controlSnapshot 中同步，这里只保留分发入口
+    /** 某个输入源被移除：只丢它自己的贡献。 */
+    private fun dropSource(id: InputSourceId) {
+        inputMerger.drop(id)
+        _uiState.value = _uiState.value.copy(pressedButtons = publish().buttons)
     }
 
     private fun handleDeviceChanged(intent: UiIntent.DeviceChanged) {
         if (!intent.isConnected && intent.deviceId == _uiState.value.activeDeviceId) {
-            Log.w(TAG, "Active gamepad disconnected!")
+            Log.w(TAG, "Active input device disconnected!")
         }
     }
 
@@ -477,27 +493,26 @@ class RobotControlViewModel @Inject constructor(
     /**
      * 触屏摇杆拖拽 — 更新 UI + 控制通道
      */
-    fun onJoystickTouchMove(x: Float, y: Float) {
+    fun onJoystickTouchMove(x: Float, y: Float) = writeVirtualStick(FieldGroup.LEFT_STICK, x, y)
+
+    fun onJoystickTouchRelease() = writeVirtualStick(FieldGroup.LEFT_STICK, 0f, 0f)
+
+    fun onRightJoystickTouchMove(x: Float, y: Float) = writeVirtualStick(FieldGroup.RIGHT_STICK, x, y)
+
+    fun onRightJoystickTouchRelease() = writeVirtualStick(FieldGroup.RIGHT_STICK, 0f, 0f)
+
+    private fun writeVirtualStick(group: FieldGroup, x: Float, y: Float) {
+        val id = InputSourceId.Virtual
+        sticks.markInputSource(id)
         // 逐轴 clamp 会压扁斜向比例；限幅交给 shape() 的单位圆。
         val (nx, ny) = StickMath.shape(x, y, DeviceProfile.DEFAULT_DEADZONE)
-        sticks.setLeft(nx, ny)
-        controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(lx = nx, ly = ny)) }
-    }
-
-    fun onJoystickTouchRelease() {
-        sticks.setLeft(0f, 0f)
-        controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(lx = 0f, ly = 0f)) }
-    }
-
-    fun onRightJoystickTouchMove(x: Float, y: Float) {
-        val (nx, ny) = StickMath.shape(x, y, DeviceProfile.DEFAULT_DEADZONE)
-        sticks.setRight(nx, ny)
-        controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(rx = nx, ry = ny)) }
-    }
-
-    fun onRightJoystickTouchRelease() {
-        sticks.setRight(0f, 0f)
-        controlSnapshot.updateAndGet { it.copy(axes = it.axes.copy(rx = 0f, ry = 0f)) }
+        val active = nx != 0f || ny != 0f
+        if (virtualStickActive[group] != active) {
+            virtualStickActive[group] = active
+            Log.d(TAG, "input[virtual] stick=$group active=$active")
+        }
+        inputMerger.writeStick(id, group, nx, ny)
+        publish()
     }
 
     // ==================== 连接管理 ====================
@@ -568,8 +583,8 @@ class RobotControlViewModel @Inject constructor(
 
         // 控制线程只读快照，不与主线程逐字段共享
         val snapshot = controlSnapshot.get()
-        val axes = snapshot.axes
         val pressed = snapshot.buttons
+        val axes = snapshot.axes
 
         // 截断为小数点后3位，减少数据传输量
         fun Float.truncate3(): Float = (Math.round(this * 1000) / 1000f)
@@ -588,8 +603,9 @@ class RobotControlViewModel @Inject constructor(
             btnY = GamepadButton.Y in pressed,
             btnLb = GamepadButton.LB in pressed,
             btnRb = GamepadButton.RB in pressed,
-            btnLt = GamepadButton.LT in pressed,
-            btnRt = GamepadButton.RT in pressed,
+            // 扳机只发线性轴值：按键在 App 侧折算进 lt/rt。
+            btnLt = false,
+            btnRt = false,
             lt = axes.lt.truncate3(),
             rt = axes.rt.truncate3(),
             dpadUp = GamepadButton.DPAD_UP in pressed,
@@ -662,6 +678,7 @@ class RobotControlViewModel @Inject constructor(
         controlChannel.disconnect()
         // 解除单例持有的 ViewModel 引用，防止内存泄漏
         (gamepadInputService as? GamepadInputManager)?.setInputCallback(null)
+        gamepadInputService.setDeviceChangeListener(null)
         gamepadInputService.stopListening()
     }
 }

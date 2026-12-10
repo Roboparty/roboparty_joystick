@@ -15,4 +15,11 @@ import com.gamepad.controller.data.model.packet.AxesState
 data class ControlSnapshot(
     val axes: AxesState = AxesState.ZERO,
     val buttons: Set<GamepadButton> = emptySet()
-)
+) {
+
+    /** 扳机折算：模拟量高于静息容差就用模拟量，否则按键按着算满量程。 */
+    fun effectiveAxes(): AxesState = axes.copy(
+        lt = if (GamepadButton.LT in buttons && axes.lt <= AxesState.TRIGGER_EPSILON) 1f else axes.lt,
+        rt = if (GamepadButton.RT in buttons && axes.rt <= AxesState.TRIGGER_EPSILON) 1f else axes.rt
+    )
+}

@@ -25,10 +25,10 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 手柄输入管理器
+ * 输入管理器
  *
  * 职责：
- * - 发现已连接手柄设备（InputManager）
+ * - 发现已连接的输入设备（InputManager）
  * - 监听热插拔（InputDeviceListener）
  * - 处理 KeyEvent / MotionEvent 并分流
  * - 径向死区过滤 + 缩放补偿
@@ -97,7 +97,7 @@ class GamepadInputManager @Inject constructor(
     }
 
     private fun isGamepad(device: InputDevice): Boolean {
-        // 虚拟键盘（deviceId = -1）也带 DPAD source，不能当手柄注册。
+        // 虚拟键盘（deviceId = -1）也带 DPAD source，不能当输入设备注册。
         if (device.isVirtual) return false
         val sources = device.sources
         return (sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD) ||
@@ -119,7 +119,6 @@ class GamepadInputManager @Inject constructor(
         )
         deviceRegistry[device.id] = profile
         _activeDevice.value = profile
-        deviceChangeListener?.onDeviceAdded(profile)
     }
 
     /**
@@ -144,7 +143,6 @@ class GamepadInputManager @Inject constructor(
         }
         deviceRegistry[deviceId] = profile
         _activeDevice.value = profile
-        deviceChangeListener?.onDeviceAdded(profile)
     }
 
     // ==================== InputDeviceListener ====================
@@ -166,8 +164,16 @@ class GamepadInputManager @Inject constructor(
     }
 
     override fun onInputDeviceChanged(deviceId: Int) {
-        onInputDeviceRemoved(deviceId)
-        onInputDeviceAdded(deviceId)
+        val device = inputManager.getInputDevice(deviceId)
+        if (device == null || !isGamepad(device)) {
+            // 不再是输入设备：按掉线处理，让上层丢掉它留下的值。
+            onInputDeviceRemoved(deviceId)
+            return
+        }
+        // 能力变化不是掉线：重新注册，输入值继续有效。
+        lastHatButtons.remove(deviceId)
+        deviceRegistry.remove(deviceId)
+        addDevice(device)
     }
 
     // ==================== 事件处理入口 ====================

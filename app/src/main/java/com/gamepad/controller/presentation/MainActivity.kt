@@ -27,6 +27,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.gamepad.controller.data.model.DeviceProfile
+import com.gamepad.controller.data.model.packet.AxesState
 import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.presentation.components.MainScreen
@@ -40,7 +41,7 @@ import kotlin.math.abs
  *
  * 职责：
  * - 横屏模式
- * - 分发手柄事件到 GamepadInputManager
+ * - 分发输入事件到 GamepadInputManager
  * - 管理生命周期（onPause/onResume → Fail-safe）
  * - 熄屏超时：闲置到期后释放 KEEP_SCREEN_ON
  */
@@ -155,7 +156,7 @@ class MainActivity : ComponentActivity() {
         markUserActivity()
         mainHandler.removeCallbacks(screenTimeoutTicker)
         mainHandler.post(screenTimeoutTicker)
-        // 熄屏唤醒后输入焦点可能丢失，重新请求，保证物理手柄按键仍能到达。
+        // 熄屏唤醒后输入焦点可能丢失，重新请求，保证物理按键仍能到达。
         window.decorView.post { runCatching { focusRequester.requestFocus() } }
     }
 
@@ -181,14 +182,16 @@ class MainActivity : ComponentActivity() {
     /** 摇杆偏移或按键/触摸按住都算“正在操作”，此时不熄屏。 */
     private fun isUserActive(now: Long): Boolean {
         if (touchPointers > 0) return true
-        // 手柄状态以“最近有事件”为准：手柄掉线时收不到抬起/回中事件，
+        // 输入状态以“最近有事件”为准：设备掉线时收不到抬起/回中事件，
         // 否则 pressedButtons / 摇杆值会永久停在最后状态，屏幕就再也不熄了。
         if (now - lastInputUptimeMs >= INPUT_FRESH_MS) return false
         if (viewModel.uiState.value.pressedButtons.isNotEmpty()) return true
         val deadzone = DeviceProfile.DEFAULT_DEADZONE
         val sticks = viewModel.sticks
         return abs(sticks.leftX) > deadzone || abs(sticks.leftY) > deadzone ||
-            abs(sticks.rightX) > deadzone || abs(sticks.rightY) > deadzone
+            abs(sticks.rightX) > deadzone || abs(sticks.rightY) > deadzone ||
+            sticks.leftTrigger > AxesState.TRIGGER_EPSILON ||
+            sticks.rightTrigger > AxesState.TRIGGER_EPSILON
     }
 
     private fun setKeepScreenOn(on: Boolean) {
@@ -204,7 +207,7 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val SCREEN_TIMEOUT_TICK_MS = 500L
 
-        /** 手柄状态的有效期：超过这么久没有输入事件，就不再认为它“正在操作”。 */
+        /** 输入状态的有效期：超过这么久没有输入事件，就不再认为它"正在操作"。 */
         const val INPUT_FRESH_MS = 2_000L
     }
 }

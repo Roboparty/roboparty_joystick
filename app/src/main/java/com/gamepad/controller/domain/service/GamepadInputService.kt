@@ -9,39 +9,39 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * 手柄输入服务接口
+ * 输入服务接口
  *
- * 对应设计文档 ③ 手柄输入适配层 GamepadInputManager
+ * 对应设计文档 ③ 输入适配层 GamepadInputManager
  * 封装 Android InputDevice API，提供：
  * - 设备发现与热插拔监听
  * - 原始输入事件流（KeyEvent + MotionEvent 统一封装）
- * - 多手柄管理与主设备切换
+ * - 多输入设备管理与主设备切换
  */
 interface GamepadInputService {
 
     /**
      * 原始输入事件流
      *
-     * 所有手柄事件（轴/按键）统一封装为 RawInput 后推送到此 Flow
+     * 所有输入事件（轴/按键）统一封装为 RawInput 后推送到此 Flow
      * ViewModel 订阅后做死区过滤、归一化、节流
      */
     fun rawInputFlow(): Flow<RawInput>
 
     /**
-     * 当前活跃手柄设备
+     * 当前活跃输入设备
      *
-     * 多手柄场景下，以"最近产生有效输入的 deviceId"为活跃设备
+     * 多设备场景下，以"最近产生有效输入的 deviceId"为活跃设备
      * UI 层通过 StateFlow 展示当前活跃设备信息
      */
     val activeDevice: StateFlow<DeviceProfile?>
 
     /**
-     * 已连接的手柄设备列表
+     * 已连接的输入设备列表
      */
     fun connectedDevices(): List<DeviceProfile>
 
     /**
-     * 开始监听手柄输入
+     * 开始监听输入
      *
      * 应在 Activity.onCreate() 或 ViewModel.init{} 中调用
      * 注册 InputManager.InputDeviceListener 监听热插拔
@@ -49,25 +49,19 @@ interface GamepadInputService {
     fun startListening()
 
     /**
-     * 停止监听手柄输入
+     * 停止监听输入
      *
      * 应在 Activity.onDestroy() 中调用
      */
     fun stopListening()
 
     /**
-     * 设置手柄设备变更回调
+     * 设置输入设备断开回调
      */
     fun setDeviceChangeListener(listener: DeviceChangeListener?)
 
-    /**
-     * 手柄设备变更监听器
-     */
-    interface DeviceChangeListener {
-        /** 手柄接入 */
-        fun onDeviceAdded(device: DeviceProfile)
-
-        /** 手柄断开 */
+    /** 输入设备断开监听器 */
+    fun interface DeviceChangeListener {
         fun onDeviceRemoved(deviceId: Int)
     }
 }
