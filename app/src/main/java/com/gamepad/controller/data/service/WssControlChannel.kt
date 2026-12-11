@@ -24,6 +24,7 @@ import com.gamepad.controller.data.proto.EnvelopeMapping
 import com.gamepad.controller.data.proto.ServerEnvelopeDispatcher
 import com.gamepad.controller.domain.service.ControlChannel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,6 +59,7 @@ import roboparty.v1.Responses.ConnResponse
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 
@@ -87,6 +89,7 @@ class WssControlChannel(
         private const val RENEW_AWAIT_MARGIN_MS = 1_000L     // 等响应最多到到期前 1s
         private const val RENEW_MIN_AWAIT_MS = 500L
         private const val TOKEN_EXPIRY_MARGIN_MS = 1_500L    // 比停止重试晚，留给最后一搏
+        private const val PROBE_TIMEOUT_MS = 1_500           // 单次探测上限，别拖住连接
         private val AUTH_ERROR_CODES = setOf("UNAUTHORIZED", "FORBIDDEN", "INVALID_TOKEN")
     }
 
@@ -98,6 +101,7 @@ class WssControlChannel(
     private val appKeyStore = AppKeyStore(context)
     private val bindingStore = RobotBindingStore(context)
     private val identityClient = IdentityClient(config.auth.timeoutMs.toInt())
+    private val probeClient = IdentityClient(PROBE_TIMEOUT_MS)
 
     private val _isConnected = MutableStateFlow(false)
     override val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -124,6 +128,7 @@ class WssControlChannel(
     @Volatile private var leaseJob: Job? = null
     private val leaseMutex = Mutex()
     @Volatile private var hasControlLease = false
+    private val connectEpoch = AtomicInteger(0)
     private val leaseBackoff = LeaseBackoff()
     private var stopCompletable = CompletableDeferred<Boolean>()
     private var clearCompletable = CompletableDeferred<Boolean>()
@@ -157,6 +162,7 @@ class WssControlChannel(
     }
 
     override suspend fun connect(host: String, port: Int): Unit = withContext(Dispatchers.IO) {
+        val epoch = connectEpoch.incrementAndGet()
         userDisconnectRequested = false
         cleanup()
         targetHost = host
@@ -190,10 +196,19 @@ class WssControlChannel(
             scheduleTokenRenewal()
             acquireWifiLock()
             Log.i(TAG, "Connected (control lease deferred): $url")
+        } catch (e: CancellationException) {
+            // 只有仍是最新一轮连接时才收尾，旧协程不能碰新会话。
+            if (epoch == connectEpoch.get()) {
+                _connectionStatus.value = ConnectionStatus.DISCONNECTED
+                cleanup()
+            }
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Connect failed: ${e.message}", e)
-            _connectionStatus.value = ConnectionStatus.FAILED
-            cleanup()
+            if (epoch == connectEpoch.get()) {
+                _connectionStatus.value = ConnectionStatus.FAILED
+                cleanup()
+            }
             throw e
         }
     }
@@ -366,6 +381,20 @@ class WssControlChannel(
 
     // ==================== 身份与绑定 ====================
 
+    override suspend fun probe(host: String, port: Int): Boolean = withContext(Dispatchers.IO) {
+        val pin = bindingStore.load()?.tlsSpkiSha256.orEmpty()
+        if (pin.isBlank()) return@withContext false
+        try {
+            probeClient.fetch(host, port, pin)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "probe $host:$port failed: ${e.message}")
+            false
+        }
+    }
+
     private suspend fun verifyRobotIdentity(host: String, port: Int): DeviceIdentity {
         val binding = bindingStore.load()
             ?: throw IllegalStateException("未完成安全配对：请在设置中粘贴配对 URI")
@@ -413,6 +442,8 @@ class WssControlChannel(
         val ssl = SSLContext.getInstance("TLS")
         ssl.init(null, arrayOf<TrustManager>(trust), SecureRandom())
         builder.sslSocketFactory(ssl.socketFactory, trust)
+        // 身份由 pin 决定：机器人换热点/IP 后仍应能连上，地址不参与校验。
+        builder.hostnameVerifier { _, _ -> true }
         return builder.build()
     }
 

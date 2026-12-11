@@ -176,7 +176,7 @@ The configuration file is located at `app/src/main/assets/connection_config.json
 ```json
 {
   "control": {
-    "host": "192.168.12.1",
+    "host": "192.168.50.1",
     "port": 9000,
     "tls": true
   },
@@ -198,13 +198,19 @@ The configuration file is located at `app/src/main/assets/connection_config.json
     "reconnect_max_count": 5
   },
   "ota": {
-    "host": "192.168.12.1",
+    "host": "192.168.50.1",
     "port": 9001,
     "timeout_ms": 5000,
-    "http_base_url": "http://192.168.12.1:8080/releases"
+    "http_base_url": "http://192.168.50.1:8080/releases"
   }
 }
 ```
+
+`host` is only the default. On connect the app probes the configured address and,
+if it fails, the current Wi-Fi gateway (the robot is the gateway on its own
+hotspot); once the control connection is up it stores that address. TLS
+verification uses the pin only — hostname/SAN is not checked, so the robot can move to any
+IP or hotspot. The OTA host follows the control address unless it was set explicitly.
 
 | Section | Description |
 |---------|-------------|

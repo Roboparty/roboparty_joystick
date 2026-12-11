@@ -40,6 +40,17 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         get() = prefs.getString(KEY_OTA_HOST, null)?.takeIf { it.isNotBlank() }
         set(value) = putString(KEY_OTA_HOST, value)
 
+    /** 用户是否单独设置过 OTA 地址；升级前已有的覆盖也算设置过。 */
+    var otaHostExplicit: Boolean
+        get() = if (prefs.contains(KEY_OTA_HOST_EXPLICIT)) {
+            prefs.getBoolean(KEY_OTA_HOST_EXPLICIT, false)
+        } else {
+            prefs.contains(KEY_OTA_HOST)
+        }
+        set(value) {
+            prefs.edit().putBoolean(KEY_OTA_HOST_EXPLICIT, value).apply()
+        }
+
     var otaPort: Int?
         get() = prefs.getInt(KEY_OTA_PORT, 0).takeIf { it > 0 }
         set(value) = putInt(KEY_OTA_PORT, value)
@@ -65,6 +76,7 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         private const val KEY_SERVER_HOST = "server_host"
         private const val KEY_SERVER_PORT = "server_port"
         private const val KEY_OTA_HOST = "ota_host"
+        private const val KEY_OTA_HOST_EXPLICIT = "ota_host_explicit"
         private const val KEY_OTA_PORT = "ota_port"
     }
 }

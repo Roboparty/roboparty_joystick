@@ -24,9 +24,15 @@ class EndpointStore @Inject constructor(
     val otaHost: String get() = settings.otaHost ?: config.ota.host
     val otaPort: Int get() = settings.otaPort ?: config.ota.port
 
-    fun setServerHost(value: String?) { settings.serverHost = value }
+    fun setServerHost(value: String?) {
+        settings.serverHost = value
+        if (value != null && !settings.otaHostExplicit) settings.otaHost = value
+    }
     fun setServerPort(value: Int?) { settings.serverPort = value }
-    fun setOtaHost(value: String?) { settings.otaHost = value }
+    fun setOtaHost(value: String?) {
+        settings.otaHost = value
+        settings.otaHostExplicit = value != null
+    }
     fun setOtaPort(value: Int?) { settings.otaPort = value }
 
     fun clearAll() {
@@ -34,5 +40,6 @@ class EndpointStore @Inject constructor(
         settings.serverPort = null
         settings.otaHost = null
         settings.otaPort = null
+        settings.otaHostExplicit = false
     }
 }

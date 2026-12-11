@@ -13,6 +13,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
+import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
@@ -35,8 +36,9 @@ data class PairResult(
 /**
  * 用配对 URI 中携带的一次性码把 App 公钥登记到机器人。
  *
- * 注册请求必须使用配对 URI 中钉住的 TLS SPKI 指纹，禁止 trust-all 和跳过
- * 主机名校验。
+ * 注册请求必须使用配对 URI 中钉住的 TLS SPKI 指纹，禁止 trust-all。主机名不参与
+ * 身份判定：请求地址由调用方传入（`EndpointStore.serverHost`），可以是机器人
+ * 当前的任意地址。
  */
 class PairingClient(private val timeoutMs: Int = 5000) {
 
@@ -64,6 +66,7 @@ class PairingClient(private val timeoutMs: Int = 5000) {
             val context = SSLContext.getInstance("TLS")
             context.init(null, arrayOf<TrustManager>(trust), SecureRandom())
             connection.sslSocketFactory = context.socketFactory
+            connection.hostnameVerifier = HostnameVerifier { _, _ -> true }
         }
         try {
             connection.outputStream.use { it.write(body) }

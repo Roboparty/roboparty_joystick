@@ -20,6 +20,7 @@ import com.gamepad.controller.data.model.MotorStatusResponse
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.model.enums.GamepadButton
 import com.gamepad.controller.data.model.packet.ControlPacket
+import com.gamepad.controller.data.network.GatewayLookup
 import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.ReliableActionSender
@@ -85,6 +86,7 @@ class RobotControlViewModel @Inject constructor(
     private val config: ConnectionConfig,
     private val settingsStore: SettingsStore,
     private val endpoints: EndpointStore,
+    private val gatewayLookup: GatewayLookup,
     private val commandBus: CommandBus
 ) : ViewModel() {
 
@@ -672,30 +674,69 @@ class RobotControlViewModel @Inject constructor(
     // ==================== 连接管理 ====================
 
     fun connectRobot() {
-        if (reconnecting.get()) return
+        if (connectJob?.isActive == true || reconnectJob?.isActive == true) return
         connectJob = connectRobotInternal()
+    }
+
+    /** 只做选择，不改配置。 */
+    private suspend fun discoverHost(configuredHost: String, port: Int): String {
+        if (controlChannel.probe(configuredHost, port)) return configuredHost
+        val gateway = gatewayLookup.currentGatewayHost()
+        if (gateway.isNullOrBlank() || gateway == configuredHost) return configuredHost
+        Log.i(TAG, "host $configuredHost unreachable; probing gateway $gateway")
+        if (!controlChannel.probe(gateway, port)) return configuredHost
+        Log.i(TAG, "robot answered at gateway $gateway")
+        return gateway
+    }
+
+    /** 连接成功后才落盘。 */
+    private fun persistDiscoveredHost(host: String) {
+        endpoints.setServerHost(host)
     }
 
     private fun connectRobotInternal(
         parent: CoroutineScope = viewModelScope
     ): Job = parent.launch {
+        val thisJob = coroutineContext[Job]
         // 每次连接都从持久化配置重读：界面和 adb 改的是同一份。
-        val host = endpoints.serverHost
+        val configuredHost = endpoints.serverHost
         val port = endpoints.serverPort
+        // 先置 CONNECTING：探测可能挂起，期间不能再放第二个 connect 进来。
         _uiState.value = _uiState.value.copy(
-            serverHost = host,
+            serverHost = configuredHost,
             serverPort = port,
             connectionStatus = ConnectionStatus.CONNECTING,
             connectionError = null
         )
         try {
-            controlChannel.connect(host, port)
+            var host = discoverHost(configuredHost, port)
+            try {
+                controlChannel.connect(host, port)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // /identity 通了但 /ws 不通时，也回退一次网关。
+                val gateway = gatewayLookup.currentGatewayHost()
+                if (host != configuredHost || gateway.isNullOrBlank() || gateway == host) throw e
+                Log.i(TAG, "connect to $host failed; retrying gateway $gateway")
+                if (!controlChannel.probe(gateway, port)) throw e
+                controlChannel.connect(gateway, port)
+                host = gateway
+            }
             // The user may have disconnected while the socket was dialling;
             // connect() flips the status before this coroutine resumes.
             ensureActive()
+            if (host != configuredHost) {
+                persistDiscoveredHost(host)
+                _uiState.value = _uiState.value.copy(serverHost = host)
+            }
             Log.i(TAG, "Connected to robot at $host:$port")
         } catch (e: CancellationException) {
-            controlChannel.disconnect()
+            // 只有仍是当前连接时才收尾：旧任务不能把新连接断掉。
+            if (connectJob === thisJob) {
+                controlChannel.disconnect()
+                _uiState.value = _uiState.value.copy(connectionStatus = ConnectionStatus.DISCONNECTED)
+            }
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Connect failed: ${e.message}")
@@ -724,6 +765,8 @@ class RobotControlViewModel @Inject constructor(
         reconnectJob = null
         connectJob?.cancel()
         connectJob = null
+        // 探测阶段被取消时通道状态可能还是 DISCONNECTED，同值不会触发订阅。
+        _uiState.value = _uiState.value.copy(connectionStatus = ConnectionStatus.DISCONNECTED)
         viewModelScope.launch {
             controlChannel.disconnect()
         }

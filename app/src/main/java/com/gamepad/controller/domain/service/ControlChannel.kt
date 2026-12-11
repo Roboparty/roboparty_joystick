@@ -74,6 +74,14 @@ interface ControlChannel {
     suspend fun connect(host: String, port: Int)
 
     /**
+     * 用已钉住的 pin 探测某地址是不是同一台机器人。
+     *
+     * 只读一次 /identity（短超时）并校验 TLS 证书 pin，不建立控制连接、不改连接
+     * 状态；协议版本、SN、设备密钥由 [connect] 再校验。未配对时没有 pin，返回 false。
+     */
+    suspend fun probe(host: String, port: Int): Boolean
+
+    /**
      * 断开 WebSocket 连接
      */
     fun disconnect()

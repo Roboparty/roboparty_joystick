@@ -176,7 +176,7 @@ app/src/main/java/com/gamepad/controller/
 ```json
 {
   "control": {
-    "host": "192.168.12.1",
+    "host": "192.168.50.1",
     "port": 9000,
     "tls": true
   },
@@ -198,13 +198,18 @@ app/src/main/java/com/gamepad/controller/
     "reconnect_max_count": 5
   },
   "ota": {
-    "host": "192.168.12.1",
+    "host": "192.168.50.1",
     "port": 9001,
     "timeout_ms": 5000,
-    "http_base_url": "http://192.168.12.1:8080/releases"
+    "http_base_url": "http://192.168.50.1:8080/releases"
   }
 }
 ```
+
+`host` 只是默认值。连接时先探测配置的地址，不通就探测当前 WiFi 的默认网关
+（掌机连机器人热点时，网关就是机器人）；控制连接建立后才把该地址写回配置。
+TLS 只校验 pin，不校验主机名/SAN，所以机器人可以换到任意 IP 或热点。OTA 地址
+未单独设置时跟随控制地址。
 
 | 配置段 | 说明 |
 |--------|------|
