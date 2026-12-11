@@ -5,7 +5,6 @@ package com.gamepad.controller.presentation.components.settings
 
 import android.app.Activity
 import android.content.Intent
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +17,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,11 +30,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.gamepad.controller.data.config.ConnectionConfig
 import com.gamepad.controller.data.auth.AppKeyStore
-import com.gamepad.controller.data.auth.PairingClient
-import com.gamepad.controller.data.auth.PairingPayloadParser
 import com.gamepad.controller.data.auth.RobotBindingStore
+import com.gamepad.controller.di.SettingsEntryPoint
+import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.launch
 
 /**
@@ -48,9 +45,11 @@ import kotlinx.coroutines.launch
 fun AuthPasswordSettings(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val bindingStore = remember { RobotBindingStore(context) }
-    val config = remember { ConnectionConfig.load(context) }
     val appKeyStore = remember { AppKeyStore(context) }
-    val pairingClient = remember { PairingClient(config.auth.timeoutMs.toInt()) }
+    val pairingUseCase = remember {
+        EntryPointAccessors.fromApplication(context.applicationContext, SettingsEntryPoint::class.java)
+            .pairingUseCase()
+    }
     val scope = rememberCoroutineScope()
 
     var binding by remember { mutableStateOf(bindingStore.load()) }
@@ -58,22 +57,6 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
     var pairStatus by remember { mutableStateOf("") }
     var appKeyId by remember { mutableStateOf(appKeyStore.appKeyId()) }
     var showClearBindingDialog by remember { mutableStateOf(false) }
-
-    // 现场联调：adb push pair_uri.txt 后自动填入配对 URI。
-    LaunchedEffect(Unit) {
-        try {
-            val candidates = listOf(
-                java.io.File(context.filesDir, "pair_uri.txt"),
-                java.io.File(context.getExternalFilesDir(null), "pair_uri.txt")
-            )
-            val f = candidates.firstOrNull { it.isFile }
-            if (f != null) {
-                pairUri = f.readText().trim()
-                pairStatus = "已读取 pair_uri.txt，请点击配对"
-            }
-        } catch (_: Exception) {
-        }
-    }
 
     val scanLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -132,31 +115,11 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
                 scope.launch {
                     pairStatus = "配对中..."
                     try {
-                        val payload = PairingPayloadParser.parse(pairUri)
-                        val result = pairingClient.register(
-                            config.control.host,
-                            config.control.port,
-                            payload.code,
-                            appKeyStore.ensurePublicKeyBase64(),
-                            Build.MODEL,
-                            payload.tlsSpkiSha256
-                        )
-                        if (!result.ok || result.appKeyId.isBlank()) {
-                            throw IllegalStateException("机器人拒绝配对")
-                        }
-                        appKeyStore.setAppKeyId(result.appKeyId)
-                        appKeyId = result.appKeyId
-                        val replaced = result.replaced.size
-                        bindingStore.savePairing(
-                            serial = payload.serial,
-                            machineId = payload.machineId,
-                            deviceSpkiSha256 = payload.deviceSpkiSha256,
-                            tlsSpkiSha256 = payload.tlsSpkiSha256,
-                            host = config.control.host
-                        )
+                        val outcome = pairingUseCase.pair(pairUri)
+                        appKeyId = outcome.appKeyId
                         binding = bindingStore.load()
-                        pairStatus = if (replaced > 0) {
-                            "配对成功；已解除 $replaced 台旧设备绑定"
+                        pairStatus = if (outcome.replaced > 0) {
+                            "配对成功；已解除 ${outcome.replaced} 台旧设备绑定"
                         } else {
                             "配对成功"
                         }

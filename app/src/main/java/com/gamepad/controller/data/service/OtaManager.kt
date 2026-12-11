@@ -10,6 +10,7 @@ import androidx.core.content.FileProvider
 import com.gamepad.controller.data.config.ConnectionConfig
 import com.gamepad.controller.data.model.packet.OtaVersionCheckRequest
 import com.gamepad.controller.data.model.packet.OtaVersionCheckResponse
+import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.domain.model.OtaState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,7 +35,8 @@ import java.security.MessageDigest
  */
 class OtaManager(
     private val context: Context,
-    private val config: ConnectionConfig
+    private val config: ConnectionConfig,
+    private val endpoints: EndpointStore
 ) {
     companion object {
         private const val TAG = "OtaManager"
@@ -47,8 +49,9 @@ class OtaManager(
         isLenient = true
     }
 
-    private val otaHost = config.ota.host
-    private val otaPort = config.ota.port
+    // 每次检查时再取：界面/adb 改了地址不用重建 OtaManager。
+    private val otaHost: String get() = endpoints.otaHost
+    private val otaPort: Int get() = endpoints.otaPort
     private val otaTimeoutMs = config.ota.timeoutMs
 
     // ==================== 状态 ====================

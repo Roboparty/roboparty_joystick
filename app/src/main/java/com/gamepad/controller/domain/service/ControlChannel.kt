@@ -40,6 +40,11 @@ interface ControlChannel {
     val isTokenValid: StateFlow<Boolean>
 
     /**
+     * 是否持有控制租约（租约在第一帧控制指令时才申请）
+     */
+    val hasLease: Boolean
+
+    /**
      * 检查 Token 是否有效
      *
      * @return true 如果 token 存在且未过期

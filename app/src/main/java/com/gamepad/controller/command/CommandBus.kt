@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 [cenliey]
+
+package com.gamepad.controller.command
+
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * 只在 App 正在运行时才成立的命令（连接 / 输入注入）。
+ *
+ * 这些操作依赖 ViewModel 里的控制循环、输入合并和自动重连，广播接收器
+ * 起不了它们，所以必须交给正在跑的界面进程。
+ *
+ * 实现依赖主线程：接收器在 onReceive 里调用，ViewModel 会直接改 UiState、
+ * InputMerger 和 Compose 状态。
+ */
+interface LiveSession {
+    /** adb 改过地址或熄屏设置后，把界面状态重新对齐到持久化值。 */
+    fun refreshConfig()
+
+    fun connect(host: String?, port: Int?): CommandReply
+    fun disconnect(): CommandReply
+    fun inject(input: InjectedInput): CommandReply
+}
+
+/**
+ * 广播与 ViewModel 之间的单槽。ViewModel 在 init 注册、onCleared 注销；
+ * 没有注册就说明 App 没在运行（或界面已退）。
+ */
+@Singleton
+class CommandBus @Inject constructor() {
+
+    @Volatile
+    private var current: LiveSession? = null
+
+    fun register(session: LiveSession) {
+        current = session
+    }
+
+    fun unregister(session: LiveSession) {
+        if (current === session) current = null
+    }
+
+    fun session(): LiveSession? = current
+}

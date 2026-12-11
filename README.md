@@ -176,9 +176,9 @@ The configuration file is located at `app/src/main/assets/connection_config.json
 ```json
 {
   "control": {
-    "host": "10.43.21.32",
+    "host": "192.168.12.1",
     "port": 9000,
-    "tls": false
+    "tls": true
   },
   "controlParams": {
     "max_linear_velocity": 1.5,
@@ -198,10 +198,10 @@ The configuration file is located at `app/src/main/assets/connection_config.json
     "reconnect_max_count": 5
   },
   "ota": {
-    "host": "10.43.21.32",
+    "host": "192.168.12.1",
     "port": 9001,
     "timeout_ms": 5000,
-    "http_base_url": "http://10.43.21.32:8080/releases"
+    "http_base_url": "http://192.168.12.1:8080/releases"
   }
 }
 ```
@@ -213,6 +213,30 @@ The configuration file is located at `app/src/main/assets/connection_config.json
 | failSafe | Fail-safe parameters (gamepad input timeout, stale packet threshold) |
 | auth | Authentication, heartbeat, and reconnection parameters |
 | ota | OTA update server configuration |
+
+**The asset is only the first-run default.** `server.host` / `server.port` /
+`ota.host` / `ota.port` are persisted in SharedPreferences (`app_settings`) the
+first time the UI or an `adb` command changes them, and control, pairing and
+OTA all read that one copy. `config unset <key|all>` drops the override and
+falls back to the asset again. `control.tls` and `ota.http_base_url` are parsed
+but not used (control is always WSS; APK download uses the URL returned by
+`/ota/check`).
+
+## adb Commands
+
+Debug builds also take commands over adb, for scripted setup and diagnostics:
+
+```bash
+adb shell am broadcast \
+  -n com.gamepad.controller.debug/com.gamepad.controller.command.CommandReceiver \
+  -e cmd "'help'"
+```
+
+`help` lists the available commands (`pair`, `connect`, `input`, `status`, ...).
+The ordered broadcast's `result` is the exit code (0 ok, 1 bad args, 2 unknown,
+3 not ready, 4 release build, 5 busy, 6 failed). Pairing, config, status and
+screen timeout work without the UI; `connect` / `disconnect` / `input` need the
+app running because the control loop lives there.
 
 ## Communication Protocol
 

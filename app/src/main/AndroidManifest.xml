@@ -65,6 +65,13 @@
             </intent-filter>
         </activity>
 
+        <!-- adb 命令入口（显式组件，无 intent-filter）:
+             am broadcast -n <pkg>/com.gamepad.controller.command.CommandReceiver -e cmd "<command>"
+             release 构建只保留组件、执行时回 NOT_EXPOSED。 -->
+        <receiver
+            android:name=".command.CommandReceiver"
+            android:exported="true" />
+
     </application>
 
 </manifest>

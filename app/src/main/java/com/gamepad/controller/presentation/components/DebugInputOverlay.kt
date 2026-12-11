@@ -80,7 +80,9 @@ fun DebugInputOverlay(
                 Text(
                     when (sticks.inputSource) {
                         InputSourceId.Virtual -> "虚拟摇杆"
-                        else -> uiState.deviceName.ifBlank { "输入设备" }
+                        InputSourceId.Command -> "adb 注入"
+                        is InputSourceId.Device -> uiState.deviceName.ifBlank { "输入设备" }
+                        null -> "输入设备"
                     },
                     color = Color(0xFFB0BEC5),
                     fontSize = 9.sp

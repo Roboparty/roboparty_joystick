@@ -8,6 +8,10 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gamepad.controller.command.CommandBus
+import com.gamepad.controller.command.CommandReply
+import com.gamepad.controller.command.InjectedInput
+import com.gamepad.controller.command.LiveSession
 import com.gamepad.controller.data.config.ConnectionConfig
 import com.gamepad.controller.data.model.BatteryData
 import com.gamepad.controller.data.model.DeviceProfile
@@ -21,6 +25,7 @@ import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.ReliableActionSender
 import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.data.service.WssControlChannel
+import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.domain.model.ActionRequestState
 import com.gamepad.controller.domain.model.ControlSnapshot
@@ -78,7 +83,9 @@ class RobotControlViewModel @Inject constructor(
     private val controlChannel: ControlChannel,
     private val gamepadInputService: GamepadInputService,
     private val config: ConnectionConfig,
-    private val settingsStore: SettingsStore
+    private val settingsStore: SettingsStore,
+    private val endpoints: EndpointStore,
+    private val commandBus: CommandBus
 ) : ViewModel() {
 
     companion object {
@@ -93,8 +100,8 @@ class RobotControlViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(
         UiState(
-            serverHost = config.control.host,
-            serverPort = config.control.port,
+            serverHost = endpoints.serverHost,
+            serverPort = endpoints.serverPort,
             screenOffTimeoutMs = settingsStore.screenOffTimeoutMs
         )
     )
@@ -117,10 +124,78 @@ class RobotControlViewModel @Inject constructor(
     /** 虚拟摇杆各组当前是否在拖动，只用来在日志里打一次进出。 */
     private val virtualStickActive = mutableMapOf<FieldGroup, Boolean>()
 
+    /** `input` 注入的按住计时；同一目标再来一条会先取消上一条。 */
+    private val injectHoldJobs = mutableMapOf<String, Job>()
+
+    /** 广播入口交给正在运行的界面进程执行的那部分命令。 */
+    private val liveSession = object : LiveSession {
+
+        override fun refreshConfig() {
+            _uiState.value = _uiState.value.copy(
+                serverHost = endpoints.serverHost,
+                serverPort = endpoints.serverPort,
+                screenOffTimeoutMs = settingsStore.screenOffTimeoutMs
+            )
+        }
+
+        override fun connect(host: String?, port: Int?): CommandReply {
+            val state = _uiState.value
+            if (state.connectionStatus == ConnectionStatus.CONNECTED) {
+                return CommandReply.busy(
+                    "already connected host=${state.serverHost} port=${state.serverPort}; disconnect first"
+                )
+            }
+            if (state.connectionStatus == ConnectionStatus.CONNECTING || reconnecting.get()) {
+                return CommandReply.busy("connect already in progress")
+            }
+            if (host != null || port != null) {
+                handleServerConfigChanged(
+                    UiIntent.ServerConfigChanged(
+                        host ?: state.serverHost,
+                        port ?: state.serverPort
+                    )
+                )
+            }
+            connectRobot()
+            return CommandReply.ok(
+                "connecting host=${_uiState.value.serverHost} port=${_uiState.value.serverPort}; poll: status"
+            )
+        }
+
+        override fun disconnect(): CommandReply {
+            disconnectRobot()
+            return CommandReply.ok("disconnecting")
+        }
+
+        override fun inject(input: InjectedInput): CommandReply {
+            if (input == InjectedInput.Reset) {
+                clearInjectedInput()
+                return CommandReply.ok("reset")
+            }
+            if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                return CommandReply.notReady("not connected; run: connect")
+            }
+            applyInjected(input)
+            val lease = if (controlChannel.hasLease) 1 else 0
+            val detail = when (input) {
+                is InjectedInput.Key -> "key=${input.button.name} hold_ms=${input.holdMs}"
+                is InjectedInput.Stick ->
+                    "stick=${input.group.name} x=${input.x} y=${input.y} hold_ms=${input.holdMs}" +
+                        if (input.group == FieldGroup.RIGHT_STICK) " note=right_stick_not_on_wire" else ""
+                is InjectedInput.Trigger ->
+                    "lt=${input.lt ?: "-"} rt=${input.rt ?: "-"} hold_ms=${input.holdMs}"
+                InjectedInput.Reset -> "reset"
+            }
+            val leaseNote = if (lease == 0) " note=no_lease_frames_dropped" else ""
+            return CommandReply.ok("$detail lease=$lease$leaseNote")
+        }
+    }
+
     init {
         gamepadInputService.setDeviceChangeListener { deviceId ->
             dropSource(InputSourceId.Device(deviceId))
         }
+        commandBus.register(liveSession)
     }
 
     private var seqCounter = 0L
@@ -150,7 +225,8 @@ class RobotControlViewModel @Inject constructor(
 
     val otaManager = OtaManager(
         context = appContext,
-        config = config
+        config = config,
+        endpoints = endpoints
     )
 
     /** OTA 状态 */
@@ -462,7 +538,7 @@ class RobotControlViewModel @Inject constructor(
     /** 某个输入源被移除：只丢它自己的贡献。 */
     private fun dropSource(id: InputSourceId) {
         inputMerger.drop(id)
-        _uiState.value = _uiState.value.copy(pressedButtons = publish().buttons)
+        publishInput()
     }
 
     private fun handleDeviceChanged(intent: UiIntent.DeviceChanged) {
@@ -477,6 +553,9 @@ class RobotControlViewModel @Inject constructor(
     }
 
     private fun handleServerConfigChanged(intent: UiIntent.ServerConfigChanged) {
+        // 界面和 adb 改的是同一份持久化配置；配对、OTA、控制通道都读它。
+        endpoints.setServerHost(intent.host)
+        endpoints.setServerPort(intent.port)
         _uiState.value = _uiState.value.copy(
             serverHost = intent.host,
             serverPort = intent.port
@@ -515,6 +594,81 @@ class RobotControlViewModel @Inject constructor(
         publish()
     }
 
+    // ==================== adb 注入输入 ====================
+
+    /** 注入与虚拟摇杆走同一条路：同样的死区/限幅，同样的字段组合并规则。 */
+    private fun applyInjected(input: InjectedInput) {
+        val id = InputSourceId.Command
+        sticks.markInputSource(id)
+        when (input) {
+            is InjectedInput.Key -> {
+                cancelHold("key:${input.button.name}")
+                inputMerger.press(id, input.button)
+                publishInput()
+                scheduleHold("key:${input.button.name}", input.holdMs) {
+                    inputMerger.release(id, input.button)
+                    publishInput()
+                }
+            }
+            is InjectedInput.Stick -> {
+                val key = "stick:${input.group.name}"
+                cancelHold(key)
+                val (nx, ny) = StickMath.shape(input.x, input.y, DeviceProfile.DEFAULT_DEADZONE)
+                inputMerger.writeStick(id, input.group, nx, ny)
+                publish()
+                scheduleHold(key, input.holdMs) {
+                    inputMerger.writeStick(id, input.group, 0f, 0f)
+                    publish()
+                }
+            }
+            is InjectedInput.Trigger -> {
+                // 两侧各自收回：清 lt 时别把另一个还按着的扳机顺手松开。
+                if (input.lt != null) {
+                    cancelHold("trigger:lt")
+                    scheduleHold("trigger:lt", input.holdMs) {
+                        inputMerger.writeTrigger(id, 0f, null)
+                        publish()
+                    }
+                }
+                if (input.rt != null) {
+                    cancelHold("trigger:rt")
+                    scheduleHold("trigger:rt", input.holdMs) {
+                        inputMerger.writeTrigger(id, null, 0f)
+                        publish()
+                    }
+                }
+                inputMerger.writeTrigger(id, input.lt, input.rt)
+                publish()
+            }
+            InjectedInput.Reset -> clearInjectedInput()
+        }
+    }
+
+    private fun scheduleHold(key: String, holdMs: Long, release: () -> Unit) {
+        if (holdMs <= 0) return
+        injectHoldJobs[key] = viewModelScope.launch {
+            delay(holdMs)
+            release()
+            injectHoldJobs.remove(key)
+        }
+    }
+
+    private fun cancelHold(key: String) {
+        injectHoldJobs.remove(key)?.cancel()
+    }
+
+    private fun publishInput() {
+        _uiState.value = _uiState.value.copy(pressedButtons = publish().buttons)
+    }
+
+    /** 断开或进程退出时清掉注入源，免得长按/轴值在下次连接里继续发。 */
+    private fun clearInjectedInput() {
+        injectHoldJobs.values.forEach { it.cancel() }
+        injectHoldJobs.clear()
+        inputMerger.drop(InputSourceId.Command)
+        publishInput()
+    }
+
     // ==================== 连接管理 ====================
 
     fun connectRobot() {
@@ -525,9 +679,12 @@ class RobotControlViewModel @Inject constructor(
     private fun connectRobotInternal(
         parent: CoroutineScope = viewModelScope
     ): Job = parent.launch {
-        val host = _uiState.value.serverHost
-        val port = _uiState.value.serverPort
+        // 每次连接都从持久化配置重读：界面和 adb 改的是同一份。
+        val host = endpoints.serverHost
+        val port = endpoints.serverPort
         _uiState.value = _uiState.value.copy(
+            serverHost = host,
+            serverPort = port,
             connectionStatus = ConnectionStatus.CONNECTING,
             connectionError = null
         )
@@ -562,6 +719,7 @@ class RobotControlViewModel @Inject constructor(
     }
 
     fun disconnectRobot() {
+        clearInjectedInput()
         reconnectJob?.cancel()
         reconnectJob = null
         connectJob?.cancel()
@@ -672,6 +830,8 @@ class RobotControlViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        commandBus.unregister(liveSession)
+        clearInjectedInput()
         controlSendJob?.cancel()
         controlScope.cancel()
         controlDispatcher.close()

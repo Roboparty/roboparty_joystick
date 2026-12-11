@@ -109,6 +109,7 @@ class WssControlChannel(
     override val isTokenValid: StateFlow<Boolean> = _isTokenValid.asStateFlow()
     private val _pendingPairing = MutableStateFlow<DeviceIdentity?>(null)
     override val pendingPairing: StateFlow<DeviceIdentity?> = _pendingPairing.asStateFlow()
+    override val hasLease: Boolean get() = hasControlLease
 
     @Volatile private var tokenExpiresAtElapsed = 0L
     @Volatile private var userDisconnectRequested = false

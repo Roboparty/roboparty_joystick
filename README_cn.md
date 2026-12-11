@@ -176,9 +176,9 @@ app/src/main/java/com/gamepad/controller/
 ```json
 {
   "control": {
-    "host": "10.43.21.32",
+    "host": "192.168.12.1",
     "port": 9000,
-    "tls": false
+    "tls": true
   },
   "controlParams": {
     "max_linear_velocity": 1.5,
@@ -198,10 +198,10 @@ app/src/main/java/com/gamepad/controller/
     "reconnect_max_count": 5
   },
   "ota": {
-    "host": "10.43.21.32",
+    "host": "192.168.12.1",
     "port": 9001,
     "timeout_ms": 5000,
-    "http_base_url": "http://10.43.21.32:8080/releases"
+    "http_base_url": "http://192.168.12.1:8080/releases"
   }
 }
 ```
@@ -214,8 +214,26 @@ app/src/main/java/com/gamepad/controller/
 | auth | 认证、心跳、重连参数 |
 | ota | OTA 更新服务器配置 |
 
-> 掌机 App 连的是 rp_server 的 `/ws`（子协议 `roboparty.v2.proto`），固定使用 `wss://` 并校验 `/identity.tlsSpkiSha256`；服务端未启用 TLS 时拒绝连接。
-> 需要 rp_server 1.7.0 或更新：App 走 `/ws` 带内认证，更老的服务端会拒绝握手。
+**assets 只是首次安装的默认值。** 界面或 adb 命令改过的
+`server.host` / `server.port` / `ota.host` / `ota.port` 落在 SharedPreferences
+（`app_settings`），控制、配对、OTA 读同一份；`config unset <key|all>` 删掉覆盖后
+回落到 assets。`control.tls` 和 `ota.http_base_url` 解析了但没用到（控制固定走 WSS，
+APK 下载地址取 `/ota/check` 的返回值）。
+
+## adb 命令入口
+
+debug 包支持用 adb 直接下命令，给脚本和现场诊断用：
+
+```bash
+adb shell am broadcast \
+  -n com.gamepad.controller.debug/com.gamepad.controller.command.CommandReceiver \
+  -e cmd "'help'"
+```
+
+`help` 列出全部命令（`pair`、`connect`、`input`、`status` 等），ordered
+broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3 现在做不了 /
+4 release 不开放 / 5 忙 / 6 执行失败）。配对、配置、状态、熄屏不需要界面；
+`connect` / `disconnect` / `input` 需要 App 在运行（控制循环在 App 里）。
 
 ## 通信协议
 
