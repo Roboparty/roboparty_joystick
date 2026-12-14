@@ -319,55 +319,29 @@ private fun ImuSection(imuData: ImuData?) {
                 )
             }
 
-            // 加速度卡片
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 ImuDataCard(
                     icon = Icons.Filled.Speed,
-                    label = "加速度 X",
-                    value = "${String.format("%.2f", imuData.linAccX)} m/s²",
+                    label = "角速度 X",
+                    value = "${String.format("%.3f", imuData.angVelX)} rad/s",
                     color = Color(0xFFEF4444),
                     modifier = Modifier.weight(1f)
                 )
                 ImuDataCard(
                     icon = Icons.Filled.Speed,
-                    label = "加速度 Y",
-                    value = "${String.format("%.2f", imuData.linAccY)} m/s²",
+                    label = "角速度 Y",
+                    value = "${String.format("%.3f", imuData.angVelY)} rad/s",
                     color = Color(0xFF8B5CF6),
                     modifier = Modifier.weight(1f)
                 )
                 ImuDataCard(
                     icon = Icons.Filled.Speed,
-                    label = "加速度 Z",
-                    value = "${String.format("%.2f", imuData.linAccZ)} m/s²",
+                    label = "角速度 Z",
+                    value = "${String.format("%.3f", imuData.angVelZ)} rad/s",
                     color = Color(0xFF06B6D4),
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            // 角速度和温度
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                ImuDataCard(
-                    icon = Icons.Filled.Refresh,
-                    label = "角速度",
-                    value = "${String.format("%.3f", imuData.totalAngularVelocity)} rad/s",
-                    color = Color(0xFFEC4899),
-                    modifier = Modifier.weight(1f)
-                )
-                ImuDataCard(
-                    icon = Icons.Filled.Thermostat,
-                    label = "温度",
-                    value = "${String.format("%.1f", imuData.temp)} °C",
-                    color = when {
-                        imuData.temp > 45 -> Color(0xFFEF4444)
-                        imuData.temp > 35 -> Color(0xFFF59E0B)
-                        else -> Color(0xFF10B981)
-                    },
                     modifier = Modifier.weight(1f)
                 )
             }

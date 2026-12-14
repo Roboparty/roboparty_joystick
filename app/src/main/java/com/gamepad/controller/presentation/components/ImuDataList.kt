@@ -73,28 +73,6 @@ fun ImuDataList(
                 DataRow("偏航 (Yaw)", "${String.format("%.1f", attitude.yaw)}°")
             }
 
-            // 线性加速度
-            DataCard(
-                title = "线性加速度 (m/s²)",
-                onClick = onImuClick
-            ) {
-                DataRow(
-                    "X",
-                    String.format("%.2f", imuData.linAccX),
-                    getAccelColor(imuData.linAccX)
-                )
-                DataRow(
-                    "Y",
-                    String.format("%.2f", imuData.linAccY),
-                    getAccelColor(imuData.linAccY)
-                )
-                DataRow(
-                    "Z",
-                    String.format("%.2f", imuData.linAccZ),
-                    getAccelColor(imuData.linAccZ - 9.8f)
-                )
-            }
-
             // 角速度
             DataCard(
                 title = "角速度 (rad/s)",
@@ -115,14 +93,6 @@ fun ImuDataList(
                     String.format("%.4f", imuData.angVelZ),
                     getGyroColor(imuData.angVelZ)
                 )
-            }
-
-            // 温度
-            DataCard(
-                title = "传感器信息",
-                onClick = onImuClick
-            ) {
-                DataRow("温度", String.format("%.1f °C", imuData.temp))
             }
         }
     }
@@ -184,18 +154,6 @@ private fun DataRow(
             fontWeight = FontWeight.Medium,
             color = valueColor
         )
-    }
-}
-
-/**
- * 获取加速度颜色（根据偏差）
- */
-private fun getAccelColor(value: Float): Color {
-    val absValue = kotlin.math.abs(value)
-    return when {
-        absValue > 2f -> Color(0xFFEF4444)   // 红色
-        absValue > 1f -> Color(0xFFF59E0B)   // 黄色
-        else -> Color(0xFF1A1A2E)            // 正常
     }
 }
 

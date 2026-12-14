@@ -9,17 +9,7 @@ import kotlinx.serialization.Serializable
 /**
  * IMU 数据
  *
- * 服务器 → 客户端，频率 50Hz
- *
- * JSON格式：
- * {
- *   "type": "imu",
- *   "timestamp": 1787212448469,
- *   "quat": [w, x, y, z],        // 四元数姿态
- *   "ang_vel": [x, y, z],        // 角速度 (rad/s)
- *   "lin_acc": [x, y, z],        // 线性加速度 (m/s²)
- *   "temp": 0.0                  // 温度 (°C)
- * }
+ * /imu 每秒下发约 10 帧。linAcc 和 temp 为协议保留字段，ROS 源的默认零值不是测量值。
  */
 @Serializable
 data class ImuData(
@@ -44,11 +34,6 @@ data class ImuData(
     val angVelX: Float get() = angVel.getOrElse(0) { 0f }
     val angVelY: Float get() = angVel.getOrElse(1) { 0f }
     val angVelZ: Float get() = angVel.getOrElse(2) { 0f }
-
-    // 线性加速度分量 (m/s²)
-    val linAccX: Float get() = linAcc.getOrElse(0) { 0f }
-    val linAccY: Float get() = linAcc.getOrElse(1) { 0f }
-    val linAccZ: Float get() = linAcc.getOrElse(2) { 0f }
 
     /** 将四元数转换为欧拉角（度） */
     val euler: Attitude
@@ -76,17 +61,9 @@ data class ImuData(
             )
         }
 
-    /** 合加速度 (m/s²) */
-    val totalAcceleration: Float
-        get() = kotlin.math.sqrt(linAccX * linAccX + linAccY * linAccY + linAccZ * linAccZ)
-
     /** 合角速度 (rad/s) */
     val totalAngularVelocity: Float
         get() = kotlin.math.sqrt(angVelX * angVelX + angVelY * angVelY + angVelZ * angVelZ)
-
-    /** 重力偏差（理想值应为 9.8 m/s²） */
-    val gravityDeviation: Float
-        get() = totalAcceleration - 9.8f
 }
 
 /**

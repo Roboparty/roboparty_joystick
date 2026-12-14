@@ -240,6 +240,7 @@ class RobotControlViewModel @Inject constructor(
     private var reconnectJob: Job? = null
     private var connectJob: Job? = null
     private var restartJob: Job? = null
+    private var imuExpiry: Job? = null
     private var restartBaseline = 0L
     private var reconnectAttempt = 0
     private var connectedSinceElapsed = 0L
@@ -344,12 +345,17 @@ class RobotControlViewModel @Inject constructor(
         Log.d(TAG, "Battery data: voltage=${batteryData.voltage}V, soc=${batteryData.soc}%, temp=${batteryData.temp}°C")
     }
 
-    /**
-     * 处理 IMU 数据
-     */
     fun handleImuData(imuData: ImuData) {
-        _telemetry.update { it.copy(imuData = imuData) }
-        Log.d(TAG, "IMU data: pitch=${imuData.euler.pitch}°, roll=${imuData.euler.roll}°, yaw=${imuData.euler.yaw}°")
+        viewModelScope.launch {
+            if (!controlChannel.isConnected.value) return@launch
+            imuExpiry?.cancel()
+            _telemetry.update { it.copy(imuData = imuData) }
+            // 暂停推理时 /imu 静默，但 WebSocket 仍保持连接。
+            imuExpiry = launch {
+                delay(1_000L)
+                _telemetry.update { it.copy(imuData = null) }
+            }
+        }
     }
 
     /**
@@ -443,6 +449,8 @@ class RobotControlViewModel @Inject constructor(
                 if (status == ConnectionStatus.CONNECTED) {
                     connectedSinceElapsed = SystemClock.elapsedRealtime()
                 } else if (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.FAILED) {
+                    imuExpiry?.cancel()
+                    _telemetry.update { it.copy(imuData = null) }
                     // 只在连接稳定过之后才清零退避，避免“连上就被踢”把间隔钉在 1s。
                     if (connectedSinceElapsed > 0
                         && SystemClock.elapsedRealtime() - connectedSinceElapsed >= STABLE_CONNECTION_MS) {

@@ -78,7 +78,7 @@ Use the Obtainium badge above or open the latest GitHub Release. Tagged CI build
 ### UI
 - **Main screen**: robot Lottie animation, posture switcher, dual joysticks, status bar, side control bar
 - **Skill library**: expressions / actions / talents categories with swipe-triggered execution
-- **Data panels**: BMS battery data (voltage, current, SOC, temperature), IMU attitude angles (pitch/roll/yaw), motor status
+- **Data panels**: BMS battery data (voltage, current, SOC, temperature), IMU attitude and angular velocity, motor status. IMU readings clear after one second of silence and resume on the next sample.
 - **Settings panel**: network, authorization password, motion, voice, volume, about, OTA update, reset
 
 ## Tech Stack

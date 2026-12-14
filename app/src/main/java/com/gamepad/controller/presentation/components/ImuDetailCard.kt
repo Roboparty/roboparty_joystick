@@ -37,7 +37,7 @@ import com.gamepad.controller.data.model.ImuData
 /**
  * IMU 详情弹窗
  *
- * 显示完整的 IMU 数据，包括姿态角、加速度、角速度、磁场
+ * 显示 /imu 提供的姿态和角速度
  */
 @Composable
 fun ImuDetailCard(
@@ -121,27 +121,6 @@ fun ImuDetailCard(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // 线性加速度
-                InfoSection(title = "线性加速度 (m/s²)") {
-                    VectorRow("X", imuData.linAccX)
-                    VectorRow("Y", imuData.linAccY)
-                    VectorRow("Z", imuData.linAccZ)
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // 合加速度
-                    DataRow("合加速度", String.format("%.2f m/s²", imuData.totalAcceleration))
-
-                    // 重力分量偏差
-                    DataRow(
-                        "重力偏差",
-                        String.format("%.2f m/s²", imuData.gravityDeviation),
-                        if (kotlin.math.abs(imuData.gravityDeviation) > 0.5f) Color(0xFFF59E0B) else Color(0xFF1A1A2E)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
                 // 角速度
                 InfoSection(title = "角速度 (rad/s)") {
                     VectorRow("X", imuData.angVelX)
@@ -152,13 +131,6 @@ fun ImuDetailCard(
 
                     // 合角速度
                     DataRow("合角速度", String.format("%.4f rad/s", imuData.totalAngularVelocity))
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // 温度
-                InfoSection(title = "传感器信息") {
-                    DataRow("温度", String.format("%.1f °C", imuData.temp))
                 }
             }
         }
