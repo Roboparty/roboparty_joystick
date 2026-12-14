@@ -64,6 +64,7 @@ class CommandExecutor @Inject constructor(
         CommandSpec(listOf("pair", "status"), "pair status", "最近一次配对结果", acceptsArgs = false) { pairStatus() },
         CommandSpec(listOf("connect"), "connect [--host H] [--port P]", "连接机器人（需 App 在运行）") { connect(it) },
         CommandSpec(listOf("disconnect"), "disconnect", "断开机器人", acceptsArgs = false) { disconnect() },
+        CommandSpec(listOf("inference", "start"), "inference start [--policy P]", "人工重启推理（等同界面按钮）") { inferenceStart(it) },
         CommandSpec(listOf("input"), "input key|stick|trigger|reset", "注入虚拟输入（需已连接）") { input(it) },
         CommandSpec(listOf("screen", "timeout"), "screen timeout <sec|off>", "熄屏超时，off = 常亮") { screenTimeout(it) },
         CommandSpec(listOf("help"), "help [path]", "命令列表或某组用法") { help(it) }
@@ -86,11 +87,19 @@ class CommandExecutor @Inject constructor(
     private fun status(): CommandReply {
         val binding = bindingStore.load()
         val screenOff = settings.screenOffTimeoutMs
+        val robotStatus = channel.status.value
+        val inference = robotStatus?.inference
+        val notice = channel.notices.value.firstOrNull()
         return CommandReply.ok(
             "host=${endpoints.serverHost} port=${endpoints.serverPort} " +
                 "conn=${channel.connectionStatus.value.name} " +
                 "token=${if (channel.isTokenValid.value) 1 else 0} " +
                 "lease=${if (channel.hasLease) 1 else 0} " +
+                "lease_state=${channel.leaseState.value.name} " +
+                "route=${robotStatus?.route?.name?.removePrefix("ROUTE_STATE_") ?: "unknown"} " +
+                "inference=${inference?.state?.name?.removePrefix("STATE_") ?: "unknown"}" +
+                (if (inference != null && inference.policy.isNotEmpty()) "/${inference.policy}" else "") +
+                " notice=${notice?.code ?: "none"} notices=${channel.notices.value.size} " +
                 "paired=${binding?.serial ?: "no"} " +
                 "screen_off=${if (screenOff <= 0) "off" else "${screenOff / 1000}s"} " +
                 "version=${versionName()}"
@@ -246,6 +255,14 @@ class CommandExecutor @Inject constructor(
     }
 
     private fun disconnect(): CommandReply = requireSession().disconnect()
+
+    private fun inferenceStart(rest: List<String>): CommandReply {
+        val args = CmdArgs.parse(rest, setOf("policy"))
+        if (args.positional.isNotEmpty()) {
+            throw CommandBadArgs("多余参数: ${args.positional.joinToString(" ")}")
+        }
+        return requireSession().inferenceStart(args.flag("policy") ?: "default")
+    }
 
     private fun input(rest: List<String>): CommandReply {
         val parsed = InjectedInputParser.parse(rest)

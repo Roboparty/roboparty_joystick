@@ -22,6 +22,9 @@ interface LiveSession {
     fun connect(host: String?, port: Int?): CommandReply
     fun disconnect(): CommandReply
     fun inject(input: InjectedInput): CommandReply
+
+    /** 人工重启推理：和界面上的"重启推理"走同一条命令。 */
+    fun inferenceStart(policy: String): CommandReply
 }
 
 /**

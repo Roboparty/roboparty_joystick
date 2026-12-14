@@ -184,6 +184,14 @@ class RobotControlViewModel @Inject constructor(
             return CommandReply.ok("disconnecting")
         }
 
+        override fun inferenceStart(policy: String): CommandReply {
+            if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                return CommandReply.notReady("not connected; run: connect")
+            }
+            restartInference(policy)
+            return CommandReply.ok("requested policy=${policy.ifBlank { "default" }}; poll: status")
+        }
+
         override fun inject(input: InjectedInput): CommandReply {
             if (input == InjectedInput.Reset) {
                 clearInjectedInput()
@@ -689,8 +697,10 @@ class RobotControlViewModel @Inject constructor(
      * 成败以 status.inference 为准：RUNNING → 成功，服务端回 FAILED 或 15 秒
      * 内没有 RUNNING → 失败，交给用户再点一次。
      */
-    private fun restartInference() {
-        val policy = _uiState.value.inference?.policy?.takeIf { it.isNotBlank() } ?: "default"
+    private fun restartInference(policyOverride: String? = null) {
+        val policy = policyOverride?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.inference?.policy?.takeIf { it.isNotBlank() }
+            ?: "default"
         val before = _uiState.value.inference?.startedAtMs ?: 0L
         restartBaseline = before
         // 先落 REQUESTED 再发命令：晚到的 RUNNING 不能被随后的赋值覆盖回请求态。
