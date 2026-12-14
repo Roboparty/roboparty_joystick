@@ -252,8 +252,19 @@ the control plane stays JSON text frames.
 
 | Messages | Frame type |
 |---|---|
-| Control frames, IMU / battery / motor telemetry, software stop | protobuf binary |
+| Control frames, IMU / battery / motor telemetry, software stop, `status` snapshots, `notice` events | protobuf binary |
 | Auth handshake and in-band renewal, lease, heartbeat, skill actions and their acks, errors | JSON text |
+
+### Status and Notices
+
+`Envelope.status` (`RobotStatus`) is a full snapshot — route
+(`app`/`gamepad`/`idle`), gamepad presence, inference state and display-only
+`fields` — sent on connect and on every change. `Envelope.notice` is a one-shot
+event with a monotonic `seq`; the server replays the tail on connect with
+`replayed = true`, and sticky notices (`PAD_BLOCKED_BY_GAMEPAD`) stay until the
+condition behind them is resolved. A `status.seq` lower than the local
+watermark means the server lost its history file: the app drops its own history
+and keeps going.
 
 ### Control Frame
 

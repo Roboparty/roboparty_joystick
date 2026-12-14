@@ -247,8 +247,16 @@ broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3
 
 | 消息 | 帧类型 |
 |---|---|
-| 控制帧、IMU / 电池 / 电机遥测、软件停止 | protobuf 二进制 |
+| 控制帧、IMU / 电池 / 电机遥测、软件停止、`status` 快照、`notice` 事件 | protobuf 二进制 |
 | 认证握手与带内续期、租约、心跳、技能动作及其 ack、错误 | JSON 文本 |
+
+### 状态与通知
+
+`Envelope.status`（`RobotStatus`）是全量快照——路由（`app`/`gamepad`/`idle`）、
+手柄在位、推理状态，以及只用于显示的 `fields`——连接时和每次变化都推一份。
+`Envelope.notice` 是一次性事件，带单调 `seq`；服务端连接时重放尾部并标
+`replayed = true`，粘性通知（`PAD_BLOCKED_BY_GAMEPAD`）要等服务端条件解除。
+`status.seq` 比本地水位小时说明服务端丢了历史文件：App 清空本地历史继续跑。
 
 ### 控制帧
 
