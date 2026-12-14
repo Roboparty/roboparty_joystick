@@ -26,4 +26,10 @@ sealed class UiIntent {
     data class ServerConfigChanged(val host: String, val port: Int) : UiIntent()
 
     data class ScreenTimeoutChanged(val timeoutMs: Long) : UiIntent()
+
+    /** 划掉一条非粘性通知。 */
+    data class DismissNotice(val id: Long) : UiIntent()
+
+    /** 请求机器人重启推理进程。 */
+    data object RestartInference : UiIntent()
 }

@@ -9,6 +9,8 @@ import com.gamepad.controller.data.model.MotorStatusResponse
 import roboparty.v1.Auth.StopAck
 import roboparty.v1.EnvelopeOuterClass.Envelope
 import roboparty.v1.Responses.ConnResponse
+import roboparty.v1.Status.Notice
+import roboparty.v1.Status.RobotStatus
 
 /**
  * Routes decoded server envelopes.
@@ -26,6 +28,8 @@ object ServerEnvelopeDispatcher {
         fun onBattery(data: BatteryData)
         fun onMotors(data: MotorStatusResponse)
         fun onStopAck(ack: StopAck)
+        fun onStatus(status: RobotStatus)
+        fun onNotice(notice: Notice)
         fun onError(message: String)
         fun onUnhandled(body: Envelope.BodyCase)
     }
@@ -37,6 +41,8 @@ object ServerEnvelopeDispatcher {
             Envelope.BodyCase.BATTERY -> sink.onBattery(EnvelopeMapping.batteryData(envelope))
             Envelope.BodyCase.MOTORS -> sink.onMotors(EnvelopeMapping.motorStatus(envelope))
             Envelope.BodyCase.STOP_ACK -> sink.onStopAck(envelope.stopAck)
+            Envelope.BodyCase.STATUS -> sink.onStatus(envelope.status)
+            Envelope.BodyCase.NOTICE -> sink.onNotice(envelope.notice)
             Envelope.BodyCase.ERROR -> sink.onError(envelope.error.message)
             else -> sink.onUnhandled(envelope.bodyCase)
         }

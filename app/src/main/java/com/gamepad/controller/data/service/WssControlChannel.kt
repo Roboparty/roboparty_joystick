@@ -22,6 +22,7 @@ import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.model.packet.ControlPacket
 import com.gamepad.controller.data.proto.EnvelopeMapping
 import com.gamepad.controller.data.proto.ServerEnvelopeDispatcher
+import com.gamepad.controller.domain.model.LeaseState
 import com.gamepad.controller.domain.service.ControlChannel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
@@ -56,6 +57,9 @@ import okio.ByteString.Companion.toByteString
 import roboparty.v1.Auth.StopAck
 import roboparty.v1.EnvelopeOuterClass.Envelope
 import roboparty.v1.Responses.ConnResponse
+import roboparty.v1.Status.Notice
+import roboparty.v1.Status.RobotStatus
+import roboparty.v1.Status.RouteState
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -84,12 +88,14 @@ class WssControlChannel(
         private const val RENEW_TIMEOUT_MS = 10_000L
         private const val RENEW_RETRY_BASE_MS = 5_000L
         private const val RENEW_RETRY_MAX_MS = 60_000L
+        private const val PAD_BLOCKED_BY_GAMEPAD = "PAD_BLOCKED_BY_GAMEPAD"
         private const val RENEW_STOP_BEFORE_EXP_MS = 2_000L   // 到期前停止重试
         private const val RENEW_MIN_DELAY_MS = 1_000L        // 续期排期下界
         private const val RENEW_AWAIT_MARGIN_MS = 1_000L     // 等响应最多到到期前 1s
         private const val RENEW_MIN_AWAIT_MS = 500L
         private const val TOKEN_EXPIRY_MARGIN_MS = 1_500L    // 比停止重试晚，留给最后一搏
         private const val PROBE_TIMEOUT_MS = 1_500           // 单次探测上限，别拖住连接
+        private const val LEASE_BUSY_RETRY_MS = 2_000L       // busy 后等这么久再要一次
         private val AUTH_ERROR_CODES = setOf("UNAUTHORIZED", "FORBIDDEN", "INVALID_TOKEN")
     }
 
@@ -113,6 +119,13 @@ class WssControlChannel(
     override val isTokenValid: StateFlow<Boolean> = _isTokenValid.asStateFlow()
     private val _pendingPairing = MutableStateFlow<DeviceIdentity?>(null)
     override val pendingPairing: StateFlow<DeviceIdentity?> = _pendingPairing.asStateFlow()
+    private val _leaseState = MutableStateFlow(LeaseState.IDLE)
+    override val leaseState: StateFlow<LeaseState> = _leaseState.asStateFlow()
+    private val _status = MutableStateFlow<RobotStatus?>(null)
+    override val status: StateFlow<RobotStatus?> = _status.asStateFlow()
+    private val noticeHistory = NoticeHistory()
+    private val _notices = MutableStateFlow<List<Notice>>(emptyList())
+    override val notices: StateFlow<List<Notice>> = _notices.asStateFlow()
     override val hasLease: Boolean get() = hasControlLease
 
     @Volatile private var tokenExpiresAtElapsed = 0L
@@ -126,6 +139,7 @@ class WssControlChannel(
     private var authCompletable = CompletableDeferred<Boolean>()
     private var leaseCompletable = CompletableDeferred<Boolean>()
     @Volatile private var leaseJob: Job? = null
+    private var leaseRetryJob: Job? = null
     private val leaseMutex = Mutex()
     @Volatile private var hasControlLease = false
     private val connectEpoch = AtomicInteger(0)
@@ -232,7 +246,14 @@ class WssControlChannel(
         hasControlLease = false
         leaseJob?.cancel()
         leaseJob = null
+        leaseRetryJob?.cancel()
+        leaseRetryJob = null
         leaseBackoff.reset()
+        _leaseState.value = LeaseState.IDLE
+        // 断线后机器人状态与通知都不再可信；重连时服务端会整份重推。
+        _status.value = null
+        // 通知历史跨重连保留：服务端会重放尾部，seq 水位让重复的那些不再弹。
+        _notices.value = noticeHistory.snapshot()
         loggedUnhandledBodies.clear()
         _isConnected.value = false
         heartbeatJob?.cancel()
@@ -338,7 +359,10 @@ class WssControlChannel(
         val stopped = withTimeoutOrNull(config.auth.timeoutMs.toLong() * 3) {
             stopCompletable.await()
         } ?: false
-        if (stopped) hasControlLease = false
+        if (stopped) {
+            hasControlLease = false
+            _leaseState.value = LeaseState.IDLE
+        }
         return stopped
     }
 
@@ -363,6 +387,13 @@ class WssControlChannel(
             return
         }
         webSocket?.send(json)
+    }
+
+    /** 启动推理不属于控制帧：不需要租约，只要求会话已认证。 */
+    override fun sendPolicyStart(name: String) {
+        if (!_isConnected.value) return
+        val socket = webSocket ?: return
+        socket.send(EnvelopeMapping.policyStartEnvelope(name).toWire())
     }
 
     override fun confirmPairing(): Boolean {
@@ -524,6 +555,27 @@ class WssControlChannel(
         }
 
         override fun onStopAck(ack: StopAck) = handleStopAck(ack)
+        override fun onStatus(status: RobotStatus) {
+            // 服务端清了 events.json 时会从头计数：本地水位跟着回退，别把新事件当旧的丢掉。
+            _notices.value = noticeHistory.realign(status.seq)
+            val wasBlocked = _status.value?.route == RouteState.ROUTE_STATE_GAMEPAD
+            _status.value = status
+            if (wasBlocked && status.route != RouteState.ROUTE_STATE_GAMEPAD &&
+                !hasControlLease && _isConnected.value) {
+                // 手柄让出来了，把控制权要回来。
+                scope.launch { acquireLease() }
+            }
+            // 粘性通知表达的是条件：条件没了就撤掉，否则横幅会一直回落显示它。
+            if (status.route != RouteState.ROUTE_STATE_GAMEPAD) {
+                _notices.value = noticeHistory.dropSticky(PAD_BLOCKED_BY_GAMEPAD)
+            }
+        }
+
+        override fun onNotice(notice: Notice) {
+            // 单个 StateFlow 承载整份历史：读的一方永远看到一致的列表。
+            _notices.value = noticeHistory.add(notice)
+        }
+
         override fun onError(message: String) {
             Log.w(TAG, "server error: $message")
         }
@@ -545,6 +597,61 @@ class WssControlChannel(
         }
         Log.i(TAG, "Server conn: v${conn.protocolVersion} hw_ok=${conn.hardwareOk} " +
             "features=${conn.featuresList}")
+    }
+
+    /**
+     * 租约回执。只有 acquired 是拿到控制权；其余都是「暂时发不了控制帧」，
+     * 会话照常活着——把它们当故障去重连，就是之前那个无限重连的 bug。
+     */
+    private fun handleLease(status: String?) {
+        when (status) {
+            "acquired" -> {
+                // 拿到租约的唯一入口：即使等它的协程已经超时，心跳也必须在这里启动。
+                hasControlLease = true
+                leaseBackoff.reset()
+                // 定时重试不用在这里取消：它醒来会看到 hasControlLease 自己退出。
+                _leaseState.value = LeaseState.HELD
+                heartbeatClock.mark(SystemClock.elapsedRealtime())
+                startHeartbeat()
+                if (!leaseCompletable.isCompleted) leaseCompletable.complete(true)
+            }
+            "released", "expired" -> {
+                // 服务端回收了控制权：标出来让 UI 提示，但不拆会话。
+                hasControlLease = false
+                _leaseState.value = LeaseState.LOST
+                leaseBackoff.recordFailure(SystemClock.elapsedRealtime())
+                if (!leaseCompletable.isCompleted) leaseCompletable.complete(false)
+            }
+            "busy" -> {
+                hasControlLease = false
+                _leaseState.value = LeaseState.BUSY
+                if (!leaseCompletable.isCompleted) leaseCompletable.complete(false)
+                scheduleLeaseRetry()
+            }
+            "cleared" -> {
+                // 自己释放/急停后清空：没控制权，但不是故障。
+                hasControlLease = false
+                _leaseState.value = LeaseState.IDLE
+                leaseRetryJob?.cancel()
+                leaseRetryJob = null
+                if (!leaseCompletable.isCompleted) leaseCompletable.complete(false)
+            }
+            else -> Log.w(TAG, "Unknown lease status: $status")
+        }
+    }
+
+    /**
+     * busy 后的一次定时重试。控制帧那条路径也在重试，两者都过 [leaseMutex]，
+     * 不会并发发 acquire；拿不到就等下一次 busy 回执再排一轮。
+     */
+    private fun scheduleLeaseRetry() {
+        leaseRetryJob?.cancel()
+        // 手柄占着路由时重试必然一直 busy：等它交回来再要，别整夜空转。
+        if (_status.value?.route == RouteState.ROUTE_STATE_GAMEPAD) return
+        leaseRetryJob = scope.launch {
+            delay(LEASE_BUSY_RETRY_MS)
+            if (_isConnected.value && !hasControlLease) acquireLease()
+        }
     }
 
     private fun handleStopAck(ack: StopAck) {
@@ -624,20 +731,7 @@ class WssControlChannel(
                 if (!authCompletable.isCompleted) authCompletable.complete(ok)
             }
             "heartbeat" -> heartbeatClock.mark(SystemClock.elapsedRealtime())
-            "lease" -> {
-                val status = obj["status"]?.jsonPrimitive?.content
-                if (status == "acquired") {
-                    // 拿到租约的唯一入口：即使等它的协程已经超时，心跳也必须在这里启动。
-                    hasControlLease = true
-                    leaseBackoff.reset()
-                    heartbeatClock.mark(SystemClock.elapsedRealtime())
-                    startHeartbeat()
-                    if (!leaseCompletable.isCompleted) leaseCompletable.complete(true)
-                } else {
-                    // /ws 只会回 acquired / released / expired / cleared。
-                    failSession()
-                }
-            }
+            "lease" -> handleLease(obj["status"]?.jsonPrimitive?.content)
             "skill_action_ack_received" -> {
                 obj["request_id"]?.jsonPrimitive?.content?.let { onSkillActionAckReceived?.invoke(it) }
             }
@@ -651,6 +745,18 @@ class WssControlChannel(
                 // 服务器对无法识别的文本帧也回 error；连接本身没坏，只记日志。
                 val code = obj["code"]?.jsonPrimitive?.content.orEmpty()
                 Log.w(TAG, "server error: $code ${obj["message"]?.jsonPrimitive?.content}")
+                // 服务端用 JSON error 表达"拿不到控制权"：手柄占用 / 别的会话在控。
+                when (code) {
+                    "CONTROL_BUSY" -> {
+                        hasControlLease = false
+                        _leaseState.value = LeaseState.BUSY
+                        scheduleLeaseRetry()
+                    }
+                    "LEASE_REQUIRED" -> {
+                        hasControlLease = false
+                        _leaseState.value = LeaseState.LOST
+                    }
+                }
                 if (!leaseCompletable.isCompleted) leaseCompletable.complete(false)
                 // 这三个码都说明这条会话拿不到 control scope，而 stop/clear/lease
                 // 都要 control scope，所以挂起的急停必然失败，让它立刻返回而不是干等超时。

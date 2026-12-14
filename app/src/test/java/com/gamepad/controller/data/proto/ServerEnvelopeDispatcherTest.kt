@@ -11,6 +11,12 @@ import roboparty.v1.Common.Header
 import roboparty.v1.EnvelopeOuterClass.Envelope
 import roboparty.v1.Responses.ConnResponse
 import roboparty.v1.Responses.Error
+import roboparty.v1.Status.GamepadStatus
+import roboparty.v1.Status.InferenceStatus
+import roboparty.v1.Status.Notice
+import roboparty.v1.Status.NoticeSeverity
+import roboparty.v1.Status.RobotStatus
+import roboparty.v1.Status.RouteState
 import roboparty.v1.Telemetry.BatteryState
 import roboparty.v1.Telemetry.ImuSample
 import roboparty.v1.Telemetry.MotorErrorPush
@@ -26,6 +32,8 @@ class ServerEnvelopeDispatcherTest {
         var battery: BatteryData? = null
         var motors: MotorStatusResponse? = null
         var stopAck: StopAck? = null
+        var status: RobotStatus? = null
+        var notice: Notice? = null
         var error: String? = null
         var unhandled: Envelope.BodyCase? = null
 
@@ -52,6 +60,16 @@ class ServerEnvelopeDispatcherTest {
         override fun onStopAck(ack: StopAck) {
             calls += "stopAck"
             stopAck = ack
+        }
+
+        override fun onStatus(status: RobotStatus) {
+            calls += "status"
+            this.status = status
+        }
+
+        override fun onNotice(notice: Notice) {
+            calls += "notice"
+            this.notice = notice
         }
 
         override fun onError(message: String) {
@@ -107,6 +125,55 @@ class ServerEnvelopeDispatcherTest {
         )
         assertEquals(listOf("stopAck"), sink.calls)
         assertEquals("stopped", sink.stopAck!!.status)
+    }
+
+    @Test
+    fun statusIsRouted() {
+        val sink = dispatch(
+            envelope().setStatus(
+                RobotStatus.newBuilder()
+                    .setSeq(7).setUpdatedAtMs(1234L)
+                    .setRoute(RouteState.ROUTE_STATE_GAMEPAD)
+                    .setGamepad(
+                        GamepadStatus.newBuilder()
+                            .setPresent(true).setName("Xbox")
+                            .build()
+                    )
+                    .setInference(
+                        InferenceStatus.newBuilder()
+                            .setState(InferenceStatus.State.STATE_RUNNING)
+                            .setPolicy("default")
+                            .build()
+                    )
+                    .build()
+            ).build()
+        )
+        assertEquals(listOf("status"), sink.calls)
+        val status = sink.status!!
+        assertEquals(7L, status.seq)
+        assertEquals(RouteState.ROUTE_STATE_GAMEPAD, status.route)
+        assertEquals("Xbox", status.gamepad.name)
+        assertEquals(InferenceStatus.State.STATE_RUNNING, status.inference.state)
+    }
+
+    @Test
+    fun noticeIsRouted() {
+        val sink = dispatch(
+            envelope().setNotice(
+                Notice.newBuilder()
+                    .setSeq(42).setCode("PAD_BLOCKED_BY_GAMEPAD")
+                    .setSeverity(NoticeSeverity.NOTICE_SEVERITY_WARNING)
+                    .setText("手柄已插上")
+                    .setSticky(true)
+                    .build()
+            ).build()
+        )
+        assertEquals(listOf("notice"), sink.calls)
+        val notice = sink.notice!!
+        assertEquals(42L, notice.seq)
+        assertEquals("PAD_BLOCKED_BY_GAMEPAD", notice.code)
+        assertEquals(NoticeSeverity.NOTICE_SEVERITY_WARNING, notice.severity)
+        assertEquals(true, notice.sticky)
     }
 
     @Test

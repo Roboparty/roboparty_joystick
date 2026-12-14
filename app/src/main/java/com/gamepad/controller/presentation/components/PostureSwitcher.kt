@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -46,16 +47,18 @@ import com.gamepad.controller.domain.model.PostureMode
 fun PostureSwitcher(
     currentPosture: PostureMode,
     onPostureChanged: (PostureMode) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     var expanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
+            .alpha(if (enabled) 1f else 0.35f)
             .shadow(4.dp, RoundedCornerShape(16.dp))
             .clip(RoundedCornerShape(16.dp))
             .background(Color.White)
-            .clickable { expanded = !expanded }
+            .clickable(enabled = enabled) { expanded = !expanded }
             .padding(8.dp)
     ) {
         // 标题行：图标 + 文字
@@ -107,7 +110,7 @@ fun PostureSwitcher(
                                         colors = listOf(Color.Transparent, Color.Transparent)
                                     )
                                 )
-                                .clickable { onPostureChanged(mode) },
+                                .clickable(enabled = enabled) { onPostureChanged(mode) },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(

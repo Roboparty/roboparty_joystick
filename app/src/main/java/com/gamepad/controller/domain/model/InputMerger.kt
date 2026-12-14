@@ -35,6 +35,12 @@ class InputMerger {
         writers.claim(group, id)
     }
 
+    /** 丢弃所有输入来源：路由被接管时立刻回到中性。 */
+    fun reset() {
+        sources.clear()
+        writers.clear()
+    }
+
     /** 只 claim 真正写过的那一侧，另一侧的其它源继续有效。 */
     fun writeTrigger(id: InputSourceId, lt: Float?, rt: Float?) {
         val axes = source(id).axes

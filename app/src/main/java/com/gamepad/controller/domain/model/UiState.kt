@@ -7,6 +7,9 @@ import androidx.compose.runtime.Immutable
 import com.gamepad.controller.data.model.DeviceIdentity
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.model.enums.GamepadButton
+import roboparty.v1.Status.InferenceStatus
+import roboparty.v1.Status.Notice
+import roboparty.v1.Status.RouteState
 
 /**
  * 姿态模式
@@ -15,6 +18,17 @@ enum class PostureMode(val label: String) {
     STAND("站起"),
     SIT("坐下"),
     IDLE("待机")
+}
+
+/**
+ * 「重启推理」请求的本地状态。
+ *
+ * 只表示这次点击的下场：等服务端 status 推回 RUNNING 才回 IDLE，超时则 FAILED。
+ */
+enum class InferenceRestartState {
+    IDLE,
+    REQUESTED,
+    FAILED
 }
 
 /**
@@ -57,8 +71,26 @@ data class UiState(
     val lastKeySource: Int = -1,
     val lastKeyAction: Int = -1,
     val lastKeyButton: GamepadButton? = null,
+    // 机器人状态（服务端 RobotStatus 推送）
+    val route: RouteState = RouteState.ROUTE_STATE_UNSPECIFIED,
+    val inference: InferenceStatus? = null,
+    // 已收到的通知，最新在前（最多 50 条）
+    val notices: List<Notice> = emptyList(),
+    // 最新一条未被划掉的通知（粘性通知只能由服务端条件解除）
+    val activeNotice: Notice? = null,
+    val inferenceRestartState: InferenceRestartState = InferenceRestartState.IDLE,
+    // 推理进程活着但就绪服务没应答（服务端 fields 里 inference_ready=false）
+    val inferenceReady: Boolean = true,
+    // 租约：被服务端回收 / 被别的控制端占用。都不是连接故障。
+    val controlLost: Boolean = false,
+    val controlBusy: Boolean = false,
+    // 手柄占用时每碰一次摇杆加一，UI 据此重新弹提示
+    val appBlockHintCount: Int = 0,
     // OTA 更新状态
     val otaState: OtaState = OtaState()
 ) {
     val isConnected: Boolean get() = connectionStatus.isConnected
+
+    /** 手柄插在机器人上时，掌机的输入不会生效。 */
+    val appBlocked: Boolean get() = route == RouteState.ROUTE_STATE_GAMEPAD
 }

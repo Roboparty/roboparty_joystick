@@ -17,6 +17,7 @@ import roboparty.v1.Commands.ButtonEvent
 import roboparty.v1.Commands.ButtonState
 import roboparty.v1.Commands.ControlFrame
 import roboparty.v1.Commands.Joystick
+import roboparty.v1.Commands.PolicyCommand
 import roboparty.v1.Common.Header
 import roboparty.v1.EnvelopeOuterClass.Envelope
 import kotlin.math.abs
@@ -91,6 +92,17 @@ object EnvelopeMapping {
                 StopRequest.newBuilder()
                     .setStatus(status)
                     .setRequestId(requestId)
+                    .build()
+            )
+            .build()
+
+    /** 启动机器人上的推理进程；结果由 status.inference 推回来，这里不等。 */
+    fun policyStartEnvelope(name: String): Envelope =
+        Envelope.newBuilder()
+            .setPolicyCommand(
+                PolicyCommand.newBuilder()
+                    .setName(name)
+                    .setAction(PolicyCommand.Action.ACTION_START)
                     .build()
             )
             .build()

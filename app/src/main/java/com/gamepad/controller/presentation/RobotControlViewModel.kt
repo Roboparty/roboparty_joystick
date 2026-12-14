@@ -34,6 +34,8 @@ import com.gamepad.controller.domain.model.FieldGroup
 import com.gamepad.controller.domain.model.InputMerger
 import com.gamepad.controller.domain.model.InputSourceId
 import com.gamepad.controller.domain.model.EstopStatus
+import com.gamepad.controller.domain.model.InferenceRestartState
+import com.gamepad.controller.domain.model.LeaseState
 import com.gamepad.controller.domain.model.PostureMode
 import com.gamepad.controller.domain.model.RawInput
 import com.gamepad.controller.domain.model.StickMath
@@ -61,10 +63,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import roboparty.v1.Status.InferenceStatus
+import roboparty.v1.Status.Notice
+import roboparty.v1.Status.RouteState
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -96,6 +103,8 @@ class RobotControlViewModel @Inject constructor(
         private const val RECONNECT_MAX_MS = 30_000L
         private const val RECONNECT_MAX_SHIFT = 5  // 1s<<5 = 32s，已超上限，仅防溢出
         private const val STABLE_CONNECTION_MS = 10_000L
+        // 比服务端 ready_timeout_s 长：否则服务端还在等就绪，掌机先报"启动失败"。
+        private const val INFERENCE_RESTART_TIMEOUT_MS = 60_000L
     }
 
     // ==================== UI 状态 ====================
@@ -115,6 +124,10 @@ class RobotControlViewModel @Inject constructor(
     private val _telemetry = MutableStateFlow(TelemetryState())
     val telemetry: StateFlow<TelemetryState> = _telemetry.asStateFlow()
 
+    /** 电机是否处于使能/运行态，只在重启推理的确认框里用；放在 UiState 外面免得 10Hz 重组整屏。 */
+    private val _motorsEnabled = MutableStateFlow(false)
+    val motorsEnabled: StateFlow<Boolean> = _motorsEnabled.asStateFlow()
+
     // ==================== 内部状态 ====================
 
     /** 主线程写、控制线程读的输入快照，整体替换，不做逐字段共享 */
@@ -122,6 +135,8 @@ class RobotControlViewModel @Inject constructor(
 
     /** 每个输入源一份快照；合并结果发布到 [controlSnapshot]。 */
     private val inputMerger = InputMerger()
+    @Volatile
+    private var routeBlocked = false
 
     /** 虚拟摇杆各组当前是否在拖动，只用来在日志里打一次进出。 */
     private val virtualStickActive = mutableMapOf<FieldGroup, Boolean>()
@@ -216,8 +231,13 @@ class RobotControlViewModel @Inject constructor(
     private val reconnecting = AtomicBoolean(false)
     private var reconnectJob: Job? = null
     private var connectJob: Job? = null
+    private var restartJob: Job? = null
+    private var restartBaseline = 0L
     private var reconnectAttempt = 0
     private var connectedSinceElapsed = 0L
+
+    /** 用户划掉过的通知 seq；历史被顶掉后自动清掉。 */
+    private val dismissedNotices = mutableSetOf<Long>()
 
     // ==================== 技能动作 ====================
 
@@ -332,6 +352,8 @@ class RobotControlViewModel @Inject constructor(
         _telemetry.update {
             it.copy(motors = motors, motorCount = motorResponse.motorCount)
         }
+        // mode 0 = 待机，其余（运行/校准）都算使能。
+        _motorsEnabled.value = motors.any { it.mode != 0 }
         Log.d(TAG, "Motor data: ${motorResponse.motorCount} motors")
     }
 
@@ -344,6 +366,7 @@ class RobotControlViewModel @Inject constructor(
         observePendingPairing()
         observeActiveDevice()
         observeTokenValidity()
+        observeRobotStatus()
         setupChannelCallbacks()
     }
 
@@ -463,6 +486,85 @@ class RobotControlViewModel @Inject constructor(
         }
     }
 
+    private fun observeRobotStatus() {
+        viewModelScope.launch {
+            controlChannel.status.collect { status ->
+                if (status == null) {
+                    // 断线：状态不再可信，重启推理的等待也一并作废。
+                    restartJob?.cancel()
+                    restartJob = null
+                    _uiState.update {
+                        it.copy(
+                            route = RouteState.ROUTE_STATE_UNSPECIFIED,
+                            inference = null,
+                            inferenceRestartState = InferenceRestartState.IDLE
+                        )
+                    }
+                    return@collect
+                }
+                val blocked = status.route == RouteState.ROUTE_STATE_GAMEPAD
+                if (blocked != routeBlocked) {
+                    routeBlocked = blocked
+                    if (blocked) {
+                        // UI 变灰不等于 wire 停了：先落状态，再丢输入并补一帧中性。
+                        inputMerger.reset()
+                        publishInput()
+                        sendControlPacket()
+                    }
+                }
+                val inference = status.inference
+                _uiState.update { current ->
+                    current.copy(
+                        route = status.route,
+                        inference = inference,
+                        inferenceReady = status.fieldsList.none {
+                            it.key == "inference_ready" && it.value == "false"
+                        },
+                        inferenceRestartState = nextRestartState(current.inferenceRestartState, inference)
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            controlChannel.notices.collect { notices ->
+                dismissedNotices.retainAll(notices.map { it.seq }.toSet())
+                _uiState.update {
+                    it.copy(notices = notices, activeNotice = newestNotice(notices))
+                }
+            }
+        }
+        viewModelScope.launch {
+            controlChannel.leaseState.collect { lease ->
+                _uiState.update {
+                    it.copy(
+                        controlLost = lease == LeaseState.LOST,
+                        controlBusy = lease == LeaseState.BUSY
+                    )
+                }
+            }
+        }
+    }
+
+    /** 点了重启推理之后：只有服务端确认 RUNNING 才算成功，明确回 FAILED 也算结论。 */
+    private fun nextRestartState(
+        current: InferenceRestartState,
+        inference: InferenceStatus
+    ): InferenceRestartState {
+        val fresh = inference.startedAtMs != restartBaseline || restartBaseline == 0L
+        if (inference.state == InferenceStatus.State.STATE_RUNNING && fresh) {
+            return InferenceRestartState.IDLE
+        }
+        if (current != InferenceRestartState.REQUESTED) return current
+        return when (inference.state) {
+            InferenceStatus.State.STATE_FAILED -> InferenceRestartState.FAILED
+            else -> current
+        }
+    }
+
+    // 列表最新在前：粘性通知只是"不能划掉"，不该盖住比它更新的消息。
+    private fun newestNotice(notices: List<Notice>): Notice? =
+        notices.firstOrNull { !it.replayed && it.seq !in dismissedNotices }
+
     /**
      * 重新连接机器人
      */
@@ -503,6 +605,8 @@ class RobotControlViewModel @Inject constructor(
             is UiIntent.PostureChanged -> handlePostureChanged(intent)
             is UiIntent.ServerConfigChanged -> handleServerConfigChanged(intent)
             is UiIntent.ScreenTimeoutChanged -> handleScreenTimeoutChanged(intent)
+            is UiIntent.DismissNotice -> dismissNotice(intent.id)
+            is UiIntent.RestartInference -> restartInference()
         }
     }
 
@@ -571,6 +675,55 @@ class RobotControlViewModel @Inject constructor(
         Log.i(TAG, "Screen timeout changed: ${intent.timeoutMs}ms")
     }
 
+    private fun dismissNotice(id: Long) {
+        val notice = _uiState.value.notices.firstOrNull { it.seq == id } ?: return
+        // 粘性通知由服务端条件解除，客户端不能自己抹掉。
+        if (notice.sticky) return
+        dismissedNotices += id
+        _uiState.update { it.copy(activeNotice = newestNotice(it.notices)) }
+    }
+
+    /**
+     * 重启推理：只发一次命令，不自动重试。
+     *
+     * 成败以 status.inference 为准：RUNNING → 成功，服务端回 FAILED 或 15 秒
+     * 内没有 RUNNING → 失败，交给用户再点一次。
+     */
+    private fun restartInference() {
+        val policy = _uiState.value.inference?.policy?.takeIf { it.isNotBlank() } ?: "default"
+        val before = _uiState.value.inference?.startedAtMs ?: 0L
+        restartBaseline = before
+        // 先落 REQUESTED 再发命令：晚到的 RUNNING 不能被随后的赋值覆盖回请求态。
+        _uiState.update { it.copy(inferenceRestartState = InferenceRestartState.REQUESTED) }
+        controlChannel.sendPolicyStart(policy)
+        Log.i(TAG, "Inference restart requested: policy=$policy")
+
+        restartJob?.cancel()
+        restartJob = viewModelScope.launch {
+            val running = withTimeoutOrNull(INFERENCE_RESTART_TIMEOUT_MS) {
+                controlChannel.status.first { current ->
+                    val inference = current?.inference ?: return@first false
+                    inference.state == InferenceStatus.State.STATE_RUNNING &&
+                        (before == 0L || inference.startedAtMs != before)
+                }
+            }
+            _uiState.update {
+                // 状态订阅可能已经判过 IDLE/FAILED，这里只在还挂着 REQUESTED 时落槌。
+                if (it.inferenceRestartState != InferenceRestartState.REQUESTED) {
+                    it
+                } else {
+                    it.copy(
+                        inferenceRestartState = if (running != null) {
+                            InferenceRestartState.IDLE
+                        } else {
+                            InferenceRestartState.FAILED
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     /**
      * 触屏摇杆拖拽 — 更新 UI + 控制通道
      */
@@ -581,6 +734,11 @@ class RobotControlViewModel @Inject constructor(
     fun onRightJoystickTouchMove(x: Float, y: Float) = writeVirtualStick(FieldGroup.RIGHT_STICK, x, y)
 
     fun onRightJoystickTouchRelease() = writeVirtualStick(FieldGroup.RIGHT_STICK, 0f, 0f)
+
+    /** 手柄占用时碰摇杆：不复位提示状态，只让 UI 知道要再弹一次。 */
+    fun onAppBlockedInteraction() {
+        _uiState.update { it.copy(appBlockHintCount = it.appBlockHintCount + 1) }
+    }
 
     private fun writeVirtualStick(group: FieldGroup, x: Float, y: Float) {
         val id = InputSourceId.Virtual
@@ -782,8 +940,13 @@ class RobotControlViewModel @Inject constructor(
         if (state.connectionStatus != ConnectionStatus.CONNECTED) return
         if (state.isEstopping) return
 
-        // 控制线程只读快照，不与主线程逐字段共享
-        val snapshot = controlSnapshot.get()
+        // 路由被手柄接管时一律发中性：界面置灰挡不住实体摇杆/注入，
+        // 也不能把阻塞期间攒下的输入在恢复瞬间一次性送出去。
+        val snapshot = if (routeBlocked) {
+            ControlSnapshot()
+        } else {
+            controlSnapshot.get()
+        }
         val pressed = snapshot.buttons
         val axes = snapshot.axes
 

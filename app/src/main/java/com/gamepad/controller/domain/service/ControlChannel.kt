@@ -6,7 +6,10 @@ package com.gamepad.controller.domain.service
 import com.gamepad.controller.data.model.DeviceIdentity
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.model.packet.ControlPacket
+import com.gamepad.controller.domain.model.LeaseState
 import kotlinx.coroutines.flow.StateFlow
+import roboparty.v1.Status.Notice
+import roboparty.v1.Status.RobotStatus
 
 /**
  * 控制通道接口 — WSS 实现（rp_server /ws）
@@ -43,6 +46,21 @@ interface ControlChannel {
      * 是否持有控制租约（租约在第一帧控制指令时才申请）
      */
     val hasLease: Boolean
+
+    /**
+     * 租约现状（持有 / 被别的控制端占用 / 已失去）
+     */
+    val leaseState: StateFlow<LeaseState>
+
+    /**
+     * 机器人当前状态（路由 / 手柄 / 推理），服务端每次变化整份重推；断线后为 null
+     */
+    val status: StateFlow<RobotStatus?>
+
+    /**
+     * 已收到的通知，最新在前，最多 50 条
+     */
+    val notices: StateFlow<List<Notice>>
 
     /**
      * 检查 Token 是否有效
@@ -115,6 +133,15 @@ interface ControlChannel {
      * @param json JSON字符串
      */
     fun sendJson(json: String)
+
+    /**
+     * 请求机器人启动推理（PolicyCommand ACTION_START）。
+     *
+     * 只发命令，不等结果：启动成败通过 [status] 的 inference 推回来。
+     *
+     * @param name 策略名；空串由调用方兜底
+     */
+    fun sendPolicyStart(name: String)
 
     /**
      * 释放资源

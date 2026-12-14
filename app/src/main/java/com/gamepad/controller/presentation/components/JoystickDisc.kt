@@ -6,11 +6,13 @@ package com.gamepad.controller.presentation.components
 import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.domain.model.StickMath
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -36,6 +38,8 @@ import kotlin.math.sqrt
  * @param stickY 左摇杆 Y 轴（-1=上, 1=下）
  * @param onMove 触屏拖拽回调 (x, y) 范围 -1~1
  * @param onRelease 触屏释放回调
+ * @param enabled 为 false 时变灰且不产生输入（手柄占用了控制权）
+ * @param onBlockedInteraction 变灰期间被触摸：用来重新弹「手柄已插上」提示
  */
 @Composable
 fun JoystickDisc(
@@ -44,7 +48,9 @@ fun JoystickDisc(
     onMove: (Float, Float) -> Unit = { _, _ -> },
     onRelease: () -> Unit = {},
     modifier: Modifier = Modifier,
-    label: String = ""
+    label: String = "",
+    enabled: Boolean = true,
+    onBlockedInteraction: () -> Unit = {}
 ) {
     val activeColor = Color(0xFF2D7FF9)
     val trackColor = Color(0xFFE2E8F0)
@@ -53,7 +59,12 @@ fun JoystickDisc(
 
     Canvas(
         modifier = modifier
-            .pointerInput(Unit) {
+            .alpha(if (enabled) 1f else 0.35f)
+            .pointerInput(enabled) {
+                if (!enabled) {
+                    detectTapGestures(onPress = { onBlockedInteraction() })
+                    return@pointerInput
+                }
                 val radius = min(size.width, size.height) / 2f * 0.85f
                 val knobRadius = radius * 0.35f
                 val maxDist = radius - knobRadius

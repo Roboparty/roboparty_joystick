@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-3.0
+// Copyright (C) 2026 RoboParty
+//
+// Declarative robot status and one-shot notices.
+//
+// `RobotStatus` answers "what is true now": it is idempotent, pushed on
+// connect and again whenever a field changes. `Notice` answers "what
+// happened": it carries a monotonic `seq` so a client that was disconnected
+// can tell which events it missed and ask for the tail again.
+//
+// Evolution rules: only fields that drive logic belong in the typed core
+// (route, gamepad, inference). Anything that is merely displayed, or only
+// gates a UI affordance, goes into `Field`, so adding a new readout does not
+// change this file. Clients must tolerate missing keys.
+
+syntax = "proto3";
+
+package roboparty.v1;
+
+// Field is an open-ended key/value pair for display and UI affordances
+// (e.g. `inference_ready`). Unknown keys are ignored.
+message Field {
+  string key = 1;
+  string value = 2;
+}
+
+enum RouteState {
+  ROUTE_STATE_UNSPECIFIED = 0;
+  // The pad app is the input source: rp-joy-bridge publishes what it receives
+  // over UDP.
+  ROUTE_STATE_APP = 1;
+  // A physical gamepad is plugged into the robot: the bridge publishes evdev
+  // samples and ignores the pad app.
+  ROUTE_STATE_GAMEPAD = 2;
+  // No usable source yet (bridge starting, neither pad nor gamepad present).
+  ROUTE_STATE_IDLE = 3;
+}
+
+message GamepadStatus {
+  // present: a joystick (jsN) node exists, or an event node reports gamepad
+  // capabilities. This is what claims the route: while it is true the pad
+  // cannot drive. It is also true for a wireless receiver whose handheld unit
+  // is off, because the two cannot be told apart from the device node alone.
+  bool present = 1;
+  string name = 2;
+  string device = 3;
+  // active: the device has produced input since it appeared. Informational.
+  bool active = 4;
+  uint64 last_input_ms = 5;
+}
+
+message InferenceStatus {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_STOPPED = 1;
+    STATE_STARTING = 2;
+    STATE_RUNNING = 3;
+    // The child exited on its own; restart is manual and never automatic.
+    STATE_EXITED = 4;
+    // Start was attempted and failed (bad policy, lock busy, no readiness).
+    STATE_FAILED = 5;
+    STATE_STOPPING = 6;
+  }
+  State state = 1;
+  string policy = 2;
+  int32 pid = 3;
+  uint64 started_at_ms = 4;
+  bool auto_started = 5;
+}
+
+message RobotStatus {
+  // Sequence number of the newest notice; lets a client detect missed events
+  // even when it did not receive them.
+  uint64 seq = 1;
+  uint64 updated_at_ms = 2;
+  RouteState route = 3;
+  GamepadStatus gamepad = 4;
+  InferenceStatus inference = 5;
+  repeated Field fields = 6;
+}
+
+enum NoticeSeverity {
+  NOTICE_SEVERITY_UNSPECIFIED = 0;
+  NOTICE_SEVERITY_INFO = 1;
+  NOTICE_SEVERITY_WARNING = 2;
+  NOTICE_SEVERITY_ERROR = 3;
+}
+
+message Notice {
+  uint64 seq = 1;
+  // Stable machine-readable code; clients render known codes themselves and
+  // fall back to `text` for anything they do not know.
+  string code = 2;
+  NoticeSeverity severity = 3;
+  string text = 4;
+  uint64 at_ms = 5;
+  // Sticky notices stay on screen until the condition that raised them is
+  // resolved; clients must not auto-dismiss them.
+  bool sticky = 6;
+  repeated Field fields = 7;
+  // True when the server is replaying history on connect rather than reporting
+  // something that just happened; clients keep it in the log but must not
+  // surface it as a fresh banner.
+  bool replayed = 8;
+}

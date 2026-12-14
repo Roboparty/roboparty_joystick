@@ -19,6 +19,7 @@ import "roboparty/v1/commands.proto";
 import "roboparty/v1/responses.proto";
 import "roboparty/v1/telemetry.proto";
 import "roboparty/v1/auth.proto";
+import "roboparty/v1/status.proto";
 
 message Envelope {
   Header header = 1;
@@ -55,6 +56,10 @@ message Envelope {
     MotorStates motors = 42;
     MotorErrorPush motor_error_push = 43;
     Error error = 44;
+    // Current truth: re-sent in full on connect and on every change.
+    RobotStatus status = 45;
+    // One-shot event with a monotonic seq; the tail is replayed on connect.
+    Notice notice = 46;
   }
 
   reserved 100 to 199;  // reserved for future extensions / experiments

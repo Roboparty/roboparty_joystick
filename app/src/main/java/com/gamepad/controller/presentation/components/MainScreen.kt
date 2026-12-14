@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,7 @@ import com.gamepad.controller.R
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.presentation.RobotControlViewModel
+import roboparty.v1.Status.NoticeSeverity
 
 /**
  * 主屏幕 — 1920×1080 布局
@@ -66,11 +68,22 @@ import com.gamepad.controller.presentation.RobotControlViewModel
 @Composable
 fun MainScreen(viewModel: RobotControlViewModel) {
     val uiState by viewModel.uiState.collectAsState()
+    val motorsEnabled by viewModel.motorsEnabled.collectAsState()
     var showCard by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showNotification by remember { mutableStateOf(false) }
     var showSkillLibrary by remember { mutableStateOf(false) }
     var showConnectionDialog by remember { mutableStateOf(false) }
+    var showPadBlockedDialog by remember { mutableStateOf(false) }
+
+    // 手柄插上时自动提示；条件解除就收起。用户关掉后不再自己弹回来，
+    // 除非再去碰摇杆（appBlockHintCount 变化）。
+    LaunchedEffect(uiState.appBlocked) {
+        showPadBlockedDialog = uiState.appBlocked
+    }
+    LaunchedEffect(uiState.appBlockHintCount) {
+        if (uiState.appBlocked) showPadBlockedDialog = true
+    }
 
     Box(
         modifier = Modifier
@@ -131,6 +144,34 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                     }
                 )
 
+                // 机器人通知 / 控制权提示
+                val activeNotice = uiState.activeNotice
+                when {
+                    activeNotice != null -> NoticeBanner(
+                        notice = activeNotice,
+                        onDismiss = { id -> viewModel.sendIntent(UiIntent.DismissNotice(id)) }
+                    )
+                    uiState.controlLost -> StatusBanner(
+                        text = "已失去控制权",
+                        severity = NoticeSeverity.NOTICE_SEVERITY_WARNING
+                    )
+                    // 手柄占用时租约也是 busy，但那由手柄提示表达，别再说"其他控制端"。
+                    uiState.controlBusy && !uiState.appBlocked -> StatusBanner(
+                        text = "控制权被其他控制端占用",
+                        severity = NoticeSeverity.NOTICE_SEVERITY_WARNING
+                    )
+                }
+
+                // 推理状态
+                InferenceCard(
+                    inference = uiState.inference,
+                    restartState = uiState.inferenceRestartState,
+                    motorsEnabled = motorsEnabled,
+                    inferenceReady = uiState.inferenceReady,
+                    onRestart = { viewModel.sendIntent(UiIntent.RestartInference) },
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+
                 // 机器人 Lottie — 填满剩余空间
                 RobotViewer(
                     modifier = Modifier.weight(1f)
@@ -143,6 +184,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                 onPostureChanged = { posture ->
                     viewModel.sendIntent(UiIntent.PostureChanged(posture))
                 },
+                enabled = !uiState.appBlocked,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = 24.dp, top = 120.dp)
@@ -158,14 +200,17 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                     .align(Alignment.BottomStart)
                     .padding(start = 24.dp, bottom = 24.dp)
                     .size(200.dp),
-                label = "L"
+                label = "L",
+                enabled = !uiState.appBlocked,
+                onBlockedInteraction = { viewModel.onAppBlockedInteraction() }
             )
 
             // ---- 右侧上部：全部技能 ----
             SideControlBar(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 16.dp, top = 120.dp)
+                    .padding(end = 16.dp, top = 120.dp),
+                enabled = !uiState.appBlocked
             )
 
             // ---- 右下角：右摇杆圆盘 ----
@@ -178,7 +223,9 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                     .align(Alignment.BottomEnd)
                     .padding(end = 24.dp, bottom = 24.dp)
                     .size(120.dp),
-                label = "R"
+                label = "R",
+                enabled = !uiState.appBlocked,
+                onBlockedInteraction = { viewModel.onAppBlockedInteraction() }
             )
 
             // ---- 右下角：悬浮球 ----
@@ -282,6 +329,22 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                 },
                 motors = telemetry.motors,
                 imuData = telemetry.imuData
+            )
+        }
+
+        // ---- 手柄占用：掌机输入被接管 ----
+        if (showPadBlockedDialog && uiState.appBlocked) {
+            AlertDialog(
+                onDismissRequest = { showPadBlockedDialog = false },
+                title = { Text("掌机控制已暂停") },
+                text = {
+                    Text("手柄已接入，掌机暂不能控制，请先拔掉手柄")
+                },
+                confirmButton = {
+                    TextButton(onClick = { showPadBlockedDialog = false }) {
+                        Text("知道了")
+                    }
+                }
             )
         }
 

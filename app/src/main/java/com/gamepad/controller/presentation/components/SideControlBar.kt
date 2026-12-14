@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -37,13 +38,13 @@ import androidx.compose.ui.unit.sp
  * 胶囊型圆角卡片风格
  */
 @Composable
-fun SideControlBar(modifier: Modifier = Modifier) {
+fun SideControlBar(modifier: Modifier = Modifier, enabled: Boolean = true) {
     Column(
         modifier = modifier
             .width(200.dp)
             .padding(vertical = 16.dp, horizontal = 20.dp)
     ) {
-        ControlItem(label = "全部技能", onClick = { /* TODO */ })
+        ControlItem(label = "全部技能", onClick = { /* TODO */ }, enabled = enabled)
     }
 }
 
@@ -53,14 +54,16 @@ fun SideControlBar(modifier: Modifier = Modifier) {
 @Composable
 private fun ControlItem(
     label: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    enabled: Boolean = true
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.35f)
             .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFFF5F5F5))
-            .clickable { onClick() }
+            .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
