@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,7 +43,9 @@ import androidx.compose.ui.unit.sp
 import com.gamepad.controller.domain.model.SkillCategory
 import com.gamepad.controller.domain.model.SkillCatalogMapper
 import com.gamepad.controller.domain.model.SkillItem
+import com.gamepad.controller.domain.model.SkillStateMapper
 import roboparty.v1.Skill.SkillCatalog
+import roboparty.v1.Skill.SkillState
 
 /**
  * 技能库面板 — 屏幕下半部分，保留表情/动作/才艺三标签页。
@@ -55,12 +58,14 @@ fun SkillLibraryPanel(
     catalog: SkillCatalog?,
     supported: Boolean,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    state: SkillState? = null
 ) {
     var selectedTabIndex by remember { mutableStateOf(1) }
 
     val tabs = listOf(SkillCategory.EXPRESSION, SkillCategory.ACTION, SkillCategory.TALENT)
     val items = remember(catalog) { SkillCatalogMapper.map(catalog) }
+    val playback = remember(state) { SkillStateMapper.map(state) }
     val selectedCategory = tabs[selectedTabIndex.coerceIn(tabs.indices)]
 
     Box(
@@ -96,6 +101,48 @@ fun SkillLibraryPanel(
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF1A1A2E)
                 )
+            }
+
+            // 当前动作/预选动作与真实进度：进度只来自机器人快照，不展示时长。
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = playback.activeLabel,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF1A1A2E)
+                    )
+                    Text(
+                        text = playback.statusText,
+                        fontSize = 13.sp,
+                        color = if (playback.completed) Color(0xFF2D7FF9) else Color(0xFF666666)
+                    )
+                }
+                Text(
+                    text = playback.selectedLabel,
+                    fontSize = 12.sp,
+                    color = Color(0xFF666666)
+                )
+                if (playback.activeSkillId.isNotBlank()) {
+                    LinearProgressIndicator(
+                        progress = { playback.progressPercent / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = Color(0xFF2D7FF9),
+                        trackColor = Color(0xFFE0E0E0)
+                    )
+                }
             }
 
             Row(

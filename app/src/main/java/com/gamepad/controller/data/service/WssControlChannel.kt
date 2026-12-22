@@ -137,6 +137,8 @@ class WssControlChannel(
     override val features: StateFlow<Set<String>> = _features.asStateFlow()
     private val _skillCatalog = MutableStateFlow<SkillCatalog?>(null)
     override val skillCatalog: StateFlow<SkillCatalog?> = _skillCatalog.asStateFlow()
+    private val _skillState = MutableStateFlow<SkillState?>(null)
+    override val skillState: StateFlow<SkillState?> = _skillState.asStateFlow()
     private val _takeoverRequest = MutableStateFlow<TakeoverRequest?>(null)
     override val takeoverRequest: StateFlow<TakeoverRequest?> = _takeoverRequest.asStateFlow()
     private val _takeoverOutcome = MutableStateFlow<TakeoverOutcome?>(null)
@@ -273,6 +275,7 @@ class WssControlChannel(
         _status.value = null
         _features.value = emptySet()
         _skillCatalog.value = null
+        _skillState.value = null
         // 通知历史跨重连保留：服务端会重放尾部，seq 水位让重复的那些不再弹。
         _notices.value = noticeHistory.snapshot()
         loggedUnhandledBodies.clear()
@@ -656,7 +659,7 @@ class WssControlChannel(
         }
 
         override fun onSkillState(state: SkillState) {
-            // 状态/进度展示在后续迭代接入；当前只保证新消息体不致命。
+            _skillState.value = state
         }
 
         override fun onSkillCommandResult(result: SkillCommandResult) {

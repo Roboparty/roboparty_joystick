@@ -364,9 +364,11 @@ fun MainScreen(viewModel: RobotControlViewModel) {
             if (showSkillLibrary) {
                 val features by viewModel.serverFeatures.collectAsState()
                 val catalog by viewModel.skillCatalog.collectAsState()
+                val state by viewModel.skillState.collectAsState()
 
                 SkillLibraryPanel(
                     catalog = catalog,
+                    state = state,
                     supported = SkillCatalogMapper.supportsSkillDirect(features),
                     onBack = { showSkillLibrary = false },
                     modifier = Modifier

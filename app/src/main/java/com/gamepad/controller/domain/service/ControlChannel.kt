@@ -11,6 +11,7 @@ import com.gamepad.controller.domain.model.TakeoverOutcome
 import com.gamepad.controller.domain.model.TakeoverRequest
 import kotlinx.coroutines.flow.StateFlow
 import roboparty.v1.Skill.SkillCatalog
+import roboparty.v1.Skill.SkillState
 import roboparty.v1.Status.Notice
 import roboparty.v1.Status.RobotStatus
 
@@ -75,6 +76,12 @@ interface ControlChannel {
      * 机器人当前的真实技能目录；仅含服务端筛选后的 motion 条目。断线后为 null
      */
     val skillCatalog: StateFlow<SkillCatalog?>
+
+    /**
+     * 机器人当前裁剪后的技能状态快照（当前/选中动作、真实进度等）。
+     * 服务端 5 Hz 持续推送，断线后为 null
+     */
+    val skillState: StateFlow<SkillState?>
 
     /** 别的已配对掌机请求接管时，上一台（当前控制者）收到的确认请求。 */
     val takeoverRequest: StateFlow<TakeoverRequest?>

@@ -75,4 +75,7 @@ object SkillCatalogMapper {
 
     fun itemsFor(items: List<SkillItem>, category: SkillCategory): List<SkillItem> =
         items.filter { it.category == category }
+
+    /** 按完整条目 id 取中文展示名；未映射条目以原始名兜底。 */
+    fun displayName(id: String): String = known[id]?.name ?: id
 }

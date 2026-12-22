@@ -80,6 +80,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import roboparty.v1.Skill.SkillCatalog
+import roboparty.v1.Skill.SkillState
 import roboparty.v1.Status.InferenceStatus
 import roboparty.v1.Status.Notice
 import roboparty.v1.Status.RouteState
@@ -351,6 +352,9 @@ class RobotControlViewModel @Inject constructor(
 
     /** 机器人当前的真实技能目录（服务端已筛为 motion 条目）。 */
     val skillCatalog: StateFlow<SkillCatalog?> = controlChannel.skillCatalog
+
+    /** 机器人当前裁剪后的技能状态快照；按钮链路与直达链路共用这一份。 */
+    val skillState: StateFlow<SkillState?> = controlChannel.skillState
 
     // ==================== OTA 更新 ====================
 
