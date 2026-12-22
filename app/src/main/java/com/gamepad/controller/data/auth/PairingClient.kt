@@ -5,6 +5,7 @@ package com.gamepad.controller.data.auth
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -28,11 +29,20 @@ private data class PairStartRequest(
 )
 
 @Serializable
+data class PairTiming(
+    @SerialName("prepareS") val prepareS: Double = 3.0,
+    @SerialName("onS") val onS: Double = 1.5,
+    @SerialName("gapS") val gapS: Double = 0.5,
+    @SerialName("count") val count: Int = 4
+)
+
+@Serializable
 data class PairStartSession(
     val sessionId: String = "",
     val method: String = "code",
     val expiresAt: Long = 0L,
-    val ttl: Int = 0
+    val ttl: Int = 0,
+    val timing: PairTiming = PairTiming()
 )
 
 @Serializable
@@ -41,6 +51,31 @@ private data class PairVerifyRequest(
     val code: String,
     val appPublicKey: String,
     val deviceName: String
+)
+
+@Serializable
+private data class PairVerifyColorsRequest(
+    val sessionId: String,
+    val colors: List<String>,
+    val appPublicKey: String,
+    val deviceName: String
+)
+
+@Serializable
+private data class PairSessionRequest(
+    val sessionId: String,
+    val appPublicKey: String
+)
+
+@Serializable
+data class PairReplayResult(
+    val ok: Boolean = false,
+    val timing: PairTiming = PairTiming()
+)
+
+@Serializable
+data class PairCancelResult(
+    val ok: Boolean = false
 )
 
 @Serializable
@@ -66,16 +101,23 @@ data class PairResult(
 /** 配对接口返回的业务错误（保留服务端错误码，便于 UI 映射提示）。 */
 class PairingException(val code: String, message: String) : IOException(message)
 
+/** 可注入的配对 HTTP 传输层（JVM 测试用 fake，正式走配对引导 HTTPS）。 */
+interface PairingTransport {
+    fun post(host: String, port: Int, path: String, body: String): String
+}
+
 /**
- * 掌机发起的 6 位码配对 HTTP 客户端。
+ * 掌机发起的 6 位码 / 灯色序列配对 HTTP 客户端。
  *
- * 首次配对时 App 还没有绑定 TLS pin，因此只有本客户端的
- * `/pair/session/start`、`/pair/session/verify` 引导请求使用配对外临时
- * trust-all（基于机器人 AP 的受控本地连接）；配对成功后保存返回的
+ * 首次配对时 App 还没有绑定 TLS pin，因此只有本客户端的配对引导请求使用
+ * 配对外临时 trust-all（基于机器人 AP 的受控本地连接）；配对成功后保存返回的
  * `tlsSpkiSha256`，之后 IdentityClient/WssControlChannel 仍严格按 pin 校验，
  * 不存在全局关闭 TLS 校验的路径。
  */
-class PairingClient(private val timeoutMs: Int = 5000) {
+class PairingClient(
+    private val timeoutMs: Int = 5000,
+    private val transport: PairingTransport = HttpPairingTransport(timeoutMs)
+) {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -87,7 +129,7 @@ class PairingClient(private val timeoutMs: Int = 5000) {
         method: String = "code"
     ): PairStartSession = withContext(Dispatchers.IO) {
         val body = json.encodeToString(PairStartRequest(appPublicKey, deviceName, method))
-        val text = post(host, port, "/pair/session/start", body)
+        val text = transport.post(host, port, "/pair/session/start", body)
         json.decodeFromString<PairStartSession>(text)
     }
 
@@ -100,11 +142,54 @@ class PairingClient(private val timeoutMs: Int = 5000) {
         deviceName: String
     ): PairResult = withContext(Dispatchers.IO) {
         val body = json.encodeToString(PairVerifyRequest(sessionId, code, appPublicKey, deviceName))
-        val text = post(host, port, "/pair/session/verify", body)
+        val text = transport.post(host, port, "/pair/session/verify", body)
         json.decodeFromString<PairResult>(text)
     }
 
-    private fun post(host: String, port: Int, path: String, body: String): String {
+    suspend fun verifyColors(
+        host: String,
+        port: Int,
+        sessionId: String,
+        colors: List<String>,
+        appPublicKey: String,
+        deviceName: String
+    ): PairResult = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(
+            PairVerifyColorsRequest(sessionId, colors, appPublicKey, deviceName)
+        )
+        val text = transport.post(host, port, "/pair/session/verify", body)
+        json.decodeFromString<PairResult>(text)
+    }
+
+    suspend fun replay(
+        host: String,
+        port: Int,
+        sessionId: String,
+        appPublicKey: String
+    ): PairReplayResult = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(PairSessionRequest(sessionId, appPublicKey))
+        val text = transport.post(host, port, "/pair/session/replay", body)
+        json.decodeFromString<PairReplayResult>(text)
+    }
+
+    suspend fun cancel(
+        host: String,
+        port: Int,
+        sessionId: String,
+        appPublicKey: String
+    ): PairCancelResult = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(PairSessionRequest(sessionId, appPublicKey))
+        val text = transport.post(host, port, "/pair/session/cancel", body)
+        json.decodeFromString<PairCancelResult>(text)
+    }
+}
+
+/** 正式配对引导请求：临时 trust-all，仅用于 /pair/session 下的配对路由。 */
+class HttpPairingTransport(private val timeoutMs: Int = 5000) : PairingTransport {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    override fun post(host: String, port: Int, path: String, body: String): String {
         val connection = (URL("https://$host:$port$path").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = timeoutMs
