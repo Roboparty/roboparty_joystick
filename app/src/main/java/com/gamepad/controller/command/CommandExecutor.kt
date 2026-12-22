@@ -57,6 +57,7 @@ class CommandExecutor @Inject constructor(
     private fun specs(): List<CommandSpec> = listOf(
         CommandSpec(listOf("app", "info"), "app info", "版本、进程、配对概况", acceptsArgs = false) { appInfo() },
         CommandSpec(listOf("status"), "status", "连接 / 租约 / 配对 / 熄屏", acceptsArgs = false) { status() },
+        CommandSpec(listOf("about"), "about [refresh]", "机器人关于信息（about refresh 触发刷新）") { about(it) },
         CommandSpec(listOf("config", "dump"), "config dump", "当前生效地址及来源", acceptsArgs = false) { configDump() },
         CommandSpec(listOf("config", "set"), "config set <key> <value>", "写地址（server.host 等）") { configSet(it) },
         CommandSpec(listOf("config", "unset"), "config unset <key|all>", "删除地址覆盖") { configUnset(it) },
@@ -104,6 +105,16 @@ class CommandExecutor @Inject constructor(
                 "screen_off=${if (screenOff <= 0) "off" else "${screenOff / 1000}s"} " +
                 "version=${versionName()}"
         )
+    }
+
+    private fun about(rest: List<String>): CommandReply {
+        val session = bus.session() ?: throw CommandNotReady("App 未运行；先打开界面")
+        if (rest.isEmpty()) return session.aboutSummary()
+        if (rest.size == 1 && rest[0] == "refresh") {
+            session.refreshAbout()
+            return CommandReply.ok("refreshing; poll: about")
+        }
+        throw CommandBadArgs("用法: about [refresh]")
     }
 
     private fun configDump(): CommandReply {

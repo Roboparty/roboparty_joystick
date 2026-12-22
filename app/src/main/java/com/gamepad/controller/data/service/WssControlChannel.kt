@@ -447,12 +447,7 @@ class WssControlChannel(
         if (identity.tlsSpkiSha256.orEmpty() != binding.tlsSpkiSha256) {
             throw IllegalStateException("机器人 TLS 证书已变化；请重新配对")
         }
-        val serial = identity.serial.trim()
-        if (binding.serial.isNotEmpty() && serial.isNotEmpty() && binding.serial != serial) {
-            throw IllegalStateException(
-                "机器人 SN 已变化：${binding.serial} → $serial；请在设置中清除绑定后重新配对"
-            )
-        }
+        // SN 只作为展示信息，身份判定以 TLS pin + 设备公钥 SPKI 为准。
         val spki = identity.spkiSha256.orEmpty()
         if (binding.spkiSha256.isNotEmpty() && spki.isNotEmpty() && binding.spkiSha256 != spki) {
             throw IllegalStateException("机器人设备密钥已变化；请重新配对")

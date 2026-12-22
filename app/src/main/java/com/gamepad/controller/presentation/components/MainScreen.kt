@@ -239,6 +239,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
             // ---- 设置面板（屏幕下半部分） ----
             if (showSettings) {
                 val otaState by viewModel.otaState.collectAsState()
+                val aboutState by viewModel.aboutState.collectAsState()
                 SettingsPanel(
                     onBack = { showSettings = false },
                     isEstopping = uiState.isEstopping,
@@ -252,6 +253,9 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                     onServerConfigChanged = { host, port ->
                         viewModel.sendIntent(UiIntent.ServerConfigChanged(host, port))
                     },
+                    connectionStatus = uiState.connectionStatus,
+                    aboutState = aboutState,
+                    onRefreshAbout = { viewModel.refreshAbout() },
                     otaState = otaState,
                     onCheckOtaUpdate = { viewModel.checkOtaUpdate() },
                     onDownloadOta = { viewModel.downloadOtaApk() },

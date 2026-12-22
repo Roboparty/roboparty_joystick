@@ -25,6 +25,10 @@ interface LiveSession {
 
     /** 人工重启推理：和界面上的"重启推理"走同一条命令。 */
     fun inferenceStart(policy: String): CommandReply
+
+    /** 关于设备：触发读取 / 返回最近一次读取结果（adb 联调用）。 */
+    fun refreshAbout()
+    fun aboutSummary(): CommandReply
 }
 
 /**

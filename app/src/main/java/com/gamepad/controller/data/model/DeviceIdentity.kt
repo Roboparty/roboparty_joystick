@@ -7,7 +7,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * 机器人公开身份（来自 rp_server 的 GET /identity，SN 最终由 TUI 读取）。
+ * 机器人握手身份（来自 rp_server 的 GET /identity，只含协议与公钥指纹）。
+ * 完整身份/版本/硬件信息见 [FullAbout]（GET /api/about）。
  */
 @Serializable
 data class DeviceIdentity(

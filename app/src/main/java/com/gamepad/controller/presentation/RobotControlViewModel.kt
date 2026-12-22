@@ -12,11 +12,15 @@ import com.gamepad.controller.command.CommandBus
 import com.gamepad.controller.command.CommandReply
 import com.gamepad.controller.command.InjectedInput
 import com.gamepad.controller.command.LiveSession
+import com.gamepad.controller.data.auth.RobotAboutClient
+import com.gamepad.controller.data.auth.RobotBindingStore
 import com.gamepad.controller.data.config.ConnectionConfig
 import com.gamepad.controller.data.model.BatteryData
 import com.gamepad.controller.data.model.DeviceProfile
+import com.gamepad.controller.data.model.FullAbout
 import com.gamepad.controller.data.model.ImuData
 import com.gamepad.controller.data.model.MotorStatusResponse
+import com.gamepad.controller.data.model.PublicAbout
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.model.enums.GamepadButton
 import com.gamepad.controller.data.model.packet.ControlPacket
@@ -28,6 +32,7 @@ import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.data.service.WssControlChannel
 import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.settings.SettingsStore
+import com.gamepad.controller.domain.model.AboutState
 import com.gamepad.controller.domain.model.ActionRequestState
 import com.gamepad.controller.domain.model.ControlSnapshot
 import com.gamepad.controller.domain.model.FieldGroup
@@ -192,6 +197,53 @@ class RobotControlViewModel @Inject constructor(
             return CommandReply.ok("requested policy=${policy.ifBlank { "default" }}; poll: status")
         }
 
+        override fun refreshAbout() {
+            this@RobotControlViewModel.refreshAbout()
+        }
+
+        override fun aboutSummary(): CommandReply {
+            val about = _aboutState.value
+            val base = buildString {
+                append("loading=${if (about.isLoading) 1 else 0}")
+                append(" verified=${if (about.verified) 1 else 0}")
+                append(" app=${about.appVersion.ifBlank { "?" }}")
+                append(" conn=${about.connectionMode.ifBlank { "?" }}")
+                about.error?.let { append(" error=$it") }
+                about.warning?.let { append(" warning=$it") }
+            }
+            val full = about.fullAbout
+            val publicInfo = about.publicAbout
+            return CommandReply.ok(
+                when {
+                    full != null -> buildString {
+                        append(base)
+                        append(" server=${full.serverVersion}")
+                        append(" protocol=${full.protocolVersion ?: "?"}")
+                        append(" model=${full.identity.model.ifBlank { "-" }}")
+                        append(" hostname=${full.identity.hostname.ifBlank { "-" }}")
+                        append(" software_sn=${full.identity.softwareSn.ifBlank { "-" }}")
+                        append(" serial=${full.identity.serial.ifBlank { "-" }}")
+                        append(" machine_id=${full.identity.machineId.ifBlank { "-" }}")
+                        append(" firmware=${full.firmwareVersion?.ifBlank { null } ?: "-"}")
+                        append(" deb_status=${full.debPackagesStatus}")
+                        append(" deb_pkgs=")
+                        append(full.debPackages.joinToString(",") {
+                            "${it.name}:${it.version.ifBlank { "?" }}"
+                        }.ifBlank { "-" })
+                        append(" hardware_ready=${if (full.hardware.ready) 1 else 0}")
+                        append(" product=${full.product?.toString() ?: "-"}")
+                    }
+                    publicInfo != null -> buildString {
+                        append(base)
+                        append(" public=1 server=${publicInfo.serverVersion}")
+                        append(" protocol=${publicInfo.protocolVersion ?: "?"}")
+                        append(" model=${publicInfo.model.ifBlank { "-" }}")
+                    }
+                    else -> base
+                }
+            )
+        }
+
         override fun inject(input: InjectedInput): CommandReply {
             if (input == InjectedInput.Reset) {
                 clearInjectedInput()
@@ -262,6 +314,85 @@ class RobotControlViewModel @Inject constructor(
 
     /** OTA 状态 */
     val otaState = otaManager.otaState
+
+    // ==================== 关于设备 ====================
+
+    private val aboutClient = RobotAboutClient()
+    private val bindingStore = RobotBindingStore(appContext)
+    private val _aboutState = MutableStateFlow(AboutState(appVersion = currentAppVersion()))
+    val aboutState: StateFlow<AboutState> = _aboutState.asStateFlow()
+    private var aboutJob: Job? = null
+
+    private fun currentAppVersion(): String = try {
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName.orEmpty()
+    } catch (e: Exception) {
+        Log.w(TAG, "read app version failed: ${e.message}")
+        ""
+    }
+
+    /**
+     * 读取当前机器人的关于信息：
+     * - 已连接且 token/绑定 pin 可用：请求带鉴权的 /api/about；
+     * - 否则（或完整信息失败）：请求无 pin 的 /public/about，仅作未验证展示。
+     */
+    fun refreshAbout() {
+        if (aboutJob?.isActive == true) return
+        aboutJob = viewModelScope.launch {
+            val current = _aboutState.value
+            _aboutState.value = current.copy(isLoading = true, error = null, warning = null)
+            val state = _uiState.value
+            val host = state.serverHost
+            val port = state.serverPort
+            val connected = state.connectionStatus == ConnectionStatus.CONNECTED
+            val gateway = gatewayLookup.currentGatewayHost()
+            val connectionMode = if (connected) {
+                if (!gateway.isNullOrBlank() && gateway == host) "WiFi 热点直连" else "WiFi 局域网"
+            } else {
+                state.connectionStatus.displayName
+            }
+            val token = controlChannel.token.value
+            val pin = bindingStore.load()?.tlsSpkiSha256.orEmpty()
+            var full: FullAbout? = null
+            var publicInfo: PublicAbout? = null
+            var warning: String? = null
+            var error: String? = null
+            if (connected && !token.isNullOrBlank() && pin.isNotBlank()) {
+                try {
+                    full = aboutClient.fetchFull(host, port, pin, token)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "fetch /api/about failed: ${e.message}")
+                    warning = "完整信息获取失败：${e.message}"
+                }
+            }
+            if (full == null) {
+                try {
+                    publicInfo = aboutClient.fetchPublic(host, port)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "fetch /public/about failed: ${e.message}")
+                    error = if (warning == null) {
+                        "获取机器人信息失败：${e.message}"
+                    } else {
+                        "$warning；公开信息获取失败：${e.message}"
+                    }
+                }
+            }
+            _aboutState.value = AboutState(
+                isLoading = false,
+                publicAbout = publicInfo,
+                fullAbout = full,
+                verified = full != null,
+                error = error,
+                warning = if (error != null) null else warning,
+                appVersion = current.appVersion.ifBlank { currentAppVersion() },
+                connectionMode = connectionMode,
+                fetchedAtMs = System.currentTimeMillis()
+            )
+        }
+    }
 
     /**
      * 检查 OTA 更新

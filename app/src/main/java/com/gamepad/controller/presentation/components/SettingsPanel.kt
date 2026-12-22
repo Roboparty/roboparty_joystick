@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gamepad.controller.data.model.enums.ConnectionStatus
+import com.gamepad.controller.domain.model.AboutState
 import com.gamepad.controller.domain.model.OtaState
 import com.gamepad.controller.presentation.components.settings.AboutSettings
 import com.gamepad.controller.presentation.components.settings.AuthPasswordSettings
@@ -78,6 +80,9 @@ fun SettingsPanel(
     serverHost: String = "10.43.21.32",
     serverPort: Int = 9000,
     onServerConfigChanged: (host: String, port: Int) -> Unit = { _, _ -> },
+    connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
+    aboutState: AboutState = AboutState(),
+    onRefreshAbout: () -> Unit = {},
     otaState: OtaState = OtaState(),
     onCheckOtaUpdate: () -> Unit = {},
     onDownloadOta: () -> Unit = {},
@@ -211,7 +216,13 @@ fun SettingsPanel(
                     )
                     4 -> VoiceSettings()
                     5 -> VolumeSettings()
-                    6 -> AboutSettings()
+                    6 -> AboutSettings(
+                        aboutState = aboutState,
+                        connectionStatus = connectionStatus,
+                        serverHost = serverHost,
+                        serverPort = serverPort,
+                        onRefresh = onRefreshAbout
+                    )
                     7 -> OtaSettings(
                         otaState = otaState,
                         onCheckUpdate = onCheckOtaUpdate,
