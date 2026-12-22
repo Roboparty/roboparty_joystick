@@ -44,6 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.R
 import com.gamepad.controller.data.model.enums.ConnectionStatus
+import com.gamepad.controller.domain.model.LeaseState
+import com.gamepad.controller.domain.model.TakeoverRequest
+import com.gamepad.controller.domain.model.TakeoverStatus
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.presentation.RobotControlViewModel
 import roboparty.v1.Status.NoticeSeverity
@@ -147,9 +150,51 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                         }
                     )
 
+                    // 手动取消操控 / 重新请求操控
+                    if (uiState.isConnected) {
+                        when (uiState.leaseState) {
+                            LeaseState.HELD -> StatusBanner(
+                                text = "正在操控机器人",
+                                severity = NoticeSeverity.NOTICE_SEVERITY_INFO,
+                                actionLabel = "取消操控",
+                                onAction = { viewModel.sendIntent(UiIntent.ReleaseControl) }
+                            )
+                            LeaseState.IDLE -> StatusBanner(
+                                text = "未持有控制权",
+                                severity = NoticeSeverity.NOTICE_SEVERITY_WARNING,
+                                actionLabel = "请求操控",
+                                onAction = { viewModel.sendIntent(UiIntent.RequestControl) }
+                            )
+                            else -> Unit
+                        }
+                    }
+
                     // 机器人通知 / 控制权提示
                     val activeNotice = uiState.activeNotice
+                    val takeoverOutcome = uiState.takeoverOutcome
                     when {
+                        takeoverOutcome != null -> {
+                            val retryable = takeoverOutcome.status in setOf(
+                                TakeoverStatus.WAITING,
+                                TakeoverStatus.REJECTED,
+                                TakeoverStatus.EXPIRED,
+                                TakeoverStatus.SUPERSEDED,
+                                TakeoverStatus.CANCELLED
+                            )
+                            StatusBanner(
+                                text = takeoverOutcome.displayMessage,
+                                severity = if (takeoverOutcome.status in setOf(
+                                        TakeoverStatus.ACCEPTED,
+                                        TakeoverStatus.RELEASED
+                                    )
+                                ) NoticeSeverity.NOTICE_SEVERITY_INFO
+                                else NoticeSeverity.NOTICE_SEVERITY_WARNING,
+                                actionLabel = if (retryable) "重试" else null,
+                                onAction = if (retryable) {
+                                    { viewModel.sendIntent(UiIntent.RequestControl) }
+                                } else null
+                            )
+                        }
                         activeNotice != null -> NoticeBanner(
                             notice = activeNotice,
                             onDismiss = { id -> viewModel.sendIntent(UiIntent.DismissNotice(id)) }
@@ -160,8 +205,27 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                         )
                         // 手柄占用时租约也是 busy，但那由手柄提示表达，别再说"其他控制端"。
                         uiState.controlBusy && !uiState.appBlocked -> StatusBanner(
-                            text = "控制权被其他控制端占用",
-                            severity = NoticeSeverity.NOTICE_SEVERITY_WARNING
+                            text = "控制权被其他控制端占用，请先在上一个掌机上手动取消操控或断连后再重试",
+                            severity = NoticeSeverity.NOTICE_SEVERITY_WARNING,
+                            actionLabel = "重试",
+                            onAction = { viewModel.sendIntent(UiIntent.RequestControl) }
+                        )
+                    }
+
+                    // 接管确认请求：紧凑小提示条（非模态，不遮挡/不阻断当前操控）
+                    uiState.takeoverRequest?.let { request ->
+                        TakeoverRequestBanner(
+                            request = request,
+                            onReject = {
+                                viewModel.sendIntent(
+                                    UiIntent.RespondTakeover(request.requestId, accept = false)
+                                )
+                            },
+                            onAccept = {
+                                viewModel.sendIntent(
+                                    UiIntent.RespondTakeover(request.requestId, accept = true)
+                                )
+                            }
                         )
                     }
 
@@ -394,6 +458,10 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                 serverPort = uiState.serverPort,
                 connectionStatus = uiState.connectionStatus,
                 connectionError = uiState.connectionError,
+                controlNotice = uiState.takeoverOutcome?.displayMessage
+                    ?: if (uiState.controlBusy && !uiState.appBlocked) {
+                        "控制权被其他控制端占用，请先在上一个掌机上手动取消操控或断连后再重试"
+                    } else null,
                 onDismiss = { showConnectionDialog = false },
                 onConnect = { host, port ->
                     viewModel.sendIntent(UiIntent.ServerConfigChanged(host, port))
@@ -403,6 +471,47 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                     viewModel.disconnectRobot()
                 }
             )
+        }
+    }
+}
+
+/**
+ * 接管确认紧凑提示条：非模态，不遮罩主界面，摇杆/控制帧照常工作。
+ */
+@Composable
+private fun TakeoverRequestBanner(
+    request: TakeoverRequest,
+    onReject: () -> Unit,
+    onAccept: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .padding(top = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFFFFF8E1))
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f, fill = false)) {
+            Text(
+                text = "接管控制权请求",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFB45309)
+            )
+            Text(
+                text = "${request.displayName} 请求接管；确认后释放当前控制权，拒绝则继续操控",
+                fontSize = 12.sp,
+                color = Color(0xFFB45309)
+            )
+        }
+        TextButton(onClick = onReject) {
+            Text("拒绝", fontSize = 13.sp, color = Color(0xFFB45309))
+        }
+        TextButton(onClick = onAccept) {
+            Text("确认让出", fontSize = 13.sp, color = Color(0xFF2D7FF9))
         }
     }
 }

@@ -353,6 +353,8 @@ class PairingUseCase @Inject constructor(
                 "配对会话已过期或失效，请重新发起配对"
             "PAIR_SESSION_MISMATCH" -> "配对会话与当前设备不匹配，请重新发起配对"
             "PAIR_SESSION_ACTIVE" -> "已有其他设备正在配对，请稍后重试"
+            "PAIR_BUSY_CONTROLLING" ->
+                "上一个掌机正在操控机器人，请先在上一个掌机上手动取消操控或断连后再配对"
             "PAIR_METHOD_UNSUPPORTED" -> "机器人不支持该配对方式"
             "INVALID_PUBLIC_KEY" -> "App 公钥无效"
             else -> e.message?.takeIf { it.isNotBlank() } ?: "配对失败"

@@ -76,6 +76,10 @@ class CommandExecutor @Inject constructor(
         CommandSpec(listOf("pair", "revoke"), "pair revoke <appKeyId> [--robot <serial|host>]", "吊销机器人上的已配对设备（异步，之后 pair status）") { pairRevoke(it) },
         CommandSpec(listOf("connect"), "connect [--host H] [--port P]", "连接机器人（需 App 在运行）") { connect(it) },
         CommandSpec(listOf("disconnect"), "disconnect", "断开机器人", acceptsArgs = false) { disconnect() },
+        CommandSpec(listOf("control", "release"), "control release", "手动取消操控并释放控制权", acceptsArgs = false) { controlRelease() },
+        CommandSpec(listOf("control", "request"), "control request", "手动请求/重试获取控制权", acceptsArgs = false) { controlRequest() },
+        CommandSpec(listOf("takeover", "accept"), "takeover accept [requestId]", "确认下一台掌机的接管请求") { takeover(true, it) },
+        CommandSpec(listOf("takeover", "reject"), "takeover reject [requestId]", "拒绝下一台掌机的接管请求") { takeover(false, it) },
         CommandSpec(listOf("inference", "start"), "inference start [--policy P]", "人工重启推理（等同界面按钮）") { inferenceStart(it) },
         CommandSpec(listOf("input"), "input key|stick|trigger|reset", "注入虚拟输入（需已连接）") { input(it) },
         CommandSpec(listOf("screen", "timeout"), "screen timeout <sec|off>", "熄屏超时，off = 常亮") { screenTimeout(it) },
@@ -108,6 +112,8 @@ class CommandExecutor @Inject constructor(
                 "token=${if (channel.isTokenValid.value) 1 else 0} " +
                 "lease=${if (channel.hasLease) 1 else 0} " +
                 "lease_state=${channel.leaseState.value.name} " +
+                "takeover_request=${channel.takeoverRequest.value?.requestId ?: "none"} " +
+                "takeover_status=${channel.takeoverOutcome.value?.status?.wire ?: "none"} " +
                 "route=${robotStatus?.route?.name?.removePrefix("ROUTE_STATE_") ?: "unknown"} " +
                 "inference=${inference?.state?.name?.removePrefix("STATE_") ?: "unknown"}" +
                 (if (inference != null && inference.policy.isNotEmpty()) "/${inference.policy}" else "") +
@@ -417,6 +423,27 @@ class CommandExecutor @Inject constructor(
     }
 
     private fun disconnect(): CommandReply = requireSession().disconnect()
+
+    private fun controlRelease(): CommandReply {
+        channel.releaseControl()
+        return CommandReply.ok("control release requested; poll: status")
+    }
+
+    private fun controlRequest(): CommandReply {
+        channel.requestControl()
+        return CommandReply.ok("control request sent; poll: status")
+    }
+
+    private fun takeover(accept: Boolean, rest: List<String>): CommandReply {
+        val requestId = rest.singleOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: channel.takeoverRequest.value?.requestId
+            ?: throw CommandNotReady("当前没有待确认的接管请求")
+        if (!channel.respondTakeover(requestId, accept)) {
+            throw CommandNotReady("接管请求无效或已过期: $requestId")
+        }
+        val action = if (accept) "accepted" else "rejected"
+        return CommandReply.ok("takeover $action request_id=$requestId")
+    }
 
     private fun inferenceStart(rest: List<String>): CommandReply {
         val args = CmdArgs.parse(rest, setOf("policy"))
