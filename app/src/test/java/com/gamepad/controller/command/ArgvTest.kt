@@ -18,14 +18,16 @@ class ArgvTest {
     }
 
     @Test
-    fun keepsUriIntact() {
-        val uri = "roboparty://pair?data=abc&x=1"
-        assertEquals(listOf("pair", "--uri", uri), Argv.split("pair --uri \"$uri\""))
+    fun keepsQuotedSpecialCharsIntact() {
+        val value = "a&b?c=1"
+        assertEquals(listOf("config", "set", "server.host", value),
+            Argv.split("config set server.host \"$value\""))
     }
 
     @Test
     fun emptyQuotesProduceEmptyArgument() {
-        assertEquals(listOf("pair", "--uri", ""), Argv.split("pair --uri \"\""))
+        assertEquals(listOf("config", "set", "server.host", ""),
+            Argv.split("config set server.host \"\""))
     }
 
     @Test

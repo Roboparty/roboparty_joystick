@@ -59,7 +59,7 @@ Use the Obtainium badge above or open the latest GitHub Release. Tagged CI build
 - **Challenge-response auth**: ECDSA-P256 with an Android Keystore key, verified by the paired app key in-band on `/ws`
 - **Key storage**: the shared key is set in Settings → 授权与绑定 and encrypted with Android Keystore; no key is hardcoded in the APK
 - **SN binding**: `GET /identity` (SN from TUI) is checked before auth; a changed SN blocks the connection until the binding is cleared
-- **One-time pairing code**: run `rp-server-pair code` on the robot, enter the 6-digit code under Settings → 授权与绑定 to register the app EC P-256 key
+- **6-digit pairing code**: start a pairing request under Settings → 授权与绑定, read the one-time code printed in the robot service log, and enter it to register the app EC P-256 key and save the TLS pin/device identity automatically
 - **Automatic token renewal**: reconnects automatically when the token expires
 - **Heartbeat keep-alive**: periodic heartbeat for connection status monitoring
 
@@ -310,7 +310,7 @@ feedback: sending -> waiting for confirmation -> confirmed (or failed).
 
 Requires rp_server 1.7.0 or newer: the app dials `/ws` and authenticates in-band, which older servers reject.
 
-Set `control.tls` to `true` for WSS. Pair first with `rp-server-pair code`, then the app signs the challenge with its Keystore EC key; TLS is pinned to `/identity.tlsSpkiSha256`.
+Set `control.tls` to `true` for WSS. Pair first by starting a 6-digit code session from the app (the robot prints only the code), then the app signs the challenge with its Keystore EC key; TLS is pinned to the saved TLS SPKI pin from the signed pairing payload.
 
 ### Authentication Flow
 

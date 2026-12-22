@@ -30,7 +30,7 @@ class CommandReceiver : BroadcastReceiver() {
         }
         setResultCode(reply.code)
         resultData = reply.resultData()
-        // 整条命令里有配对 URI（一次性码 / pin），只记第一个词。
+        // 整条命令里可能有配对码等敏感参数，只记第一个词。
         Log.i(TAG, "cmd=${line.substringBefore(' ').ifBlank { "<none>" }} code=${reply.code}")
     }
 

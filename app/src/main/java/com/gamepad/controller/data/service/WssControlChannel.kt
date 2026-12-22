@@ -186,7 +186,7 @@ class WssControlChannel(
             verifyRobotIdentity(host, port)
             val appKeyId = appKeyStore.appKeyId()
             if (appKeyId.isBlank()) {
-                throw IllegalStateException("尚未配对：请在设置→授权与绑定中粘贴配对 URI")
+                throw IllegalStateException("尚未配对：请在设置→授权与绑定中发起配对")
             }
             client = buildClient()
             val url = "wss://$host:$port/ws"
@@ -397,7 +397,7 @@ class WssControlChannel(
     }
 
     override fun confirmPairing(): Boolean {
-        // v2 bindings are created only from a pairing URI (settings screen).
+        // v2 bindings are created only from a successful pairing session (settings screen).
         _pendingPairing.value = null
         return false
     }
@@ -428,7 +428,7 @@ class WssControlChannel(
 
     private suspend fun verifyRobotIdentity(host: String, port: Int): DeviceIdentity {
         val binding = bindingStore.load()
-            ?: throw IllegalStateException("未完成安全配对：请在设置中粘贴配对 URI")
+            ?: throw IllegalStateException("未完成安全配对：请在设置→授权与绑定中发起配对")
         if (binding.tlsSpkiSha256.isBlank()) {
             throw IllegalStateException("绑定缺少 TLS SPKI pin：请重新配对")
         }

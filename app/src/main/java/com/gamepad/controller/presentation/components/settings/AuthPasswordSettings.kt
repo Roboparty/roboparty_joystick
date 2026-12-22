@@ -3,10 +3,6 @@
 
 package com.gamepad.controller.presentation.components.settings
 
-import android.app.Activity
-import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +34,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.data.auth.AppKeyStore
+import com.gamepad.controller.data.auth.PairingCode
+import com.gamepad.controller.data.auth.PairingUseCase
 import com.gamepad.controller.data.auth.RobotBindingStore
 import com.gamepad.controller.di.SettingsEntryPoint
 import com.gamepad.controller.presentation.components.settings.navigation.LocalSettingsNavController
@@ -47,9 +45,10 @@ import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.launch
 
 /**
- * 授权密钥与机器人绑定设置。
+ * 授权密钥与机器人配对设置。
  *
  * 密钥由 Android Keystore 加密保存；未设置时认证失败（fail-closed）。
+ * 配对由掌机发起，机器人日志打印 6 位配对码；成功后自动保存 TLS pin 与绑定。
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -64,31 +63,63 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
 
     var binding by remember { mutableStateOf(bindingStore.load()) }
-    var pairUri by remember { mutableStateOf("") }
-    var pairStatus by remember { mutableStateOf("") }
     var appKeyId by remember { mutableStateOf(appKeyStore.appKeyId()) }
+    var selectedMethod by remember { mutableStateOf("code") }
+    var session by remember { mutableStateOf<PairingUseCase.Session?>(null) }
+    var codeInput by remember { mutableStateOf("") }
+    var pairStatus by remember { mutableStateOf("") }
+    var pairBusy by remember { mutableStateOf(false) }
     var showClearBindingDialog by remember { mutableStateOf(false) }
-    val pairUriFocusRequester = remember { FocusRequester() }
+    val codeFocusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val navController = LocalSettingsNavController.current
-    val pairCanSubmit = pairUri.startsWith("roboparty://pair?data=")
+    val normalizedCode = PairingCode.normalize(codeInput)
+    val canSubmitCode = session != null && normalizedCode != null && !pairBusy
 
-    val pairOnClick: () -> Unit = {
-        scope.launch {
-            pairStatus = "配对中..."
-            try {
-                val outcome = pairingUseCase.pair(pairUri)
-                appKeyId = outcome.appKeyId
-                binding = bindingStore.load()
-                pairStatus = if (outcome.replaced > 0) {
-                    "配对成功；已解除 ${outcome.replaced} 台旧设备绑定"
-                } else {
-                    "配对成功"
+    val selectCodeMethod: () -> Unit = { selectedMethod = "code" }
+    val startPairingOnClick: () -> Unit = {
+        if (!pairBusy) {
+            scope.launch {
+                pairBusy = true
+                pairStatus = "正在发起配对..."
+                codeInput = ""
+                try {
+                    val created = pairingUseCase.startCodePairing()
+                    session = created
+                    pairStatus = "配对会话已创建（${created.ttl} 秒内有效），请在机器人日志中查看 6 位配对码并输入"
+                } catch (e: Exception) {
+                    session = null
+                    pairStatus = "发起配对失败: ${e.message}"
+                } finally {
+                    pairBusy = false
                 }
-                pairUri = ""
-            } catch (e: Exception) {
-                pairStatus = "配对失败: ${e.message}"
+            }
+        }
+    }
+    val submitCodeOnClick: () -> Unit = {
+        val active = session
+        val code = normalizedCode
+        if (active != null && code != null && !pairBusy) {
+            scope.launch {
+                pairBusy = true
+                pairStatus = "正在提交配对码..."
+                try {
+                    val outcome = pairingUseCase.submitCode(active.sessionId, code)
+                    appKeyId = outcome.appKeyId
+                    binding = bindingStore.load()
+                    session = null
+                    codeInput = ""
+                    pairStatus = if (outcome.replaced > 0) {
+                        "配对成功；已解除 ${outcome.replaced} 台旧设备绑定"
+                    } else {
+                        "配对成功"
+                    }
+                } catch (e: Exception) {
+                    pairStatus = "配对失败: ${e.message}"
+                } finally {
+                    pairBusy = false
+                }
             }
         }
     }
@@ -103,31 +134,6 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
         showClearBindingDialog = false
     }
 
-    val scanLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val scanned = result.data?.getStringExtra("SCAN_RESULT").orEmpty()
-            if (scanned.startsWith("roboparty://pair?data=")) {
-                pairUri = scanned
-                pairStatus = "已读取二维码，请点击配对"
-            } else if (scanned.isNotBlank()) {
-                pairStatus = "二维码不是 RoboParty 配对 URI"
-            }
-        }
-    }
-
-    val scanOnClick: () -> Unit = {
-        val intent = Intent("com.google.zxing.client.android.SCAN").apply {
-            putExtra("SCAN_MODE", "QR_CODE_MODE")
-        }
-        try {
-            scanLauncher.launch(intent)
-        } catch (e: Exception) {
-            pairStatus = "未找到二维码扫描器，请手动粘贴配对 URI"
-        }
-    }
-
     Column(
         modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -139,7 +145,7 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
             color = Color(0xFF1A1A2E)
         )
         Text(
-            text = "App 使用本机 Keystore 中的 EC 密钥完成挑战-响应认证；机器人绑定用于识别 SN 变化。",
+            text = "App 使用本机 Keystore 中的 EC 密钥完成挑战-响应认证；配对成功后自动保存机器人 TLS pin 与设备绑定。",
             fontSize = 13.sp,
             color = Color(0xFF999999)
         )
@@ -151,30 +157,68 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
             color = Color(0xFF1A1A2E)
         )
         Text(
-            text = "在机器人上运行 `rp-server-pair code`，扫描二维码或手动粘贴输出的 roboparty://pair?data=... URI。",
+            text = "在掌机发起配对请求并选择 6 位配对码方式；机器人日志会打印 6 位配对码，输入后完成配对，无需扫描 URI/二维码或手动输入 TLS pin。",
             fontSize = 13.sp,
             color = Color(0xFF999999)
         )
+        OutlinedButton(
+            onClick = selectCodeMethod,
+            enabled = !pairBusy,
+            modifier = Modifier
+                .fillMaxWidth()
+                .settingsNavItem(
+                    id = "auth-pair-method-code",
+                    shape = RoundedCornerShape(20.dp),
+                    enabled = !pairBusy,
+                    onConfirm = selectCodeMethod
+                )
+        ) {
+            Text(if (selectedMethod == "code") "✓ 6 位配对码" else "6 位配对码")
+        }
+        OutlinedButton(
+            onClick = startPairingOnClick,
+            enabled = !pairBusy,
+            modifier = Modifier
+                .fillMaxWidth()
+                .settingsNavItem(
+                    id = "auth-pair-start",
+                    shape = RoundedCornerShape(20.dp),
+                    enabled = !pairBusy,
+                    onConfirm = startPairingOnClick
+                )
+        ) {
+            Text(if (session == null) "发起配对请求" else "重新发起配对")
+        }
+        if (session != null) {
+            Text(
+                text = "请查看机器人日志中的 6 位配对码（仅打印配对码，不输出 URI/二维码）",
+                fontSize = 12.sp,
+                color = Color(0xFF666666)
+            )
+        }
         OutlinedTextField(
-            value = pairUri,
-            onValueChange = { pairUri = it },
-            label = { Text("配对 URI") },
-            singleLine = false,
-            maxLines = 3,
+            value = codeInput,
+            onValueChange = { value ->
+                codeInput = value.filter { it.isDigit() }.take(6)
+            },
+            label = { Text("6 位配对码") },
+            singleLine = true,
+            enabled = session != null && !pairBusy,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                keyboardType = KeyboardType.Uri
+                keyboardType = KeyboardType.Number
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .focusRequester(pairUriFocusRequester)
+                .focusRequester(codeFocusRequester)
                 .onFocusChanged { state ->
-                    if (!state.isFocused) navController?.clearEditing("auth-pair-uri")
+                    if (!state.isFocused) navController?.clearEditing("auth-pair-code")
                 }
                 .settingsNavItem(
-                    id = "auth-pair-uri",
+                    id = "auth-pair-code",
                     shape = RoundedCornerShape(8.dp),
+                    enabled = session != null && !pairBusy,
                     onEditStart = {
-                        pairUriFocusRequester.requestFocus()
+                        codeFocusRequester.requestFocus()
                         keyboard?.show()
                     },
                     onEditEnd = {
@@ -184,30 +228,18 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
                 )
         )
         OutlinedButton(
-            onClick = pairOnClick,
-            enabled = pairCanSubmit,
+            onClick = submitCodeOnClick,
+            enabled = canSubmitCode,
             modifier = Modifier
                 .fillMaxWidth()
                 .settingsNavItem(
-                    id = "auth-pair",
+                    id = "auth-pair-submit",
                     shape = RoundedCornerShape(20.dp),
-                    enabled = pairCanSubmit,
-                    onConfirm = pairOnClick
+                    enabled = canSubmitCode,
+                    onConfirm = submitCodeOnClick
                 )
         ) {
-            Text("使用配对 URI 配对")
-        }
-        OutlinedButton(
-            onClick = scanOnClick,
-            modifier = Modifier
-                .fillMaxWidth()
-                .settingsNavItem(
-                    id = "auth-scan",
-                    shape = RoundedCornerShape(20.dp),
-                    onConfirm = scanOnClick
-                )
-        ) {
-            Text("扫描配对二维码")
+            Text("提交配对码")
         }
         if (pairStatus.isNotEmpty()) {
             Text(pairStatus, fontSize = 12.sp, color = Color(0xFF666666))
@@ -235,8 +267,9 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
             color = Color(0xFF1A1A2E)
         )
         val bindingText = binding?.let {
-            "SN: ${it.serial}\n主机: ${it.host}\nTLS pin: ${if (it.tlsSpkiSha256.isBlank()) "缺失" else "已设置"}"
-        } ?: "未绑定（请先粘贴配对 URI）"
+            "SN: ${it.serial}\n软件 SN: ${it.softwareSn.ifBlank { "未提供" }}\n主机: ${it.host}\n" +
+                "TLS pin: ${if (it.tlsSpkiSha256.isBlank()) "缺失" else "已设置（自动保存）"}"
+        } ?: "未绑定（请先发起配对）"
         Text(
             text = bindingText,
             fontSize = 13.sp,
@@ -258,7 +291,7 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
         }
 
         Text(
-            text = "换控制板或 SN 变化后，需要清除绑定并重新连接。",
+            text = "换控制板或 SN 变化后，需要清除绑定并重新配对。",
             fontSize = 12.sp,
             color = Color(0xFFBBBBBB),
             textAlign = TextAlign.Center,
@@ -274,7 +307,7 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
             AlertDialog(
                 onDismissRequest = { showClearBindingDialog = false },
                 title = { Text("清除机器人绑定？") },
-                text = { Text("下次连接需要在机器人侧重新生成配对 URI。") },
+                text = { Text("下次连接需要重新发起 6 位码配对。") },
                 confirmButton = {
                     TextButton(onClick = clearBinding) { Text("清除") }
                 },

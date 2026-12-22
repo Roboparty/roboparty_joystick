@@ -8,6 +8,7 @@ import android.os.Process
 import android.util.Log
 import java.util.Locale
 import com.gamepad.controller.BuildConfig
+import com.gamepad.controller.data.auth.PairingCode
 import com.gamepad.controller.data.auth.PairingUseCase
 import com.gamepad.controller.data.auth.RobotBindingStore
 import com.gamepad.controller.data.settings.EndpointStore
@@ -49,6 +50,7 @@ class CommandExecutor @Inject constructor(
     private var pairRunning = false
     private var pairStartedAt = 0L
     private var pairResult: CommandReply = CommandReply.ok("idle")
+    private var pendingSession: PairingUseCase.Session? = null
 
     fun dispatch(line: String): CommandReply = router.dispatch(Argv.split(line))
 
@@ -61,7 +63,8 @@ class CommandExecutor @Inject constructor(
         CommandSpec(listOf("config", "dump"), "config dump", "当前生效地址及来源", acceptsArgs = false) { configDump() },
         CommandSpec(listOf("config", "set"), "config set <key> <value>", "写地址（server.host 等）") { configSet(it) },
         CommandSpec(listOf("config", "unset"), "config unset <key|all>", "删除地址覆盖") { configUnset(it) },
-        CommandSpec(listOf("pair"), "pair --uri <uri>", "配对（异步，之后 pair status）") { pair(it) },
+        CommandSpec(listOf("pair", "start"), "pair start", "发起 6 位码配对会话（异步，之后 pair status）", acceptsArgs = false) { pairStart() },
+        CommandSpec(listOf("pair", "submit"), "pair submit <6位码>", "提交 6 位配对码（异步，之后 pair status）") { pairSubmit(it) },
         CommandSpec(listOf("pair", "status"), "pair status", "最近一次配对结果", acceptsArgs = false) { pairStatus() },
         CommandSpec(listOf("connect"), "connect [--host H] [--port P]", "连接机器人（需 App 在运行）") { connect(it) },
         CommandSpec(listOf("disconnect"), "disconnect", "断开机器人", acceptsArgs = false) { disconnect() },
@@ -196,20 +199,7 @@ class CommandExecutor @Inject constructor(
 
     // ==================== 配对 ====================
 
-    private fun pair(rest: List<String>): CommandReply {
-        val args = CmdArgs.parse(rest, setOf("uri", "code"))
-        if (args.positional.isNotEmpty()) {
-            throw CommandBadArgs("多余参数: ${args.positional.joinToString(" ")}")
-        }
-        if (args.flag("code") != null) {
-            throw CommandBadArgs(
-                "只有配对码配不了：需要 --uri（含 serial 与 TLS/设备 pin）；" +
-                    "在机器人上运行 rp-server-pair code 取完整 URI"
-            )
-        }
-        val uri = args.flag("uri")
-            ?: throw CommandBadArgs("用法: pair --uri <roboparty://pair?data=...>")
-
+    private fun pairStart(): CommandReply {
         synchronized(pairLock) {
             if (pairRunning) return CommandReply.busy("pair 正在进行中")
             pairRunning = true
@@ -217,16 +207,53 @@ class CommandExecutor @Inject constructor(
             pairResult = CommandReply.ok("running")
         }
         appScope.launch {
-            val started = pairStartedAt
+            val started = System.currentTimeMillis()
             try {
-                val outcome = pairing.pair(uri)
+                val session = pairing.startCodePairing()
+                synchronized(pairLock) { pendingSession = session }
                 finishPair(
                     CommandReply.ok(
-                        "paired serial=${outcome.serial} replaced=${outcome.replaced} " +
-                            "appKeyId=${outcome.appKeyId} host=${outcome.host}:${outcome.port}"
+                        "session=${session.sessionId} method=${session.method} ttl=${session.ttl}s"
                     )
                 )
-                Log.i(TAG, "pair took ${System.currentTimeMillis() - started} ms")
+                Log.i(TAG, "pair start took ${System.currentTimeMillis() - started} ms")
+            } catch (e: CancellationException) {
+                finishPair(CommandReply.failed("pair cancelled"))
+                throw e
+            } catch (e: Throwable) {
+                finishPair(CommandReply.failed("pair start failed: ${e.message}"))
+            }
+        }
+        return CommandReply.ok("accepted job=pair-start; poll: pair status")
+    }
+
+    private fun pairSubmit(rest: List<String>): CommandReply {
+        val raw = rest.singleOrNull() ?: throw CommandBadArgs("用法: pair submit <6位码>")
+        val code = PairingCode.normalize(raw)
+            ?: throw CommandBadArgs("配对码必须是 6 位数字")
+        val session = synchronized(pairLock) {
+            if (pairRunning) return CommandReply.busy("pair 正在进行中")
+            val active = pendingSession
+                ?: throw CommandBadArgs("没有进行中的配对会话；先执行 pair start")
+            pairRunning = true
+            pairStartedAt = System.currentTimeMillis()
+            pairResult = CommandReply.ok("running")
+            active
+        }
+        val started = System.currentTimeMillis()
+        appScope.launch {
+            try {
+                val outcome = pairing.submitCode(session.sessionId, code)
+                synchronized(pairLock) { pendingSession = null }
+                finishPair(
+                    CommandReply.ok(
+                        "paired serial=${outcome.serial} softwareSn=${outcome.softwareSn} " +
+                            "replaced=${outcome.replaced} appKeyId=${outcome.appKeyId} " +
+                            "tlsPin=${if (outcome.tlsSpkiSha256.isBlank()) "missing" else "saved"} " +
+                            "host=${outcome.host}:${outcome.port}"
+                    )
+                )
+                Log.i(TAG, "pair submit took ${System.currentTimeMillis() - started} ms")
             } catch (e: CancellationException) {
                 finishPair(CommandReply.failed("pair cancelled"))
                 throw e
@@ -234,7 +261,7 @@ class CommandExecutor @Inject constructor(
                 finishPair(CommandReply.failed("pair failed: ${e.message}"))
             }
         }
-        return CommandReply.ok("accepted job=pair; poll: pair status")
+        return CommandReply.ok("accepted job=pair-submit; poll: pair status")
     }
 
     private fun finishPair(reply: CommandReply) {

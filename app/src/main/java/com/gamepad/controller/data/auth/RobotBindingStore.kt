@@ -10,12 +10,13 @@ import com.gamepad.controller.data.model.DeviceIdentity
  * App 与机器人的绑定记录。
  *
  * v2 起 SN 用于识别机器人，设备公钥 SPKI 用于识别身份变化，TLS SPKI 用于
- * 后续所有 HTTPS/WSS 连接的证书 pinning。绑定只能由配对 URI 写入。
+ * 后续所有 HTTPS/WSS 连接的证书 pinning。绑定只能由 6 位码/灯色配对成功写入。
  */
 class RobotBindingStore(context: Context) {
 
     data class Binding(
         val serial: String,
+        val softwareSn: String,
         val machineId: String,
         val spkiSha256: String,
         val tlsSpkiSha256: String,
@@ -29,6 +30,7 @@ class RobotBindingStore(context: Context) {
         val serial = prefs.getString(KEY_SERIAL, null) ?: return null
         return Binding(
             serial = serial,
+            softwareSn = prefs.getString(KEY_SOFTWARE_SN, "").orEmpty(),
             machineId = prefs.getString(KEY_MACHINE, "").orEmpty(),
             spkiSha256 = prefs.getString(KEY_SPKI, "").orEmpty(),
             tlsSpkiSha256 = prefs.getString(KEY_TLS_SPKI, "").orEmpty(),
@@ -42,10 +44,12 @@ class RobotBindingStore(context: Context) {
         machineId: String,
         deviceSpkiSha256: String,
         tlsSpkiSha256: String,
-        host: String
+        host: String,
+        softwareSn: String = ""
     ) {
         prefs.edit()
             .putString(KEY_SERIAL, serial)
+            .putString(KEY_SOFTWARE_SN, softwareSn)
             .putString(KEY_MACHINE, machineId)
             .putString(KEY_SPKI, deviceSpkiSha256)
             .putString(KEY_TLS_SPKI, tlsSpkiSha256)
@@ -70,6 +74,7 @@ class RobotBindingStore(context: Context) {
 
     private companion object {
         const val KEY_SERIAL = "serial"
+        const val KEY_SOFTWARE_SN = "software_sn"
         const val KEY_MACHINE = "machine_id"
         const val KEY_SPKI = "spki_sha256"
         const val KEY_TLS_SPKI = "tls_spki_sha256"
