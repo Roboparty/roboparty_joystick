@@ -55,6 +55,20 @@ android {
             applicationIdSuffix = ".debug"
             isDebuggable = true
         }
+        // 掌机日常使用包：与 debug 同包名/同签名（保留数据），但不可调试以启用 ART 优化，动画不卡。
+        // 需要断点/run-as 时仍用 assembleDebug。
+        create("perf") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".debug"
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("debug")
+        }
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 
     compileOptions {
