@@ -244,6 +244,21 @@ The ordered broadcast's `result` is the exit code (0 ok, 1 bad args, 2 unknown,
 screen timeout work without the UI; `connect` / `disconnect` / `input` need the
 app running because the control loop lives there.
 
+Pairing commands run as async jobs; poll `pair status` after the accepted reply:
+
+- 6-digit code: `pair start`, then `pair submit <6-digit code>` (the robot only
+  prints the code to its service log).
+- LED colors: `pair color start`, `pair color submit <sequence>`,
+  `pair color replay`, `pair color cancel`. The sequence accepts
+  `red yellow blue green`, `r y b g`, or a single 4-letter abbreviation such as
+  `RYBG` (case-insensitive); exactly 4 valid colors are required.
+- `pair status` returns the latest pairing/device-management result. The LED
+  pairing dialog and broadcast commands share the same active session and busy
+  exclusion, so only one pairing or device-management task can run at a time.
+- Device management: `pair robots`, `pair select <serial|host>`,
+  `pair unbind <serial|host>`, `pair devices [--robot <serial|host>]`,
+  `pair revoke <appKeyId> [--robot <serial|host>]`.
+
 ## Communication Protocol
 
 The link is WSS `/ws` with the `roboparty.v2.proto` subprotocol. Control and

@@ -6,11 +6,11 @@ package com.gamepad.controller.command
 import android.content.Context
 import android.os.Process
 import android.util.Log
-import java.util.Locale
 import com.gamepad.controller.BuildConfig
 import com.gamepad.controller.data.auth.AppKeyStore
-import com.gamepad.controller.data.auth.PairingCode
-import com.gamepad.controller.data.auth.PairingFailure
+import com.gamepad.controller.data.auth.PairedApp
+import com.gamepad.controller.data.auth.PairTiming
+import com.gamepad.controller.data.auth.PairingSessionCoordinator
 import com.gamepad.controller.data.auth.PairingUseCase
 import com.gamepad.controller.data.auth.RobotBindingStore
 import com.gamepad.controller.data.settings.EndpointStore
@@ -18,9 +18,7 @@ import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.presentation.MainActivity
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,6 +36,7 @@ class CommandExecutor @Inject constructor(
     private val channel: ControlChannel,
     private val bus: CommandBus,
     private val pairing: PairingUseCase,
+    private val pairingCoordinator: PairingSessionCoordinator,
     private val appScope: CoroutineScope
 ) {
 
@@ -47,33 +46,66 @@ class CommandExecutor @Inject constructor(
     private val entry =
         "am broadcast -n ${context.packageName}/${CommandReceiver::class.java.name} -e cmd \"<command>\""
 
-    private val router = CommandRouter(entry, specs())
+    private val pairingCommands = PairingCommandHandler(
+        backend = object : PairingCommandBackend {
+            override fun appKeyId(): String = appKeyStore.appKeyId()
+            override fun bindings(): List<RobotBindingStore.Binding> = pairing.bindings()
+            override fun activeBinding(): RobotBindingStore.Binding? = pairing.activeBinding()
+            override fun findBinding(ref: String): RobotBindingStore.Binding? = pairing.findBinding(ref)
+            override fun selectBinding(ref: String): RobotBindingStore.Binding? = pairing.selectBinding(ref)
+            override fun removeBinding(ref: String): Boolean = pairing.removeBinding(ref)
 
-    private val pairLock = Any()
-    private var pairRunning = false
-    private var pairStartedAt = 0L
-    private var pairResult: CommandReply = CommandReply.ok("idle")
-    private var pendingSession: PairingUseCase.Session? = null
+            override suspend fun startCodePairing(): PairingUseCase.Session =
+                pairing.startCodePairing()
+
+            override suspend fun submitCode(
+                sessionId: String,
+                code: String
+            ): PairingUseCase.Outcome = pairing.submitCode(sessionId, code)
+
+            override suspend fun startColorPairing(): PairingUseCase.Session =
+                pairing.startColorPairing()
+
+            override suspend fun submitColors(
+                sessionId: String,
+                colors: List<String>
+            ): PairingUseCase.Outcome = pairing.submitColors(sessionId, colors)
+
+            override suspend fun replayColor(sessionId: String): PairTiming =
+                pairing.replayColor(sessionId)
+
+            override suspend fun cancelPairing(sessionId: String) =
+                pairing.cancelPairing(sessionId)
+
+            override suspend fun listPairedDevices(
+                target: RobotBindingStore.Binding?
+            ): List<PairedApp> = pairing.listPairedDevices(target)
+
+            override suspend fun revokePairedDevice(
+                appKeyId: String,
+                target: RobotBindingStore.Binding?
+            ): PairedApp? = pairing.revokePairedDevice(appKeyId, target)
+        },
+        coordinator = pairingCoordinator,
+        scope = appScope,
+        clock = { System.currentTimeMillis() },
+        onSessionChanged = { notifySession() },
+        log = { message -> Log.i(TAG, message) }
+    )
+
+    private val router = CommandRouter(entry, specs())
 
     fun dispatch(line: String): CommandReply = router.dispatch(Argv.split(line))
 
     // ==================== 命令表 ====================
 
-    private fun specs(): List<CommandSpec> = listOf(
+    private fun specs(): List<CommandSpec> = pairingCommands.specs() + listOf(
         CommandSpec(listOf("app", "info"), "app info", "版本、进程、配对概况", acceptsArgs = false) { appInfo() },
         CommandSpec(listOf("status"), "status", "连接 / 租约 / 配对 / 熄屏", acceptsArgs = false) { status() },
         CommandSpec(listOf("about"), "about [refresh]", "机器人关于信息（about refresh 触发刷新）") { about(it) },
         CommandSpec(listOf("config", "dump"), "config dump", "当前生效地址及来源", acceptsArgs = false) { configDump() },
         CommandSpec(listOf("config", "set"), "config set <key> <value>", "写地址（server.host 等）") { configSet(it) },
         CommandSpec(listOf("config", "unset"), "config unset <key|all>", "删除地址覆盖") { configUnset(it) },
-        CommandSpec(listOf("pair", "start"), "pair start", "发起 6 位码配对会话（异步，之后 pair status）", acceptsArgs = false) { pairStart() },
-        CommandSpec(listOf("pair", "submit"), "pair submit <6位码>", "提交 6 位配对码（异步，之后 pair status）") { pairSubmit(it) },
-        CommandSpec(listOf("pair", "status"), "pair status", "最近一次配对/设备管理结果", acceptsArgs = false) { pairStatus() },
-        CommandSpec(listOf("pair", "robots"), "pair robots", "本机已配对机器人列表", acceptsArgs = false) { pairRobots() },
-        CommandSpec(listOf("pair", "select"), "pair select <serial|host>", "切换当前机器人") { pairSelect(it) },
-        CommandSpec(listOf("pair", "unbind"), "pair unbind <serial|host>", "解除本机机器人绑定（保留 App 密钥）") { pairUnbind(it) },
-        CommandSpec(listOf("pair", "devices"), "pair devices [--robot <serial|host>]", "读取机器人已配对设备列表（异步，之后 pair status）") { pairDevices(it) },
-        CommandSpec(listOf("pair", "revoke"), "pair revoke <appKeyId> [--robot <serial|host>]", "吊销机器人上的已配对设备（异步，之后 pair status）") { pairRevoke(it) },
         CommandSpec(listOf("connect"), "connect [--host H] [--port P]", "连接机器人（需 App 在运行）") { connect(it) },
         CommandSpec(listOf("disconnect"), "disconnect", "断开机器人", acceptsArgs = false) { disconnect() },
         CommandSpec(listOf("control", "release"), "control release", "手动取消操控并释放控制权", acceptsArgs = false) { controlRelease() },
@@ -209,205 +241,6 @@ class CommandExecutor @Inject constructor(
     /** 界面在跑时把它的 UiState 拉到持久化值，免得设置面板继续显示旧地址。 */
     private fun notifySession() {
         bus.session()?.refreshConfig()
-    }
-
-    // ==================== 配对 ====================
-
-    private fun pairFailure(prefix: String, error: Throwable): String {
-        val failure = error as? PairingFailure
-        return buildString {
-            append(prefix).append(": ").append(error.message)
-            failure?.remainingSeconds?.let { append(" remaining=${it}s") }
-            failure?.remainingAttempts?.let { append(" remaining_attempts=$it") }
-        }
-    }
-
-    private fun pairStart(): CommandReply {
-        synchronized(pairLock) {
-            if (pairRunning) return CommandReply.busy("pair 正在进行中")
-            pairRunning = true
-            pairStartedAt = System.currentTimeMillis()
-            pairResult = CommandReply.ok("running")
-        }
-        appScope.launch {
-            val started = System.currentTimeMillis()
-            try {
-                val session = pairing.startCodePairing()
-                synchronized(pairLock) { pendingSession = session }
-                finishPair(
-                    CommandReply.ok(
-                        "session=${session.sessionId} method=${session.method} ttl=${session.ttl}s"
-                    )
-                )
-                Log.i(TAG, "pair start took ${System.currentTimeMillis() - started} ms")
-            } catch (e: CancellationException) {
-                finishPair(CommandReply.failed("pair cancelled"))
-                throw e
-            } catch (e: Throwable) {
-                finishPair(CommandReply.failed(pairFailure("pair start failed", e)))
-            }
-        }
-        return CommandReply.ok("accepted job=pair-start; poll: pair status")
-    }
-
-    private fun pairSubmit(rest: List<String>): CommandReply {
-        val raw = rest.singleOrNull() ?: throw CommandBadArgs("用法: pair submit <6位码>")
-        val code = PairingCode.normalize(raw)
-            ?: throw CommandBadArgs("配对码必须是 6 位数字")
-        val session = synchronized(pairLock) {
-            if (pairRunning) return CommandReply.busy("pair 正在进行中")
-            val active = pendingSession
-                ?: throw CommandBadArgs("没有进行中的配对会话；先执行 pair start")
-            pairRunning = true
-            pairStartedAt = System.currentTimeMillis()
-            pairResult = CommandReply.ok("running")
-            active
-        }
-        val started = System.currentTimeMillis()
-        appScope.launch {
-            try {
-                val outcome = pairing.submitCode(session.sessionId, code)
-                synchronized(pairLock) { pendingSession = null }
-                finishPair(
-                    CommandReply.ok(
-                        "paired serial=${outcome.serial} softwareSn=${outcome.softwareSn} " +
-                            "replaced=${outcome.replaced} appKeyId=${outcome.appKeyId} " +
-                            "tlsPin=${if (outcome.tlsSpkiSha256.isBlank()) "missing" else "saved"} " +
-                            "host=${outcome.host}:${outcome.port}"
-                    )
-                )
-                Log.i(TAG, "pair submit took ${System.currentTimeMillis() - started} ms")
-            } catch (e: CancellationException) {
-                finishPair(CommandReply.failed("pair cancelled"))
-                throw e
-            } catch (e: Throwable) {
-                finishPair(CommandReply.failed(pairFailure("pair failed", e)))
-            }
-        }
-        return CommandReply.ok("accepted job=pair-submit; poll: pair status")
-    }
-
-    private fun finishPair(reply: CommandReply) {
-        synchronized(pairLock) {
-            pairRunning = false
-            pairResult = reply
-        }
-    }
-
-    private fun pairStatus(): CommandReply = synchronized(pairLock) {
-        if (pairRunning) {
-            val age = (System.currentTimeMillis() - pairStartedAt) / 1000.0
-            CommandReply.busy(String.format(Locale.ROOT, "running age=%.1fs", age))
-        } else {
-            pairResult
-        }
-    }
-
-    private fun bindingSummary(binding: RobotBindingStore.Binding): String =
-        "serial=${binding.serial.ifBlank { "-" }} " +
-            "softwareSn=${binding.softwareSn.ifBlank { "-" }} " +
-            "host=${binding.host} port=${binding.port} " +
-            "tlsPin=${if (binding.tlsSpkiSha256.isBlank()) "missing" else "saved"}"
-
-    private fun pairRobots(): CommandReply {
-        val bindings = pairing.bindings()
-        if (bindings.isEmpty()) return CommandReply.ok("count=0 active=none")
-        val activeKey = RobotBindingStore.bindingKey(bindingStore.load() ?: bindings.first())
-        return CommandReply.ok(buildString {
-            append("count=").append(bindings.size).append(" active=").append(activeKey)
-            bindings.forEach { binding ->
-                append('\n')
-                append("robot active=")
-                    .append(if (RobotBindingStore.bindingKey(binding) == activeKey) "1" else "0")
-                    .append(' ').append(bindingSummary(binding))
-            }
-        })
-    }
-
-    private fun pairSelect(rest: List<String>): CommandReply {
-        val ref = rest.singleOrNull() ?: throw CommandBadArgs("用法: pair select <serial|host>")
-        val selected = pairing.selectBinding(ref)
-            ?: throw CommandBadArgs("未找到已绑定机器人: $ref")
-        notifySession()
-        return CommandReply.ok("selected ${bindingSummary(selected)}")
-    }
-
-    private fun pairUnbind(rest: List<String>): CommandReply {
-        val ref = rest.singleOrNull() ?: throw CommandBadArgs("用法: pair unbind <serial|host>")
-        if (!pairing.removeBinding(ref)) throw CommandBadArgs("未找到已绑定机器人: $ref")
-        notifySession()
-        val remaining = pairing.bindings()
-        return CommandReply.ok("unbound=$ref remaining=${remaining.size} appKeyPreserved=1")
-    }
-
-    private fun resolveRobotBinding(flag: String?): RobotBindingStore.Binding {
-        val target = if (flag != null) {
-            pairing.findBinding(flag) ?: throw CommandBadArgs("未找到已绑定机器人: $flag")
-        } else {
-            pairing.activeBinding()
-                ?: throw CommandNotReady("当前没有已绑定机器人；先配对或 pair select")
-        }
-        return target
-    }
-
-    private fun runPairJob(job: String, action: suspend () -> CommandReply): CommandReply {
-        synchronized(pairLock) {
-            if (pairRunning) return CommandReply.busy("pair 正在进行中")
-            pairRunning = true
-            pairStartedAt = System.currentTimeMillis()
-            pairResult = CommandReply.ok("running")
-        }
-        appScope.launch {
-            try {
-                finishPair(action())
-            } catch (e: CancellationException) {
-                finishPair(CommandReply.failed("$job cancelled"))
-                throw e
-            } catch (e: Throwable) {
-                finishPair(CommandReply.failed(pairFailure("$job failed", e)))
-            }
-        }
-        return CommandReply.ok("accepted job=$job; poll: pair status")
-    }
-
-    private fun pairDevices(rest: List<String>): CommandReply {
-        val args = CmdArgs.parse(rest, setOf("robot"))
-        if (args.positional.isNotEmpty()) {
-            throw CommandBadArgs("多余参数: ${args.positional.joinToString(" ")}")
-        }
-        val target = resolveRobotBinding(args.flag("robot"))
-        return runPairJob("pair-devices") {
-            val apps = pairing.listPairedDevices(target)
-            val ownKey = appKeyStore.appKeyId()
-            CommandReply.ok(buildString {
-                append("robot=").append(target.serial.ifBlank { "${target.host}:${target.port}" })
-                    .append(" host=").append(target.host).append(':').append(target.port)
-                    .append(" count=").append(apps.size)
-                apps.forEach { app ->
-                    append('\n')
-                    append("device appKeyId=").append(app.appKeyId)
-                        .append(" name=").append(app.deviceName.ifBlank { "-" })
-                        .append(" state=").append(if (app.revoked) "revoked" else "active")
-                        .append(" current=").append(if (app.appKeyId == ownKey) "1" else "0")
-                }
-            })
-        }
-    }
-
-    private fun pairRevoke(rest: List<String>): CommandReply {
-        val args = CmdArgs.parse(rest, setOf("robot"))
-        val appKeyId = args.positional.singleOrNull()
-            ?: throw CommandBadArgs("用法: pair revoke <appKeyId> [--robot <serial|host>]")
-        val target = resolveRobotBinding(args.flag("robot"))
-        return runPairJob("pair-revoke") {
-            val revoked = pairing.revokePairedDevice(appKeyId, target)
-            CommandReply.ok(
-                "revoked appKeyId=${revoked?.appKeyId ?: appKeyId} " +
-                    "state=${if (revoked?.revoked == true) "revoked" else "unknown"} " +
-                    "robot=${target.serial.ifBlank { "${target.host}:${target.port}" }} " +
-                    "current=${if (appKeyId == appKeyStore.appKeyId()) 1 else 0}"
-            )
-        }
     }
 
     // ==================== 需要界面进程的命令 ====================

@@ -35,6 +35,39 @@ object PairingColors {
         return normalized
     }
 
+    /**
+     * 解析广播命令里的颜色序列参数。
+     *
+     * 支持三种写法：
+     * - 4 个英文全名 token：`red yellow blue green`（大小写不敏感）
+     * - 4 个分开的首字母：`r y b g`（大小写不敏感）
+     * - 单个 4 字母缩写：`RYBG`（大小写不敏感）
+     *
+     * 必须恰好 4 个合法颜色，其他组合返回 null。
+     */
+    fun parseSequence(tokens: List<String>): List<String>? {
+        if (tokens.size == 1) {
+            val compact = tokens[0].trim().lowercase()
+            if (compact.length != ROUNDS) return null
+            return compact.map { colorForInitial(it) ?: return null }
+        }
+        if (tokens.size != ROUNDS) return null
+        val normalized = tokens.map { it.trim().lowercase() }
+        if (normalized.all { it in ORDER }) return normalized
+        if (normalized.all { it.length == 1 }) {
+            return normalized.map { colorForInitial(it[0]) ?: return null }
+        }
+        return null
+    }
+
+    private fun colorForInitial(ch: Char): String? = when (ch) {
+        'r' -> RED
+        'y' -> YELLOW
+        'b' -> BLUE
+        'g' -> GREEN
+        else -> null
+    }
+
     fun append(current: List<String>, color: String, rounds: Int = ROUNDS): List<String>? {
         val normalized = normalize(color) ?: return null
         if (current.size >= rounds) return null

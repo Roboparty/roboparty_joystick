@@ -242,6 +242,17 @@ broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3
 `about [refresh]` 返回最近一次读取的机器人关于信息（`refresh` 触发重新读取，
 未配对时读取 `/public/about` 受限公开信息，连接后读取 `/api/about` 完整信息）。
 
+配对命令（异步任务受理后轮询 `pair status`）：
+
+- 6 位码：`pair start` 发起，`pair submit <6位码>` 提交（机器人只把配对码打到服务日志）。
+- 灯色：`pair color start` 发起，`pair color submit <颜色序列>` 提交，`pair color replay`
+  重播，`pair color cancel` 取消并恢复默认灯色。颜色序列支持 `red yellow blue green`、
+  `r y b g` 或单个 4 字母缩写（如 `RYBG`），大小写不敏感，必须恰好 4 个合法颜色。
+- `pair status` 返回最近一次配对/设备管理任务结果；界面灯色配对弹窗与广播命令共用
+  同一活动会话和忙碌互斥状态，同一时间只允许一个配对/设备管理任务。
+- 设备管理：`pair robots`、`pair select <serial|host>`、`pair unbind <serial|host>`、
+  `pair devices [--robot <serial|host>]`、`pair revoke <appKeyId> [--robot <serial|host>]`。
+
 ## 通信协议
 
 链路是 WSS `/ws`（子协议 `roboparty.v2.proto`）。控制帧和遥测走 protobuf 二进制帧

@@ -210,6 +210,39 @@ class SettingsNavControllerTest {
     }
 
     @Test
+    fun `navigable dialog moves focus and confirms current item only`() {
+        val nav = SettingsNavController()
+        var first = 0
+        var second = 0
+        nav.pushDialog(object : SettingsNavDialogHandler {
+            override fun confirm() { nav.confirmDialogItem() }
+            override fun dismiss() = Unit
+            override fun onDirection(direction: NavDirection): Boolean {
+                nav.navigateDialog(direction)
+                return true
+            }
+        })
+        val items: List<Triple<String, Float, () -> Unit>> = listOf(
+            Triple<String, Float, () -> Unit>("first", 0f, { first++ }),
+            Triple<String, Float, () -> Unit>("second", 50f, { second++ })
+        )
+        for ((id, top, action) in items) {
+            nav.registerDialogItem(id)
+            nav.updateDialogItemBounds(id, Rect(0f, top, 100f, top + 40f))
+            nav.updateDialogItem(id, true, action)
+        }
+        assertEquals("first", nav.dialogFocusedId)
+        nav.handle(NavGestureEvent.Confirm)
+        assertEquals(1, first)
+        assertEquals(0, second)
+
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
+        assertEquals("second", nav.dialogFocusedId)
+        nav.handle(NavGestureEvent.Confirm)
+        assertEquals(1, second)
+    }
+
+    @Test
     fun `estop fires even while dialog open`() {
         val nav = SettingsNavController()
         var estop = 0

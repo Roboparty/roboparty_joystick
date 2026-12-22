@@ -167,4 +167,33 @@ class PairingColorTest {
         assertTrue(PairingColors.summary(selected).contains("绿"))
         assertTrue(PairingColors.summary(emptyList()).contains("_"))
     }
+
+    @Test
+    fun `command color sequence parser accepts full names initials and compact forms`() {
+        val expected = listOf("red", "yellow", "blue", "green")
+        assertEquals(expected, PairingColors.parseSequence(listOf("red", "yellow", "blue", "green")))
+        assertEquals(expected, PairingColors.parseSequence(listOf("RED", "Yellow", "BLUE", "green")))
+        assertEquals(expected, PairingColors.parseSequence(listOf("r", "y", "b", "g")))
+        assertEquals(expected, PairingColors.parseSequence(listOf("R", "Y", "B", "G")))
+        assertEquals(expected, PairingColors.parseSequence(listOf("RYBG")))
+        assertEquals(expected, PairingColors.parseSequence(listOf("rybg")))
+        assertEquals(
+            listOf("green", "green", "red", "blue"),
+            PairingColors.parseSequence(listOf("ggRB"))
+        )
+    }
+
+    @Test
+    fun `command color sequence parser rejects invalid colors counts and mixed forms`() {
+        assertNull(PairingColors.parseSequence(emptyList()))
+        assertNull(PairingColors.parseSequence(listOf("red", "yellow", "blue")))
+        assertNull(PairingColors.parseSequence(listOf("red", "yellow", "blue", "green", "red")))
+        assertNull(PairingColors.parseSequence(listOf("red", "yellow", "blue", "purple")))
+        assertNull(PairingColors.parseSequence(listOf("r", "y", "b", "x")))
+        assertNull(PairingColors.parseSequence(listOf("RYBX")))
+        assertNull(PairingColors.parseSequence(listOf("RYB")))
+        assertNull(PairingColors.parseSequence(listOf("RRYBG")))
+        assertNull(PairingColors.parseSequence(listOf("red", "yellow", "blue", "g")))
+        assertNull(PairingColors.parseSequence(listOf("red", "y", "b", "green")))
+    }
 }

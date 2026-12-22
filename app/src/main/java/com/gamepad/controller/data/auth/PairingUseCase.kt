@@ -404,7 +404,7 @@ class PairingUseCase internal constructor(
             "PAIR_COLOR_INVALID" ->
                 "颜色序列错误，请重新观察灯板（可点“重播”）后再试$remainingSuffix"
             "PAIR_COLOR_LOCKED" -> "颜色错误次数过多，配对已结束，请重新发起配对"
-            "PAIR_COLOR_UNAVAILABLE" -> "机器人灯板不可用，请改用 6 位配对码"
+            "PAIR_COLOR_UNAVAILABLE" -> "机器人灯板不可用"
             "PAIR_SESSION_EXPIRED", "PAIR_SESSION_INVALID" ->
                 "配对会话已过期或失效，请重新发起配对"
             "PAIR_SESSION_MISMATCH" -> "配对会话与当前设备不匹配，请重新发起配对"
