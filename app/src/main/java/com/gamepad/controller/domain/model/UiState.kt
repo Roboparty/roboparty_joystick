@@ -82,8 +82,12 @@ data class UiState(
     // 推理进程活着但就绪服务没应答（服务端 fields 里 inference_ready=false）
     val inferenceReady: Boolean = true,
     // 租约：被服务端回收 / 被别的控制端占用。都不是连接故障。
+    val leaseState: LeaseState = LeaseState.IDLE,
     val controlLost: Boolean = false,
     val controlBusy: Boolean = false,
+    // 接管确认：上一台收到别台请求；本机作为请求方的占用/等待/确认/拒绝状态。
+    val takeoverRequest: TakeoverRequest? = null,
+    val takeoverOutcome: TakeoverOutcome? = null,
     // 手柄占用时每碰一次摇杆加一，UI 据此重新弹提示
     val appBlockHintCount: Int = 0,
     // OTA 更新状态

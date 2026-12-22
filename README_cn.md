@@ -59,7 +59,7 @@
 - **挑战-响应认证**：在 `/ws` 上带内完成，使用 Android Keystore 的 ECDSA-P256，由已配对 App 公钥验签
 - **密钥存储**：密钥在「设置 → 授权与绑定」中设置，使用 Android Keystore 加密，APK 内不再硬编码
 - **身份校验**：认证前用绑定的 TLS SPKI pin 校验 `GET /identity` 的证书/设备公钥指纹与协议能力；SN 只在「关于设备」展示，不阻断连接
-- **一次性配对码**：机器人运行 `rp-server-pair code`，App 在「授权与绑定」输入 6 位码登记 App 公钥（EC P-256，Keystore 私钥）
+- **6 位配对码**：在「授权与绑定」发起配对请求，机器人日志打印 6 位一次性码；输入后登记 App 公钥（EC P-256，Keystore 私钥）并自动保存 TLS pin/设备身份
 - **Token 自动续期**：Token 过期自动重连
 - **心跳保活**：定期心跳检测连接状态
 

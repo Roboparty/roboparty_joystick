@@ -66,6 +66,7 @@ fun ConnectionDialog(
     serverPort: Int,
     connectionStatus: ConnectionStatus,
     connectionError: String? = null,
+    controlNotice: String? = null,
     onDismiss: () -> Unit,
     onConnect: (host: String, port: Int) -> Unit,
     onDisconnect: () -> Unit,
@@ -190,6 +191,16 @@ fun ConnectionDialog(
                             ConnectionStatus.FAILED -> Color(0xFFEF4444)
                             else -> Color(0xFF666666)
                         },
+                        modifier = Modifier.padding(bottom = 16.dp)
+                    )
+                }
+
+                // 控制权占用/等待接管/拒绝提示
+                if (!controlNotice.isNullOrBlank()) {
+                    Text(
+                        text = controlNotice,
+                        fontSize = 13.sp,
+                        color = Color(0xFFB45309),
                         modifier = Modifier.padding(bottom = 16.dp)
                     )
                 }

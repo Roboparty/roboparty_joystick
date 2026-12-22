@@ -4,7 +4,7 @@
 package com.gamepad.controller.command
 
 /**
- * 没有转义：配对 URI 里的 `&` / `?` 由 shell 侧的引号负责，这里只认成对引号。
+ * 没有转义：含 `&` / `?` 的参数由 shell 侧的引号负责，这里只认成对引号。
  */
 object Argv {
 

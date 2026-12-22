@@ -2,6 +2,7 @@
 package com.gamepad.controller.data.service
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import roboparty.v1.Status.Notice
@@ -17,6 +18,24 @@ class NoticeHistoryTest {
         history.add(notice(1))
         val notices = history.add(notice(2))
         assertEquals(listOf(2L, 1L), notices.map { it.seq })
+    }
+
+    @Test
+    fun freshWarningNoticeStaysUnreplayedForBannerDisplay() {
+        val history = NoticeHistory()
+        val warning = Notice.newBuilder()
+            .setSeq(7)
+            .setCode("PAIRING_BLOCK_WARNING")
+            .setText("安全警告：历史配对异常")
+            .setReplayed(false)
+            .build()
+        val notices = history.add(warning)
+        assertEquals(listOf(7L), notices.map { it.seq })
+        assertFalse(notices.first().replayed)
+        // A replay of the same seq after reconnect is still deduplicated.
+        val replayed = warning.toBuilder().setReplayed(true).build()
+        assertEquals(listOf(7L), history.add(replayed).map { it.seq })
+        assertFalse(history.notices.first().replayed)
     }
 
     @Test

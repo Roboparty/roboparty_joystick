@@ -23,6 +23,9 @@ import com.gamepad.controller.data.model.packet.ControlPacket
 import com.gamepad.controller.data.proto.EnvelopeMapping
 import com.gamepad.controller.data.proto.ServerEnvelopeDispatcher
 import com.gamepad.controller.domain.model.LeaseState
+import com.gamepad.controller.domain.model.TakeoverOutcome
+import com.gamepad.controller.domain.model.TakeoverRequest
+import com.gamepad.controller.domain.model.TakeoverStatus
 import com.gamepad.controller.domain.service.ControlChannel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
@@ -126,6 +129,12 @@ class WssControlChannel(
     private val noticeHistory = NoticeHistory()
     private val _notices = MutableStateFlow<List<Notice>>(emptyList())
     override val notices: StateFlow<List<Notice>> = _notices.asStateFlow()
+    private val _takeoverRequest = MutableStateFlow<TakeoverRequest?>(null)
+    override val takeoverRequest: StateFlow<TakeoverRequest?> = _takeoverRequest.asStateFlow()
+    private val _takeoverOutcome = MutableStateFlow<TakeoverOutcome?>(null)
+    override val takeoverOutcome: StateFlow<TakeoverOutcome?> = _takeoverOutcome.asStateFlow()
+    private val takeoverGate = ControlTakeoverGate()
+    @Volatile private var manualControlReleased = false
     override val hasLease: Boolean get() = hasControlLease
 
     @Volatile private var tokenExpiresAtElapsed = 0L
@@ -186,7 +195,7 @@ class WssControlChannel(
             verifyRobotIdentity(host, port)
             val appKeyId = appKeyStore.appKeyId()
             if (appKeyId.isBlank()) {
-                throw IllegalStateException("尚未配对：请在设置→授权与绑定中粘贴配对 URI")
+                throw IllegalStateException("尚未配对：请在设置→授权与绑定中发起配对")
             }
             client = buildClient()
             val url = "wss://$host:$port/ws"
@@ -203,7 +212,7 @@ class WssControlChannel(
                 authCompletable.await()
             } ?: false
             if (!authenticated) {
-                throw IllegalStateException("WSS 认证失败（可能已被新设备替换或凭据已撤销）")
+                throw IllegalStateException("WSS 认证失败（可能已解除配对或凭据已吊销）")
             }
             _connectionStatus.value = ConnectionStatus.CONNECTED
             _isConnected.value = true
@@ -244,6 +253,10 @@ class WssControlChannel(
         socket?.close(1000, "client disconnect")
 
         hasControlLease = false
+        manualControlReleased = false
+        takeoverGate.reset()
+        _takeoverRequest.value = null
+        _takeoverOutcome.value = null
         leaseJob?.cancel()
         leaseJob = null
         leaseRetryJob?.cancel()
@@ -317,6 +330,7 @@ class WssControlChannel(
     override fun sendControl(packet: ControlPacket) {
         val socket = webSocket ?: return
         if (!_isConnected.value) return
+        if (manualControlReleased) return
         if (!hasControlLease) {
             requestLease()
             return
@@ -326,6 +340,7 @@ class WssControlChannel(
 
     private fun requestLease() {
         if (hasControlLease || leaseJob?.isActive == true) return
+        if (manualControlReleased || !takeoverGate.allowAutoAcquire()) return
         if (!leaseBackoff.mayRetry(SystemClock.elapsedRealtime())) return
         leaseJob = scope.launch { acquireLease() }
     }
@@ -376,12 +391,16 @@ class WssControlChannel(
         if (!cleared) return false
         // 结束在途的获取，免得排队等一个服务端会以 CONTROL_STOPPED 回绝的尝试。
         // 句柄留着：清空它可能抹掉这期间新起的那一次。
+        manualControlReleased = false
+        takeoverGate.onManualRetry()
+        leaseBackoff.reset()
         leaseJob?.cancelAndJoin()
         return acquireLease()
     }
 
     override fun sendJson(json: String) {
         if (!_isConnected.value) return
+        if (manualControlReleased) return
         if (!hasControlLease) {
             requestLease()
             return
@@ -397,13 +416,76 @@ class WssControlChannel(
     }
 
     override fun confirmPairing(): Boolean {
-        // v2 bindings are created only from a pairing URI (settings screen).
+        // v2 bindings are created only from a successful pairing session (settings screen).
         _pendingPairing.value = null
         return false
     }
 
     override fun rejectPairing() {
         _pendingPairing.value = null
+    }
+
+    override fun respondTakeover(requestId: String, accept: Boolean): Boolean {
+        val socket = webSocket ?: return false
+        if (!_isConnected.value) return false
+        val current = _takeoverRequest.value ?: return false
+        if (current.requestId != requestId) return false
+        val sent = socket.send(buildJsonObject {
+            put("type", "takeover_response")
+            put("request_id", requestId)
+            put("accept", accept)
+        }.toString())
+        if (!sent) return false
+        _takeoverRequest.value = null
+        if (accept) {
+            // 已同意让出：停止发控制帧和心跳，等服务端释放回执；不自动抢回。
+            manualControlReleased = true
+            takeoverGate.onManualRelease()
+           leaseRetryJob?.cancel()
+            leaseRetryJob = null
+            heartbeatJob?.cancel()
+            heartbeatJob = null
+            _takeoverOutcome.value = TakeoverOutcome(
+                requestId = requestId,
+                status = TakeoverStatus.ACCEPTED,
+                message = "已确认让出控制权，下一个掌机可以接管"
+            )
+            Log.i(TAG, "Takeover request accepted: $requestId")
+        } else {
+            Log.i(TAG, "Takeover request rejected: $requestId")
+        }
+        return true
+    }
+
+    override fun releaseControl() {
+        val socket = webSocket ?: return
+        if (!_isConnected.value) return
+        manualControlReleased = true
+        takeoverGate.onManualRelease()
+        leaseRetryJob?.cancel()
+        leaseRetryJob = null
+        leaseJob?.cancel()
+        leaseJob = null
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        hasControlLease = false
+        _leaseState.value = LeaseState.IDLE
+        _takeoverRequest.value = null
+        _takeoverOutcome.value = null
+        socket.send(buildJsonObject { put("type", "lease.release") }.toString())
+        Log.i(TAG, "Control released by user")
+    }
+
+    override fun requestControl() {
+        manualControlReleased = false
+        takeoverGate.onManualRetry()
+        leaseRetryJob?.cancel()
+        leaseRetryJob = null
+        leaseBackoff.reset()
+        if (!_isConnected.value) return
+        leaseJob?.cancel()
+        leaseJob = scope.launch { acquireLease() }
+        Log.i(TAG, "Control requested by user")
     }
 
     override fun destroy() {
@@ -413,7 +495,7 @@ class WssControlChannel(
     // ==================== 身份与绑定 ====================
 
     override suspend fun probe(host: String, port: Int): Boolean = withContext(Dispatchers.IO) {
-        val pin = bindingStore.load()?.tlsSpkiSha256.orEmpty()
+        val pin = bindingStore.bindingFor(host, port)?.tlsSpkiSha256.orEmpty()
         if (pin.isBlank()) return@withContext false
         try {
             probeClient.fetch(host, port, pin)
@@ -427,8 +509,8 @@ class WssControlChannel(
     }
 
     private suspend fun verifyRobotIdentity(host: String, port: Int): DeviceIdentity {
-        val binding = bindingStore.load()
-            ?: throw IllegalStateException("未完成安全配对：请在设置中粘贴配对 URI")
+        val binding = bindingStore.bindingFor(host, port)
+            ?: throw IllegalStateException("未完成安全配对：请在设置→授权与绑定中发起配对")
         if (binding.tlsSpkiSha256.isBlank()) {
             throw IllegalStateException("绑定缺少 TLS SPKI pin：请重新配对")
         }
@@ -598,12 +680,18 @@ class WssControlChannel(
      * 租约回执。只有 acquired 是拿到控制权；其余都是「暂时发不了控制帧」，
      * 会话照常活着——把它们当故障去重连，就是之前那个无限重连的 bug。
      */
-    private fun handleLease(status: String?) {
+    private fun handleLease(status: String?, reason: String? = null) {
         when (status) {
             "acquired" -> {
                 // 拿到租约的唯一入口：即使等它的协程已经超时，心跳也必须在这里启动。
                 hasControlLease = true
+                manualControlReleased = false
+                takeoverGate.onHeld()
                 leaseBackoff.reset()
+                leaseRetryJob?.cancel()
+                leaseRetryJob = null
+                _takeoverRequest.value = null
+                _takeoverOutcome.value = null
                 // 定时重试不用在这里取消：它醒来会看到 hasControlLease 自己退出。
                 _leaseState.value = LeaseState.HELD
                 heartbeatClock.mark(SystemClock.elapsedRealtime())
@@ -611,10 +699,23 @@ class WssControlChannel(
                 if (!leaseCompletable.isCompleted) leaseCompletable.complete(true)
             }
             "released", "expired" -> {
-                // 服务端回收了控制权：标出来让 UI 提示，但不拆会话。
                 hasControlLease = false
-                _leaseState.value = LeaseState.LOST
-                leaseBackoff.recordFailure(SystemClock.elapsedRealtime())
+                val intentional = status == "released" &&
+                    (manualControlReleased || reason == "manual_release" ||
+                        reason == "takeover_accepted")
+                if (intentional) {
+                    // 自己取消操控或确认让渡：不自动抢回，等用户手动请求。
+                    manualControlReleased = true
+                    takeoverGate.onManualRelease()
+                    leaseRetryJob?.cancel()
+                    leaseRetryJob = null
+                    _leaseState.value = LeaseState.IDLE
+                    if (reason == "manual_release") _takeoverOutcome.value = null
+                } else {
+                    // 服务端回收了控制权：标出来让 UI 提示，但不拆会话。
+                    _leaseState.value = LeaseState.LOST
+                    leaseBackoff.recordFailure(SystemClock.elapsedRealtime())
+                }
                 if (!leaseCompletable.isCompleted) leaseCompletable.complete(false)
             }
             "busy" -> {
@@ -726,7 +827,12 @@ class WssControlChannel(
                 if (!authCompletable.isCompleted) authCompletable.complete(ok)
             }
             "heartbeat" -> heartbeatClock.mark(SystemClock.elapsedRealtime())
-            "lease" -> handleLease(obj["status"]?.jsonPrimitive?.content)
+            "lease" -> handleLease(
+                obj["status"]?.jsonPrimitive?.contentOrNull,
+                obj["reason"]?.jsonPrimitive?.contentOrNull
+            )
+            "takeover_request" -> handleTakeoverRequest(obj)
+            "takeover_result" -> handleTakeoverResult(obj)
             "skill_action_ack_received" -> {
                 obj["request_id"]?.jsonPrimitive?.content?.let { onSkillActionAckReceived?.invoke(it) }
             }
@@ -742,11 +848,7 @@ class WssControlChannel(
                 Log.w(TAG, "server error: $code ${obj["message"]?.jsonPrimitive?.content}")
                 // 服务端用 JSON error 表达"拿不到控制权"：手柄占用 / 别的会话在控。
                 when (code) {
-                    "CONTROL_BUSY" -> {
-                        hasControlLease = false
-                        _leaseState.value = LeaseState.BUSY
-                        scheduleLeaseRetry()
-                    }
+                    "CONTROL_BUSY" -> handleControlBusy(obj)
                     "LEASE_REQUIRED" -> {
                         hasControlLease = false
                         _leaseState.value = LeaseState.LOST
@@ -762,6 +864,97 @@ class WssControlChannel(
                 }
             }
         }
+    }
+
+    private fun handleControlBusy(obj: kotlinx.serialization.json.JsonObject) {
+        hasControlLease = false
+        _leaseState.value = LeaseState.BUSY
+        val reason = obj["reason"]?.jsonPrimitive?.contentOrNull
+        val message = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (reason == "CONTROL_BUSY_BY_OTHER") {
+            val takeover = runCatching { obj["takeover"]?.jsonObject }.getOrNull()
+            val requestId = takeover?.get("request_id")?.jsonPrimitive?.contentOrNull
+            if (!requestId.isNullOrBlank()) {
+                takeoverGate.onBusyWithTakeover(requestId)
+                leaseRetryJob?.cancel()
+                leaseRetryJob = null
+                _takeoverOutcome.value = TakeoverOutcome(
+                    requestId = requestId,
+                    status = TakeoverStatus.WAITING,
+                    message = message.ifBlank { TakeoverStatus.WAITING.defaultMessage }
+                )
+                Log.i(TAG, "Control busy by another handheld; takeover requested id=$requestId")
+            } else {
+                takeoverGate.onBusyWithoutTakeover()
+                _takeoverOutcome.value = TakeoverOutcome(
+                    requestId = "",
+                    status = TakeoverStatus.WAITING,
+                    message = message.ifBlank {
+                        "上一个掌机正在操控，请先在上一个掌机上手动取消操控或断连后再连接"
+                    }
+                )
+                scheduleLeaseRetry()
+            }
+        } else {
+            // 手柄占用或旧服务端：保持既有退避重试与手柄提示逻辑。
+            scheduleLeaseRetry()
+        }
+    }
+
+    private fun handleTakeoverRequest(obj: kotlinx.serialization.json.JsonObject) {
+        val requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (requestId.isBlank()) return
+        val request = TakeoverRequest(
+            requestId = requestId,
+            fromAppKeyId = obj["from_app_key_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            fromDeviceName = obj["from_device_name"]?.jsonPrimitive?.contentOrNull
+                ?: obj["from_device"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            expiresInMs = obj["expires_in_ms"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                ?: 15_000L
+        )
+        _takeoverRequest.value = request
+        Log.i(TAG, "Takeover request id=$requestId from=${request.displayName}")
+    }
+
+    private fun handleTakeoverResult(obj: kotlinx.serialization.json.JsonObject) {
+        val requestId = obj["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val status = TakeoverStatus.fromWire(obj["status"]?.jsonPrimitive?.contentOrNull)
+            ?: return
+        val message = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val wasPending = takeoverGate.isPending(requestId)
+        if (_takeoverRequest.value?.requestId == requestId) {
+            _takeoverRequest.value = null
+        }
+        if (wasPending) {
+            val acquireNow = takeoverGate.onTakeoverResult(status)
+            _takeoverOutcome.value = TakeoverOutcome(requestId, status, message)
+            when (status) {
+                TakeoverStatus.ACCEPTED, TakeoverStatus.RELEASED -> {
+                    manualControlReleased = false
+                    leaseRetryJob?.cancel()
+                    leaseRetryJob = null
+                    leaseBackoff.reset()
+                    if (acquireNow && _isConnected.value && !hasControlLease) {
+                        leaseJob?.cancel()
+                        leaseJob = scope.launch { acquireLease() }
+                    }
+                }
+                TakeoverStatus.REJECTED, TakeoverStatus.EXPIRED,
+                TakeoverStatus.SUPERSEDED, TakeoverStatus.CANCELLED -> {
+                    leaseRetryJob?.cancel()
+                    leaseRetryJob = null
+                }
+                TakeoverStatus.WAITING -> Unit
+            }
+        } else if (status == TakeoverStatus.ACCEPTED) {
+            // 上一台确认让出后的回执：本地已停止控制，提示已让出。
+            _takeoverOutcome.value = TakeoverOutcome(
+                requestId = requestId,
+                status = status,
+                message = message.ifBlank { "已确认让出控制权，下一个掌机可以接管" }
+            )
+        }
+        Log.i(TAG, "Takeover result id=$requestId status=${status.wire} pending=$wasPending")
     }
 
     /**

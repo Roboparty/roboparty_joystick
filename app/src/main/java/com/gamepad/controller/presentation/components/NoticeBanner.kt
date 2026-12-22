@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -65,7 +66,9 @@ fun StatusBanner(
     text: String,
     severity: NoticeSeverity,
     modifier: Modifier = Modifier,
-    onDismiss: (() -> Unit)? = null
+    onDismiss: (() -> Unit)? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
 ) {
     val (background, foreground) = when (severity) {
         NoticeSeverity.NOTICE_SEVERITY_ERROR -> Color(0xFFFFEBEE) to Color(0xFFEF4444)
@@ -78,6 +81,7 @@ fun StatusBanner(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
             .padding(top = 8.dp)
+            .then(if (actionLabel != null) Modifier.widthIn(max = 380.dp) else Modifier)
             .clip(RoundedCornerShape(12.dp))
             .background(background)
             .then(
@@ -90,10 +94,21 @@ fun StatusBanner(
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = foreground,
-            maxLines = 2,
+            maxLines = if (actionLabel != null) 3 else 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false)
         )
+        if (actionLabel != null && onAction != null) {
+            Text(
+                text = actionLabel,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = foreground,
+                modifier = Modifier
+                    .clickable { onAction() }
+                    .padding(horizontal = 4.dp)
+            )
+        }
         if (onDismiss != null) {
             Icon(
                 imageVector = Icons.Filled.Close,

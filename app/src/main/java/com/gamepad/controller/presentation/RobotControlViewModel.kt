@@ -45,6 +45,8 @@ import com.gamepad.controller.domain.model.LeaseState
 import com.gamepad.controller.domain.model.PostureMode
 import com.gamepad.controller.domain.model.RawInput
 import com.gamepad.controller.domain.model.StickMath
+import com.gamepad.controller.domain.model.TakeoverOutcome
+import com.gamepad.controller.domain.model.TakeoverRequest
 import com.gamepad.controller.domain.model.TelemetryState
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.domain.model.UiState
@@ -394,7 +396,7 @@ class RobotControlViewModel @Inject constructor(
                 state.connectionStatus.displayName
             }
             val token = controlChannel.token.value
-            val pin = bindingStore.load()?.tlsSpkiSha256.orEmpty()
+            val pin = bindingStore.bindingFor(host, port)?.tlsSpkiSha256.orEmpty()
             var full: FullAbout? = null
             var publicInfo: PublicAbout? = null
             var warning: String? = null
@@ -555,6 +557,7 @@ class RobotControlViewModel @Inject constructor(
         observeActiveDevice()
         observeTokenValidity()
         observeRobotStatus()
+        observeTakeover()
         setupChannelCallbacks()
     }
 
@@ -727,10 +730,24 @@ class RobotControlViewModel @Inject constructor(
             controlChannel.leaseState.collect { lease ->
                 _uiState.update {
                     it.copy(
+                        leaseState = lease,
                         controlLost = lease == LeaseState.LOST,
                         controlBusy = lease == LeaseState.BUSY
                     )
                 }
+            }
+        }
+    }
+
+    private fun observeTakeover() {
+        viewModelScope.launch {
+            controlChannel.takeoverRequest.collect { request ->
+                _uiState.update { it.copy(takeoverRequest = request) }
+            }
+        }
+        viewModelScope.launch {
+            controlChannel.takeoverOutcome.collect { outcome ->
+                _uiState.update { it.copy(takeoverOutcome = outcome) }
             }
         }
     }
@@ -797,6 +814,24 @@ class RobotControlViewModel @Inject constructor(
             is UiIntent.ScreenTimeoutChanged -> handleScreenTimeoutChanged(intent)
             is UiIntent.DismissNotice -> dismissNotice(intent.id)
             is UiIntent.RestartInference -> restartInference()
+            is UiIntent.ReleaseControl -> releaseControl()
+            is UiIntent.RequestControl -> requestControl()
+            is UiIntent.RespondTakeover -> respondTakeover(intent.requestId, intent.accept)
+        }
+    }
+
+    private fun releaseControl() {
+        controlChannel.releaseControl()
+        _uiState.update { it.copy(takeoverRequest = null) }
+    }
+
+    private fun requestControl() {
+        controlChannel.requestControl()
+    }
+
+    private fun respondTakeover(requestId: String, accept: Boolean) {
+        if (controlChannel.respondTakeover(requestId, accept)) {
+            _uiState.update { it.copy(takeoverRequest = null) }
         }
     }
 

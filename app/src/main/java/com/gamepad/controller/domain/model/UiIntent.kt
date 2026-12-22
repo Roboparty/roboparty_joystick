@@ -32,4 +32,13 @@ sealed class UiIntent {
 
     /** 请求机器人重启推理进程。 */
     data object RestartInference : UiIntent()
+
+    /** 手动取消操控并释放控制权，停止自动抢回。 */
+    data object ReleaseControl : UiIntent()
+
+    /** 手动请求/重试获取控制权。 */
+    data object RequestControl : UiIntent()
+
+    /** 当前控制者确认/拒绝下一台设备的接管请求。 */
+    data class RespondTakeover(val requestId: String, val accept: Boolean) : UiIntent()
 }

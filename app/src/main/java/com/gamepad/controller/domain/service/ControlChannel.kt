@@ -7,6 +7,8 @@ import com.gamepad.controller.data.model.DeviceIdentity
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.model.packet.ControlPacket
 import com.gamepad.controller.domain.model.LeaseState
+import com.gamepad.controller.domain.model.TakeoverOutcome
+import com.gamepad.controller.domain.model.TakeoverRequest
 import kotlinx.coroutines.flow.StateFlow
 import roboparty.v1.Status.Notice
 import roboparty.v1.Status.RobotStatus
@@ -62,6 +64,12 @@ interface ControlChannel {
      */
     val notices: StateFlow<List<Notice>>
 
+    /** 别的已配对掌机请求接管时，上一台（当前控制者）收到的确认请求。 */
+    val takeoverRequest: StateFlow<TakeoverRequest?>
+
+    /** 当前设备作为请求方的占用/等待/确认/拒绝/超时状态。 */
+    val takeoverOutcome: StateFlow<TakeoverOutcome?>
+
     /**
      * 检查 Token 是否有效
      *
@@ -77,6 +85,15 @@ interface ControlChannel {
 
     /** 取消本次绑定。 */
     fun rejectPairing()
+
+    /** 当前控制者确认/拒绝下一台设备的接管请求。 */
+    fun respondTakeover(requestId: String, accept: Boolean): Boolean
+
+    /** 手动取消操控：释放控制权并停止自动重新申请，直到再次请求操控。 */
+    fun releaseControl()
+
+    /** 手动请求/重试获取控制权（清除拒绝/取消操控后的本地抑制）。 */
+    fun requestControl()
 
     /**
      * 连接到机器人 /ws
