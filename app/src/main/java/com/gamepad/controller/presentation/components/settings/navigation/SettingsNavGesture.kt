@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 [cenliey]
+
+package com.gamepad.controller.presentation.components.settings.navigation
+
+import com.gamepad.controller.data.model.enums.GamepadButton
+import com.gamepad.controller.data.model.packet.AxesState
+import kotlin.math.abs
+
+/** 设置页导航方向。 */
+enum class NavDirection { UP, DOWN, LEFT, RIGHT }
+
+/** 手势解析后交给导航控制器的语义事件。 */
+sealed interface NavGestureEvent {
+    data class Direction(val direction: NavDirection) : NavGestureEvent
+    data object Confirm : NavGestureEvent
+    data object Back : NavGestureEvent
+    data object Estop : NavGestureEvent
+}
+
+/**
+ * 设置页手柄手势解析：
+ * - 左摇杆 + 十字键 → 方向（按下立即触发，推住延迟连发）
+ * - A/B 松开时触发确认/返回；A+B 同时按住触发急停并吞掉两个单键动作
+ *
+ * 纯逻辑、无 Android 依赖，便于单测。
+ */
+class SettingsNavGesture {
+
+    private val dpadPressed = mutableListOf<NavDirection>()
+    private var stickDirection: NavDirection? = null
+    private var activeDirection: NavDirection? = null
+    private var nextRepeatAtMs = 0L
+
+    private var aPressed = false
+    private var bPressed = false
+    private var suppressAb = false
+
+    fun onButton(button: GamepadButton, isDown: Boolean, nowMs: Long): List<NavGestureEvent> {
+        val out = mutableListOf<NavGestureEvent>()
+        if (button == GamepadButton.A || button == GamepadButton.B) {
+            handleAb(button == GamepadButton.A, isDown, out)
+            return out
+        }
+
+        val direction = button.toDirection() ?: return out
+        if (isDown) {
+            if (direction !in dpadPressed) dpadPressed.add(direction)
+        } else {
+            dpadPressed.remove(direction)
+        }
+        updateDirection(nowMs, out)
+        return out
+    }
+
+    fun onAxes(axes: AxesState, nowMs: Long): List<NavGestureEvent> {
+        val out = mutableListOf<NavGestureEvent>()
+        val nextStick = resolveStick(axes.lx, axes.ly)
+        if (nextStick != stickDirection) {
+            stickDirection = nextStick
+            updateDirection(nowMs, out)
+        }
+        return out
+    }
+
+    /** 周期调用：方向按住达到连发间隔后重复触发。 */
+    fun tick(nowMs: Long): List<NavGestureEvent> {
+        val direction = activeDirection ?: return emptyList()
+        if (nowMs < nextRepeatAtMs) return emptyList()
+        nextRepeatAtMs = nowMs + REPEAT_INTERVAL_MS
+        return listOf(NavGestureEvent.Direction(direction))
+    }
+
+    private fun handleAb(isA: Boolean, isDown: Boolean, out: MutableList<NavGestureEvent>) {
+        if (isDown) {
+            if (isA) {
+                if (aPressed) return
+                aPressed = true
+            } else {
+                if (bPressed) return
+                bPressed = true
+            }
+            if (aPressed && bPressed && !suppressAb) {
+                suppressAb = true
+                out += NavGestureEvent.Estop
+            }
+            return
+        }
+
+        if (isA) {
+            if (!aPressed) return
+            aPressed = false
+        } else {
+            if (!bPressed) return
+            bPressed = false
+        }
+        if (suppressAb) {
+            if (!aPressed && !bPressed) suppressAb = false
+            return
+        }
+        out += if (isA) NavGestureEvent.Confirm else NavGestureEvent.Back
+    }
+
+    private fun updateDirection(nowMs: Long, out: MutableList<NavGestureEvent>) {
+        val desired = dpadPressed.lastOrNull() ?: stickDirection
+        if (desired == activeDirection) return
+        activeDirection = desired
+        if (desired != null) {
+            out += NavGestureEvent.Direction(desired)
+            nextRepeatAtMs = nowMs + REPEAT_DELAY_MS
+        } else {
+            nextRepeatAtMs = 0L
+        }
+    }
+
+    private fun resolveStick(lx: Float, ly: Float): NavDirection? {
+        val horizontal = abs(lx) >= abs(ly)
+        val strength = if (horizontal) abs(lx) else abs(ly)
+        val candidate = if (horizontal) {
+            if (lx < 0f) NavDirection.LEFT else NavDirection.RIGHT
+        } else {
+            if (ly < 0f) NavDirection.UP else NavDirection.DOWN
+        }
+        val threshold = if (candidate == stickDirection) STICK_EXIT_THRESHOLD else STICK_ENTER_THRESHOLD
+        return if (strength >= threshold) candidate else null
+    }
+
+    private fun GamepadButton.toDirection(): NavDirection? = when (this) {
+        GamepadButton.DPAD_UP -> NavDirection.UP
+        GamepadButton.DPAD_DOWN -> NavDirection.DOWN
+        GamepadButton.DPAD_LEFT -> NavDirection.LEFT
+        GamepadButton.DPAD_RIGHT -> NavDirection.RIGHT
+        else -> null
+    }
+
+    companion object {
+        const val STICK_ENTER_THRESHOLD = 0.5f
+        const val STICK_EXIT_THRESHOLD = 0.35f
+        const val REPEAT_DELAY_MS = 400L
+        const val REPEAT_INTERVAL_MS = 150L
+    }
+}

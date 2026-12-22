@@ -35,6 +35,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gamepad.controller.presentation.components.settings.navigation.LocalSettingsNavController
+import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
+import kotlin.math.roundToInt
 
 /**
  * 音量设置
@@ -47,6 +50,22 @@ fun VolumeSettings(modifier: Modifier = Modifier) {
     val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
     var currentVolume by remember {
         mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat())
+    }
+
+    val navController = LocalSettingsNavController.current
+
+    val applyVolume: (Float) -> Unit = { raw ->
+        val value = raw.coerceIn(0f, maxVolume.toFloat())
+        currentVolume = value
+        audioManager.setStreamVolume(
+            AudioManager.STREAM_MUSIC,
+            value.roundToInt(),
+            0
+        )
+    }
+    val adjustVolume: (Int) -> Unit = { delta ->
+        val next = (currentVolume.roundToInt() + delta).coerceIn(0, maxVolume)
+        applyVolume(next.toFloat())
     }
 
     Column(
@@ -66,15 +85,32 @@ fun VolumeSettings(modifier: Modifier = Modifier) {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color(0xFFF8F9FA))
+                .settingsNavItem(
+                    id = "volume-system-card",
+                    shape = RoundedCornerShape(16.dp),
+                    onConfirm = { navController?.startAdjusting("volume-system") }
+                )
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(
-                text = "系统音量",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color(0xFF1A1A2E)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "系统音量",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1A1A2E)
+                )
+                Text(
+                    text = "${currentVolume.toInt()}",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF2D7FF9)
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -91,28 +127,22 @@ fun VolumeSettings(modifier: Modifier = Modifier) {
                 )
                 Slider(
                     value = currentVolume,
-                    onValueChange = {
-                        currentVolume = it
-                        audioManager.setStreamVolume(
-                            AudioManager.STREAM_MUSIC,
-                            it.toInt(),
-                            0
-                        )
-                    },
+                    onValueChange = { applyVolume(it) },
                     valueRange = 0f..maxVolume.toFloat(),
-                    steps = maxVolume - 1,
-                    modifier = Modifier.weight(1f),
+                    steps = (maxVolume - 1).coerceAtLeast(0),
+                    modifier = Modifier
+                        .weight(1f)
+                        .settingsNavItem(
+                            id = "volume-system",
+                            shape = RoundedCornerShape(12.dp),
+                            focusable = false,
+                            onAdjustLeft = { adjustVolume(-1) },
+                            onAdjustRight = { adjustVolume(1) }
+                        ),
                     colors = SliderDefaults.colors(
                         thumbColor = Color(0xFF2D7FF9),
                         activeTrackColor = Color(0xFF2D7FF9)
                     )
-                )
-                Text(
-                    text = "${currentVolume.toInt()}",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFF666666),
-                    modifier = androidx.compose.ui.Modifier.padding(start = 4.dp)
                 )
             }
         }

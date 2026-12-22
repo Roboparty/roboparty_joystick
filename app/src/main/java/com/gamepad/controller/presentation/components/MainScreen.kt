@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -94,7 +95,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
         Image(
             painter = painterResource(id = R.drawable.background),
             contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().graphicsLayer(),
             contentScale = ContentScale.Crop
         )
 
@@ -106,135 +107,139 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                 Modifier.fillMaxSize()
             }
         ) {
-            // 主内容列
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // 顶部信号栏
-                StatusBar()
+            // 设置页打开时主界面被面板遮住，直接不绘制，减少 GPU 叠层开销
+            if (!showSettings) {
+                // 主内容列
+                Column(
+                    modifier = Modifier.fillMaxSize().graphicsLayer(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // 顶部信号栏
+                    StatusBar()
 
-                // 顶部导航栏 — 紧贴状态栏
-                TopNavBar(
-                    selectedIndex = when {
-                        showSkillLibrary -> 0
-                        showSettings -> 3
-                        showNotification -> 2
-                        else -> 1
-                    },
-                    onNavClick = { index ->
-                        // 互斥：打开一个面板时关闭另一个
-                        showSkillLibrary = index == 0
-                        showSettings = index == 3
-                        showNotification = index == 2
-                    }
-                )
-
-                // 连接状态指示器 / 连接按钮
-                ConnectionStatusButton(
-                    status = uiState.connectionStatus,
-                    serverHost = uiState.serverHost,
-                    serverPort = uiState.serverPort,
-                    onClick = {
-                        if (uiState.isConnected) {
-                            viewModel.disconnectRobot()
-                        } else {
-                            showConnectionDialog = true
+                    // 顶部导航栏 — 紧贴状态栏
+                    TopNavBar(
+                        selectedIndex = when {
+                            showSkillLibrary -> 0
+                            showSettings -> 3
+                            showNotification -> 2
+                            else -> 1
+                        },
+                        onNavClick = { index ->
+                            // 互斥：打开一个面板时关闭另一个
+                            showSkillLibrary = index == 0
+                            showSettings = index == 3
+                            showNotification = index == 2
                         }
-                    }
-                )
+                    )
 
-                // 机器人通知 / 控制权提示
-                val activeNotice = uiState.activeNotice
-                when {
-                    activeNotice != null -> NoticeBanner(
-                        notice = activeNotice,
-                        onDismiss = { id -> viewModel.sendIntent(UiIntent.DismissNotice(id)) }
+                    // 连接状态指示器 / 连接按钮
+                    ConnectionStatusButton(
+                        status = uiState.connectionStatus,
+                        serverHost = uiState.serverHost,
+                        serverPort = uiState.serverPort,
+                        onClick = {
+                            if (uiState.isConnected) {
+                                viewModel.disconnectRobot()
+                            } else {
+                                showConnectionDialog = true
+                            }
+                        }
                     )
-                    uiState.controlLost -> StatusBanner(
-                        text = "已失去控制权",
-                        severity = NoticeSeverity.NOTICE_SEVERITY_WARNING
+
+                    // 机器人通知 / 控制权提示
+                    val activeNotice = uiState.activeNotice
+                    when {
+                        activeNotice != null -> NoticeBanner(
+                            notice = activeNotice,
+                            onDismiss = { id -> viewModel.sendIntent(UiIntent.DismissNotice(id)) }
+                        )
+                        uiState.controlLost -> StatusBanner(
+                            text = "已失去控制权",
+                            severity = NoticeSeverity.NOTICE_SEVERITY_WARNING
+                        )
+                        // 手柄占用时租约也是 busy，但那由手柄提示表达，别再说"其他控制端"。
+                        uiState.controlBusy && !uiState.appBlocked -> StatusBanner(
+                            text = "控制权被其他控制端占用",
+                            severity = NoticeSeverity.NOTICE_SEVERITY_WARNING
+                        )
+                    }
+
+                    // 推理状态
+                    InferenceCard(
+                        inference = uiState.inference,
+                        restartState = uiState.inferenceRestartState,
+                        motorsEnabled = motorsEnabled,
+                        inferenceReady = uiState.inferenceReady,
+                        onRestart = { viewModel.sendIntent(UiIntent.RestartInference) },
+                        modifier = Modifier.padding(top = 8.dp)
                     )
-                    // 手柄占用时租约也是 busy，但那由手柄提示表达，别再说"其他控制端"。
-                    uiState.controlBusy && !uiState.appBlocked -> StatusBanner(
-                        text = "控制权被其他控制端占用",
-                        severity = NoticeSeverity.NOTICE_SEVERITY_WARNING
+
+                    // 机器人 Lottie — 填满剩余空间；设置面板打开时暂停动画，避免和滚动动画抢帧
+                    RobotViewer(
+                        modifier = Modifier.weight(1f),
+                        playing = !showSettings
                     )
                 }
 
-                // 推理状态
-                InferenceCard(
-                    inference = uiState.inference,
-                    restartState = uiState.inferenceRestartState,
-                    motorsEnabled = motorsEnabled,
-                    inferenceReady = uiState.inferenceReady,
-                    onRestart = { viewModel.sendIntent(UiIntent.RestartInference) },
-                    modifier = Modifier.padding(top = 8.dp)
+                // ---- 左侧上部：姿态切换 ----
+                PostureSwitcher(
+                    currentPosture = uiState.posture,
+                    onPostureChanged = { posture ->
+                        viewModel.sendIntent(UiIntent.PostureChanged(posture))
+                    },
+                    enabled = !uiState.appBlocked,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 24.dp, top = 120.dp)
                 )
 
-                // 机器人 Lottie — 填满剩余空间
-                RobotViewer(
-                    modifier = Modifier.weight(1f)
+                // ---- 左下角：左摇杆圆盘（触屏 + 手柄双向） ----
+                JoystickDisc(
+                    stickX = { viewModel.sticks.leftX },
+                    stickY = { viewModel.sticks.leftY },
+                    onMove = { x, y -> viewModel.onJoystickTouchMove(x, y) },
+                    onRelease = { viewModel.onJoystickTouchRelease() },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 24.dp, bottom = 24.dp)
+                        .size(200.dp),
+                    label = "L",
+                    enabled = !uiState.appBlocked,
+                    onBlockedInteraction = { viewModel.onAppBlockedInteraction() }
+                )
+
+                // ---- 右侧上部：全部技能 ----
+                SideControlBar(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 16.dp, top = 120.dp),
+                    enabled = !uiState.appBlocked
+                )
+
+                // ---- 右下角：右摇杆圆盘 ----
+                JoystickDisc(
+                    stickX = { viewModel.sticks.rightX },
+                    stickY = { viewModel.sticks.rightY },
+                    onMove = { x, y -> viewModel.onRightJoystickTouchMove(x, y) },
+                    onRelease = { viewModel.onRightJoystickTouchRelease() },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 24.dp, bottom = 24.dp)
+                        .size(120.dp),
+                    label = "R",
+                    enabled = !uiState.appBlocked,
+                    onBlockedInteraction = { viewModel.onAppBlockedInteraction() }
+                )
+
+                // ---- 右下角：悬浮球 ----
+                FloatingBall(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 156.dp, bottom = 60.dp),
+                    onClick = { showCard = !showCard }
                 )
             }
-
-            // ---- 左侧上部：姿态切换 ----
-            PostureSwitcher(
-                currentPosture = uiState.posture,
-                onPostureChanged = { posture ->
-                    viewModel.sendIntent(UiIntent.PostureChanged(posture))
-                },
-                enabled = !uiState.appBlocked,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 24.dp, top = 120.dp)
-            )
-
-            // ---- 左下角：左摇杆圆盘（触屏 + 手柄双向） ----
-            JoystickDisc(
-                stickX = { viewModel.sticks.leftX },
-                stickY = { viewModel.sticks.leftY },
-                onMove = { x, y -> viewModel.onJoystickTouchMove(x, y) },
-                onRelease = { viewModel.onJoystickTouchRelease() },
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 24.dp, bottom = 24.dp)
-                    .size(200.dp),
-                label = "L",
-                enabled = !uiState.appBlocked,
-                onBlockedInteraction = { viewModel.onAppBlockedInteraction() }
-            )
-
-            // ---- 右侧上部：全部技能 ----
-            SideControlBar(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 16.dp, top = 120.dp),
-                enabled = !uiState.appBlocked
-            )
-
-            // ---- 右下角：右摇杆圆盘 ----
-            JoystickDisc(
-                stickX = { viewModel.sticks.rightX },
-                stickY = { viewModel.sticks.rightY },
-                onMove = { x, y -> viewModel.onRightJoystickTouchMove(x, y) },
-                onRelease = { viewModel.onRightJoystickTouchRelease() },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 24.dp, bottom = 24.dp)
-                    .size(120.dp),
-                label = "R",
-                enabled = !uiState.appBlocked,
-                onBlockedInteraction = { viewModel.onAppBlockedInteraction() }
-            )
-
-            // ---- 右下角：悬浮球 ----
-            FloatingBall(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 156.dp, bottom = 60.dp),
-                onClick = { showCard = !showCard }
-            )
 
             // ---- 设置面板（屏幕下半部分） ----
             if (showSettings) {
@@ -264,6 +269,11 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                     onScreenOffTimeoutChanged = { timeoutMs ->
                         viewModel.sendIntent(UiIntent.ScreenTimeoutChanged(timeoutMs))
                     },
+                    settingsInputEvents = viewModel.settingsInputEvents,
+                    onSettingsModalActiveChanged = { active ->
+                        viewModel.setSettingsModalActive(active)
+                    },
+                    onEstop = { viewModel.sendIntent(UiIntent.Estop) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 19.dp)

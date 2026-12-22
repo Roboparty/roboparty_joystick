@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
 
 /**
  * 屏幕设置
@@ -63,10 +64,16 @@ fun ScreenSettings(
             )
 
             SCREEN_TIMEOUT_OPTIONS.forEach { option ->
+                val itemId = "screen-timeout-${option.ms}"
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
+                        .settingsNavItem(
+                            id = itemId,
+                            shape = RoundedCornerShape(8.dp),
+                            onConfirm = { onTimeoutChanged(option.ms) }
+                        )
                         .clickable { onTimeoutChanged(option.ms) }
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,

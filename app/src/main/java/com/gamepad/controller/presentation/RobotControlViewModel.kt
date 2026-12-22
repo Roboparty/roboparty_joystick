@@ -23,6 +23,7 @@ import com.gamepad.controller.data.model.MotorStatusResponse
 import com.gamepad.controller.data.model.PublicAbout
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.model.enums.GamepadButton
+import com.gamepad.controller.data.model.packet.AxesState
 import com.gamepad.controller.data.model.packet.ControlPacket
 import com.gamepad.controller.data.network.GatewayLookup
 import com.gamepad.controller.data.service.GamepadInputManager
@@ -64,7 +65,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
@@ -128,6 +133,44 @@ class RobotControlViewModel @Inject constructor(
 
     private val _telemetry = MutableStateFlow(TelemetryState())
     val telemetry: StateFlow<TelemetryState> = _telemetry.asStateFlow()
+
+    // ==================== 设置页导航输入 ====================
+
+    /**
+     * 设置页打开期间的原始输入流。
+     *
+     * 此时设备输入只进 UI 导航层，不再进入 InputMerger 下发给机器人；
+     * 关闭设置页后要等摇杆回中才恢复设备控制。
+     */
+    private val _settingsInputEvents = MutableSharedFlow<RawInput>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val settingsInputEvents: SharedFlow<RawInput> = _settingsInputEvents.asSharedFlow()
+
+    private var settingsModalActive = false
+    private var suppressDeviceUntilRecenter = false
+    private var lastRawAxes: AxesState = AxesState.ZERO
+    private val deviceInputSourceIds = mutableSetOf<InputSourceId>()
+
+    fun setSettingsModalActive(active: Boolean) {
+        if (settingsModalActive == active) return
+        settingsModalActive = active
+        if (active) {
+            // 进入设置页立即把设备输入归零，避免残留摇杆/按键继续驱动机器人。
+            deviceInputSourceIds.forEach { inputMerger.drop(it) }
+            deviceInputSourceIds.clear()
+            suppressDeviceUntilRecenter = false
+            publishInput()
+        } else {
+            // 关闭时摇杆还推着就先屏蔽，等回中后的下一帧再恢复控制。
+            suppressDeviceUntilRecenter = !isAxesNeutral(lastRawAxes)
+        }
+    }
+
+    private fun isAxesNeutral(axes: AxesState): Boolean =
+        axes.lx == 0f && axes.ly == 0f && axes.rx == 0f && axes.ry == 0f &&
+            axes.lt <= AxesState.TRIGGER_EPSILON && axes.rt <= AxesState.TRIGGER_EPSILON
 
     /** 电机是否处于使能/运行态，只在重启推理的确认框里用；放在 UiState 外面免得 10Hz 重组整屏。 */
     private val _motorsEnabled = MutableStateFlow(false)
@@ -760,7 +803,20 @@ class RobotControlViewModel @Inject constructor(
     // ==================== Intent 处理 ====================
 
     private fun handleRawInput(input: RawInput) {
+        if (input.isAxisEvent) lastRawAxes = input.axes
+        if (settingsModalActive) {
+            _settingsInputEvents.tryEmit(input)
+            return
+        }
+        if (suppressDeviceUntilRecenter) {
+            if (input.isAxisEvent && isAxesNeutral(input.axes)) {
+                suppressDeviceUntilRecenter = false
+            } else {
+                return
+            }
+        }
         val id = InputSourceId.Device(input.deviceId)
+        deviceInputSourceIds.add(id)
         sticks.markInputSource(id)
         if (input.isAxisEvent) {
             inputMerger.writeAxes(id, input.axes)

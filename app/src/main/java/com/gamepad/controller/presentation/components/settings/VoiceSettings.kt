@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
 
 /**
  * 语音设置
@@ -57,6 +58,11 @@ fun VoiceSettings(modifier: Modifier = Modifier) {
                 .height(56.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color(0xFFF8F9FA))
+                .settingsNavItem(
+                    id = "voice-disable",
+                    shape = RoundedCornerShape(16.dp),
+                    onConfirm = { voiceDisabled = !voiceDisabled }
+                )
                 .padding(horizontal = 20.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -80,6 +86,7 @@ fun VoiceSettings(modifier: Modifier = Modifier) {
         if (!voiceDisabled) {
             // 交互语言
             SettingNavigationItem(
+                navId = "voice-language",
                 title = "交互语言",
                 value = "中文",
                 onClick = { /* TODO: 语言选择 */ }
@@ -87,6 +94,7 @@ fun VoiceSettings(modifier: Modifier = Modifier) {
 
             // 播报音色
             SettingNavigationItem(
+                navId = "voice-timbre",
                 title = "播报音色",
                 value = "默认女声",
                 onClick = { /* TODO: 音色选择 */ }
@@ -94,6 +102,7 @@ fun VoiceSettings(modifier: Modifier = Modifier) {
 
             // 聆听时长
             SettingNavigationItem(
+                navId = "voice-listen-duration",
                 title = "聆听时长",
                 value = "5秒",
                 onClick = { /* TODO: 时长设置 */ }
@@ -107,6 +116,7 @@ fun VoiceSettings(modifier: Modifier = Modifier) {
  */
 @Composable
 private fun SettingNavigationItem(
+    navId: String,
     title: String,
     value: String,
     onClick: () -> Unit
@@ -117,6 +127,11 @@ private fun SettingNavigationItem(
             .height(56.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(Color(0xFFF8F9FA))
+            .settingsNavItem(
+                id = navId,
+                shape = RoundedCornerShape(16.dp),
+                onConfirm = onClick
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 20.dp),
         horizontalArrangement = Arrangement.SpaceBetween,

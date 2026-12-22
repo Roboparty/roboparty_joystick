@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -56,6 +54,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavDialog
+import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
 
 /**
  * 网络设置内容
@@ -82,6 +82,23 @@ fun NetworkSettings(
         mutableStateOf(checkLocationPermission(context))
     }
 
+    val toggleWifi: () -> Unit = {
+        // Android 10+ 无法直接开关 WiFi，跳转系统设置面板
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val panelIntent = Intent(Settings.Panel.ACTION_WIFI)
+            context.startActivity(panelIntent)
+        } else {
+            @Suppress("DEPRECATION")
+            wifiManager.isWifiEnabled = !wifiEnabled
+        }
+    }
+
+    fun saveServerConfig() {
+        val port = editPort.toIntOrNull() ?: 9000
+        onServerConfigChanged(editHost, port)
+        showEditDialog = false
+    }
+
     // 位置权限请求
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -92,13 +109,27 @@ fun NetworkSettings(
                 currentSsid = ssid
                 availableNetworks = networks
             }
+            runCatching { wifiManager.startScan() }
         }
     }
 
-    // 刷新 WiFi 信息
-    fun refreshWifiState() {
+    val requestLocationPermission: () -> Unit = {
+        permissionLauncher.launch(
+            arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            )
+        )
+    }
+
+
+    // 刷新 WiFi 信息；只在显式请求（进入页面/系统广播）时触发一次扫描
+    fun refreshWifiState(requestScan: Boolean = false) {
         wifiEnabled = wifiManager.isWifiEnabled
         if (wifiEnabled && hasLocationPermission) {
+            if (requestScan) {
+                runCatching { wifiManager.startScan() }
+            }
             refreshWifiInfo(wifiManager, context) { ssid, networks ->
                 currentSsid = ssid
                 availableNetworks = networks
@@ -113,7 +144,7 @@ fun NetworkSettings(
     DisposableEffect(Unit) {
         val wifiStateReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                refreshWifiState()
+                refreshWifiState(requestScan = true)
             }
         }
         val scanResultReceiver = object : BroadcastReceiver() {
@@ -143,7 +174,7 @@ fun NetworkSettings(
                 )
             )
         } else {
-            refreshWifiState()
+            refreshWifiState(requestScan = true)
         }
 
         onDispose {
@@ -165,6 +196,11 @@ fun NetworkSettings(
                 .height(56.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color(0xFFF8F9FA))
+                .settingsNavItem(
+                    id = "network-wifi",
+                    shape = RoundedCornerShape(12.dp),
+                    onConfirm = toggleWifi
+                )
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -188,16 +224,7 @@ fun NetworkSettings(
             }
             Switch(
                 checked = wifiEnabled,
-                onCheckedChange = {
-                    // Android 10+ 无法直接开关 WiFi，跳转系统设置面板
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val panelIntent = Intent(Settings.Panel.ACTION_WIFI)
-                        context.startActivity(panelIntent)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        wifiManager.isWifiEnabled = !wifiEnabled
-                    }
-                },
+                onCheckedChange = { toggleWifi() },
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
                     checkedTrackColor = Color(0xFF2D7FF9)
@@ -212,6 +239,11 @@ fun NetworkSettings(
                 .height(56.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color(0xFFF8F9FA))
+                .settingsNavItem(
+                    id = "network-server",
+                    shape = RoundedCornerShape(12.dp),
+                    onConfirm = { showEditDialog = true }
+                )
                 .clickable { showEditDialog = true }
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -283,31 +315,32 @@ fun NetworkSettings(
                         .height(56.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFFF8F9FA))
-                        .clickable {
-                            permissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                )
-                            )
-                        }
+                        .settingsNavItem(
+                            id = "network-permission",
+                            shape = RoundedCornerShape(12.dp),
+                            onConfirm = requestLocationPermission
+                        )
+                        .clickable { requestLocationPermission() }
                         .padding(horizontal = 16.dp)
                 )
             } else {
-                // 可用网络列表
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+                // 可用网络列表（并入整页滚动，方便方向键滚屏）
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(availableNetworks) { network ->
+                    availableNetworks.forEach { network ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(56.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color(0xFFF8F9FA))
+                                .settingsNavItem(
+                                    id = "network-item-$network",
+                                    shape = RoundedCornerShape(12.dp),
+                                    onConfirm = { /* 点击连接需要系统 API，暂不实现 */ }
+                                )
                                 .clickable { /* 点击连接需要系统 API，暂不实现 */ }
                                 .padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -333,8 +366,12 @@ fun NetworkSettings(
 
     // 编辑服务器配置对话框
     if (showEditDialog) {
-        AlertDialog(
-            onDismissRequest = { showEditDialog = false },
+        SettingsNavDialog(
+            onConfirm = { saveServerConfig() },
+            onDismiss = { showEditDialog = false }
+        ) {
+            AlertDialog(
+                onDismissRequest = { showEditDialog = false },
             title = {
                 Text(
                     text = "服务器配置",
@@ -366,13 +403,7 @@ fun NetworkSettings(
                 }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        val port = editPort.toIntOrNull() ?: 9000
-                        onServerConfigChanged(editHost, port)
-                        showEditDialog = false
-                    }
-                ) {
+                TextButton(onClick = { saveServerConfig() }) {
                     Text("保存")
                 }
             },
@@ -383,7 +414,8 @@ fun NetworkSettings(
                     Text("取消")
                 }
             }
-        )
+            )
+        }
     }
 }
 
@@ -413,11 +445,7 @@ private fun refreshWifiInfo(
         null
     }
 
-    // 触发扫描并获取缓存结果
-    try {
-        wifiManager.startScan()
-    } catch (_: Exception) {}
-
+    // 只读缓存结果；扫描由进入页面/系统广播触发一次，不能在扫描结果广播里递归触发
     val networks = try {
         wifiManager.scanResults
             ?.filter { it.SSID.isNotBlank() && it.SSID != currentSsid }

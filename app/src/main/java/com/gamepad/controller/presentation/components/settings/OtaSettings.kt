@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.domain.model.OtaState
+import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
 
 /**
  * OTA 更新设置页面
@@ -91,7 +92,13 @@ fun OtaSettings(
             enabled = !otaState.isChecking && !otaState.isDownloading,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp),
+                .height(44.dp)
+                .settingsNavItem(
+                    id = "ota-check",
+                    shape = RoundedCornerShape(12.dp),
+                    enabled = !otaState.isChecking && !otaState.isDownloading,
+                    onConfirm = onCheckUpdate
+                ),
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = Color(0xFF2D7FF9)
@@ -247,7 +254,12 @@ private fun UpdateInfoCard(
                 onClick = onDownload,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp),
+                    .height(44.dp)
+                    .settingsNavItem(
+                        id = "ota-download",
+                        shape = RoundedCornerShape(12.dp),
+                        onConfirm = onDownload
+                    ),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF2D7FF9)
@@ -287,7 +299,12 @@ private fun UpdateInfoCard(
                 onClick = onInstall,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp),
+                    .height(44.dp)
+                    .settingsNavItem(
+                        id = "ota-install",
+                        shape = RoundedCornerShape(12.dp),
+                        onConfirm = onInstall
+                    ),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF4CAF50)

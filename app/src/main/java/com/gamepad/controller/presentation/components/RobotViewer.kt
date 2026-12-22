@@ -32,13 +32,17 @@ private const val TARGET_FPS = 30
  * 进度写成 State 且只在绘制阶段读取，所以推进动画不触发重组。
  */
 @Composable
-fun RobotViewer(modifier: Modifier = Modifier) {
+fun RobotViewer(
+    modifier: Modifier = Modifier,
+    playing: Boolean = true
+) {
     val composition by rememberLottieComposition(
         LottieCompositionSpec.Asset("anima_bot.json")
     )
     var progress by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(composition) {
+    LaunchedEffect(composition, playing) {
+        if (!playing) return@LaunchedEffect
         val comp = composition ?: return@LaunchedEffect
         val totalFrames = comp.durationFrames.toInt().coerceAtLeast(1)
         val stepNanos = 1_000_000_000L / TARGET_FPS

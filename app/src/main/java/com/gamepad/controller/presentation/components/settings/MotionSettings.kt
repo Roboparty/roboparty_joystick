@@ -30,6 +30,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gamepad.controller.presentation.components.settings.navigation.LocalSettingsNavController
+import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
+import kotlin.math.roundToInt
 
 /**
  * 运动设置
@@ -50,6 +53,19 @@ fun MotionSettings(
         softwareEstop = isEstopping
     }
 
+    val navController = LocalSettingsNavController.current
+
+    val setSoftwareEstop: (Boolean) -> Unit = { value ->
+        softwareEstop = value
+        onEstopChanged(value)
+    }
+    val adjustMaxSpeed: (Float) -> Unit = { delta ->
+        maxSpeed = ((maxSpeed + delta).coerceIn(0f, 1f) * 20f).roundToInt() / 20f
+    }
+    val adjustEstopResponse: (Float) -> Unit = { delta ->
+        estopResponseTime = ((estopResponseTime + delta).coerceIn(50f, 500f) / 50f).roundToInt() * 50f
+    }
+
     Column(
         modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(24.dp)
@@ -67,6 +83,11 @@ fun MotionSettings(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color(0xFFF8F9FA))
+                .settingsNavItem(
+                    id = "motion-max-speed-card",
+                    shape = RoundedCornerShape(16.dp),
+                    onConfirm = { navController?.startAdjusting("motion-max-speed") }
+                )
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -91,7 +112,15 @@ fun MotionSettings(
             Slider(
                 value = maxSpeed,
                 onValueChange = { maxSpeed = it },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .settingsNavItem(
+                        id = "motion-max-speed",
+                        shape = RoundedCornerShape(12.dp),
+                        focusable = false,
+                        onAdjustLeft = { adjustMaxSpeed(-0.05f) },
+                        onAdjustRight = { adjustMaxSpeed(0.05f) }
+                    ),
                 colors = SliderDefaults.colors(
                     thumbColor = Color(0xFF2D7FF9),
                     activeTrackColor = Color(0xFF2D7FF9)
@@ -110,6 +139,11 @@ fun MotionSettings(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color(0xFFF8F9FA))
+                .settingsNavItem(
+                    id = "motion-estop-time-card",
+                    shape = RoundedCornerShape(16.dp),
+                    onConfirm = { navController?.startAdjusting("motion-estop-time") }
+                )
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -136,7 +170,15 @@ fun MotionSettings(
                 onValueChange = { estopResponseTime = it },
                 valueRange = 50f..500f,
                 steps = 8,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .settingsNavItem(
+                        id = "motion-estop-time",
+                        shape = RoundedCornerShape(12.dp),
+                        focusable = false,
+                        onAdjustLeft = { adjustEstopResponse(-50f) },
+                        onAdjustRight = { adjustEstopResponse(50f) }
+                    ),
                 colors = SliderDefaults.colors(
                     thumbColor = Color(0xFF2D7FF9),
                     activeTrackColor = Color(0xFF2D7FF9)
@@ -159,7 +201,13 @@ fun MotionSettings(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .settingsNavItem(
+                        id = "motion-estop",
+                        shape = RoundedCornerShape(8.dp),
+                        onConfirm = { setSoftwareEstop(!softwareEstop) }
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -171,10 +219,7 @@ fun MotionSettings(
                 )
                 Switch(
                     checked = softwareEstop,
-                    onCheckedChange = {
-                        softwareEstop = it
-                        onEstopChanged(it)
-                    },
+                    onCheckedChange = { setSoftwareEstop(it) },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color.White,
                         checkedTrackColor = Color(0xFFEF4444)

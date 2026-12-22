@@ -35,6 +35,7 @@ import com.gamepad.controller.data.model.FullAbout
 import com.gamepad.controller.data.model.PublicAbout
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.domain.model.AboutState
+import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -43,7 +44,7 @@ import kotlinx.serialization.json.contentOrNull
  * 关于设备：App 版本、当前连接/方式、当前机器人真实信息。
  *
  * 已连接且认证成功时展示 /api/about 的完整信息；否则展示 /public/about
- * 的受限公开信息并明确标注“未经身份验证”。
+ * 的受限信息，标题仍为“机器人信息”，只提示配对后可查看完整信息。
  */
 @Composable
 fun AboutSettings(
@@ -74,6 +75,12 @@ fun AboutSettings(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
+                    .settingsNavItem(
+                        id = "about-refresh",
+                        shape = RoundedCornerShape(8.dp),
+                        enabled = !aboutState.isLoading,
+                        onConfirm = onRefresh
+                    )
                     .clickable(enabled = !aboutState.isLoading, onClick = onRefresh)
                     .padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -216,7 +223,7 @@ private fun FullAboutSections(full: FullAbout) {
 
 @Composable
 private fun PublicAboutSection(publicInfo: PublicAbout) {
-    AboutSection(title = "机器人公开信息（未配对，未经身份验证）", titleColor = Color(0xFFB26A00)) {
+    AboutSection(title = "机器人信息") {
         AboutRow("服务", publicInfo.server.ifBlank { "未知" })
         AboutDivider()
         AboutRow("服务版本", publicInfo.serverVersion.ifBlank { "未知" })
@@ -227,7 +234,7 @@ private fun PublicAboutSection(publicInfo: PublicAbout) {
         AboutDivider()
         AboutRow("能力", publicInfo.features.joinToString(", ").ifBlank { "未知" })
         Text(
-            text = "公开信息未经身份验证，仅用于未配对时查看；配对并连接后可查看完整信息。",
+            text = "配对后可查看完整信息",
             fontSize = 12.sp,
             color = Color(0xFFB26A00),
             modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)

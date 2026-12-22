@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 [cenliey]
+
+package com.gamepad.controller.presentation.components.settings.navigation
+
+import com.gamepad.controller.data.model.enums.GamepadButton
+import com.gamepad.controller.data.model.packet.AxesState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SettingsNavGestureTest {
+
+    @Test
+    fun `stick enters above threshold triggers once and repeats after delay`() {
+        val gesture = SettingsNavGesture()
+        val down = gesture.onAxes(AxesState(ly = -0.6f), nowMs = 1_000L)
+        assertEquals(listOf(NavGestureEvent.Direction(NavDirection.UP)), down)
+
+        // 推住未到延迟不重复
+        assertTrue(gesture.tick(1_300L).isEmpty())
+        assertEquals(
+            listOf(NavGestureEvent.Direction(NavDirection.UP)),
+            gesture.tick(1_400L)
+        )
+        // 后续每 150ms 一次
+        assertTrue(gesture.tick(1_500L).isEmpty())
+        assertEquals(
+            listOf(NavGestureEvent.Direction(NavDirection.UP)),
+            gesture.tick(1_550L)
+        )
+
+        // 回中停止
+        assertTrue(gesture.onAxes(AxesState.ZERO, 1_600L).isEmpty())
+        assertTrue(gesture.tick(2_000L).isEmpty())
+    }
+
+    @Test
+    fun `stick uses hysteresis on return`() {
+        val gesture = SettingsNavGesture()
+        gesture.onAxes(AxesState(lx = -0.6f), 0L)
+        // 0.4 在进入阈值以下、释放阈值以上：保持 LEFT，不重新触发
+        assertTrue(gesture.onAxes(AxesState(lx = -0.4f), 100L).isEmpty())
+        // 掉到 0.3 才释放
+        assertTrue(gesture.onAxes(AxesState(lx = -0.3f), 200L).isEmpty())
+        assertEquals(
+            listOf(NavGestureEvent.Direction(NavDirection.RIGHT)),
+            gesture.onAxes(AxesState(lx = 0.6f), 300L)
+        )
+    }
+
+    @Test
+    fun `dpad triggers immediately and repeats while held`() {
+        val gesture = SettingsNavGesture()
+        assertEquals(
+            listOf(NavGestureEvent.Direction(NavDirection.DOWN)),
+            gesture.onButton(GamepadButton.DPAD_DOWN, isDown = true, nowMs = 0L)
+        )
+        assertTrue(gesture.tick(399L).isEmpty())
+        assertEquals(
+            listOf(NavGestureEvent.Direction(NavDirection.DOWN)),
+            gesture.tick(400L)
+        )
+        assertTrue(gesture.onButton(GamepadButton.DPAD_DOWN, isDown = false, nowMs = 450L).isEmpty())
+        assertTrue(gesture.tick(1_000L).isEmpty())
+    }
+
+    @Test
+    fun `A and B fire on release`() {
+        val gesture = SettingsNavGesture()
+        assertTrue(gesture.onButton(GamepadButton.A, isDown = true, nowMs = 0L).isEmpty())
+        assertEquals(
+            listOf(NavGestureEvent.Confirm),
+            gesture.onButton(GamepadButton.A, isDown = false, nowMs = 100L)
+        )
+        assertTrue(gesture.onButton(GamepadButton.B, isDown = true, nowMs = 200L).isEmpty())
+        assertEquals(
+            listOf(NavGestureEvent.Back),
+            gesture.onButton(GamepadButton.B, isDown = false, nowMs = 300L)
+        )
+    }
+
+    @Test
+    fun `simultaneous A plus B triggers estop and swallows single key actions`() {
+        val gesture = SettingsNavGesture()
+        assertTrue(gesture.onButton(GamepadButton.A, isDown = true, nowMs = 0L).isEmpty())
+        assertEquals(
+            listOf(NavGestureEvent.Estop),
+            gesture.onButton(GamepadButton.B, isDown = true, nowMs = 50L)
+        )
+        assertTrue(gesture.onButton(GamepadButton.A, isDown = false, nowMs = 100L).isEmpty())
+        assertTrue(gesture.onButton(GamepadButton.B, isDown = false, nowMs = 150L).isEmpty())
+
+        // 两个键都松开后恢复正常
+        assertTrue(gesture.onButton(GamepadButton.A, isDown = true, nowMs = 200L).isEmpty())
+        assertEquals(
+            listOf(NavGestureEvent.Confirm),
+            gesture.onButton(GamepadButton.A, isDown = false, nowMs = 250L)
+        )
+    }
+
+    @Test
+    fun `sequential A then B does not trigger estop`() {
+        val gesture = SettingsNavGesture()
+        gesture.onButton(GamepadButton.A, isDown = true, nowMs = 0L)
+        gesture.onButton(GamepadButton.A, isDown = false, nowMs = 50L)
+        gesture.onButton(GamepadButton.B, isDown = true, nowMs = 100L)
+        assertEquals(
+            listOf(NavGestureEvent.Back),
+            gesture.onButton(GamepadButton.B, isDown = false, nowMs = 150L)
+        )
+    }
+}

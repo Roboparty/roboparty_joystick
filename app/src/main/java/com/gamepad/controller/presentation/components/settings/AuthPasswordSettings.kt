@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -22,9 +23,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -33,6 +40,9 @@ import androidx.compose.ui.unit.sp
 import com.gamepad.controller.data.auth.AppKeyStore
 import com.gamepad.controller.data.auth.RobotBindingStore
 import com.gamepad.controller.di.SettingsEntryPoint
+import com.gamepad.controller.presentation.components.settings.navigation.LocalSettingsNavController
+import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavDialog
+import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.launch
 
@@ -41,6 +51,7 @@ import kotlinx.coroutines.launch
  *
  * 密钥由 Android Keystore 加密保存；未设置时认证失败（fail-closed）。
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AuthPasswordSettings(modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -57,6 +68,40 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
     var pairStatus by remember { mutableStateOf("") }
     var appKeyId by remember { mutableStateOf(appKeyStore.appKeyId()) }
     var showClearBindingDialog by remember { mutableStateOf(false) }
+    val pairUriFocusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val navController = LocalSettingsNavController.current
+    val pairCanSubmit = pairUri.startsWith("roboparty://pair?data=")
+
+    val pairOnClick: () -> Unit = {
+        scope.launch {
+            pairStatus = "配对中..."
+            try {
+                val outcome = pairingUseCase.pair(pairUri)
+                appKeyId = outcome.appKeyId
+                binding = bindingStore.load()
+                pairStatus = if (outcome.replaced > 0) {
+                    "配对成功；已解除 ${outcome.replaced} 台旧设备绑定"
+                } else {
+                    "配对成功"
+                }
+                pairUri = ""
+            } catch (e: Exception) {
+                pairStatus = "配对失败: ${e.message}"
+            }
+        }
+    }
+    val clearKeyOnClick: () -> Unit = {
+        appKeyStore.clear()
+        appKeyId = ""
+        pairStatus = "已清除本机 App 密钥（服务端记录需在板端 revoke）"
+    }
+    val clearBinding: () -> Unit = {
+        bindingStore.clear()
+        binding = null
+        showClearBindingDialog = false
+    }
 
     val scanLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -69,6 +114,17 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
             } else if (scanned.isNotBlank()) {
                 pairStatus = "二维码不是 RoboParty 配对 URI"
             }
+        }
+    }
+
+    val scanOnClick: () -> Unit = {
+        val intent = Intent("com.google.zxing.client.android.SCAN").apply {
+            putExtra("SCAN_MODE", "QR_CODE_MODE")
+        }
+        try {
+            scanLauncher.launch(intent)
+        } catch (e: Exception) {
+            pairStatus = "未找到二维码扫描器，请手动粘贴配对 URI"
         }
     }
 
@@ -108,44 +164,48 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                 keyboardType = KeyboardType.Uri
             ),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(pairUriFocusRequester)
+                .onFocusChanged { state ->
+                    if (!state.isFocused) navController?.clearEditing("auth-pair-uri")
+                }
+                .settingsNavItem(
+                    id = "auth-pair-uri",
+                    shape = RoundedCornerShape(8.dp),
+                    onEditStart = {
+                        pairUriFocusRequester.requestFocus()
+                        keyboard?.show()
+                    },
+                    onEditEnd = {
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                    }
+                )
         )
         OutlinedButton(
-            onClick = {
-                scope.launch {
-                    pairStatus = "配对中..."
-                    try {
-                        val outcome = pairingUseCase.pair(pairUri)
-                        appKeyId = outcome.appKeyId
-                        binding = bindingStore.load()
-                        pairStatus = if (outcome.replaced > 0) {
-                            "配对成功；已解除 ${outcome.replaced} 台旧设备绑定"
-                        } else {
-                            "配对成功"
-                        }
-                        pairUri = ""
-                    } catch (e: Exception) {
-                        pairStatus = "配对失败: ${e.message}"
-                    }
-                }
-            },
-            enabled = pairUri.startsWith("roboparty://pair?data="),
-            modifier = Modifier.fillMaxWidth()
+            onClick = pairOnClick,
+            enabled = pairCanSubmit,
+            modifier = Modifier
+                .fillMaxWidth()
+                .settingsNavItem(
+                    id = "auth-pair",
+                    shape = RoundedCornerShape(20.dp),
+                    enabled = pairCanSubmit,
+                    onConfirm = pairOnClick
+                )
         ) {
             Text("使用配对 URI 配对")
         }
         OutlinedButton(
-            onClick = {
-                val intent = Intent("com.google.zxing.client.android.SCAN").apply {
-                    putExtra("SCAN_MODE", "QR_CODE_MODE")
-                }
-                try {
-                    scanLauncher.launch(intent)
-                } catch (e: Exception) {
-                    pairStatus = "未找到二维码扫描器，请手动粘贴配对 URI"
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
+            onClick = scanOnClick,
+            modifier = Modifier
+                .fillMaxWidth()
+                .settingsNavItem(
+                    id = "auth-scan",
+                    shape = RoundedCornerShape(20.dp),
+                    onConfirm = scanOnClick
+                )
         ) {
             Text("扫描配对二维码")
         }
@@ -155,12 +215,14 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
         if (appKeyId.isNotEmpty()) {
             Text("appKeyId: $appKeyId", fontSize = 12.sp, color = Color(0xFF666666))
             OutlinedButton(
-                onClick = {
-                    appKeyStore.clear()
-                    appKeyId = ""
-                    pairStatus = "已清除本机 App 密钥（服务端记录需在板端 revoke）"
-                },
-                modifier = Modifier.fillMaxWidth()
+                onClick = clearKeyOnClick,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .settingsNavItem(
+                        id = "auth-clear-key",
+                        shape = RoundedCornerShape(20.dp),
+                        onConfirm = clearKeyOnClick
+                    )
             ) {
                 Text("清除 App 配对密钥")
             }
@@ -183,7 +245,13 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
         if (binding != null) {
             OutlinedButton(
                 onClick = { showClearBindingDialog = true },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .settingsNavItem(
+                        id = "auth-clear-binding",
+                        shape = RoundedCornerShape(20.dp),
+                        onConfirm = { showClearBindingDialog = true }
+                    )
             ) {
                 Text("清除机器人绑定（换板/重新配对）")
             }
@@ -199,20 +267,21 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
     }
 
     if (showClearBindingDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearBindingDialog = false },
-            title = { Text("清除机器人绑定？") },
-            text = { Text("下次连接需要在机器人侧重新生成配对 URI。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    bindingStore.clear()
-                    binding = null
-                    showClearBindingDialog = false
-                }) { Text("清除") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearBindingDialog = false }) { Text("取消") }
-            }
-        )
+        SettingsNavDialog(
+            onConfirm = clearBinding,
+            onDismiss = { showClearBindingDialog = false }
+        ) {
+            AlertDialog(
+                onDismissRequest = { showClearBindingDialog = false },
+                title = { Text("清除机器人绑定？") },
+                text = { Text("下次连接需要在机器人侧重新生成配对 URI。") },
+                confirmButton = {
+                    TextButton(onClick = clearBinding) { Text("清除") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearBindingDialog = false }) { Text("取消") }
+                }
+            )
+        }
     }
 }
