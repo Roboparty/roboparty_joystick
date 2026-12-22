@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 [cenliey]
+
+package com.gamepad.controller.data.auth
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PairingSessionCoordinatorTest {
+
+    private fun session(id: String = "s1") = PairingSessionInfo(
+        sessionId = id,
+        method = "color",
+        owner = PairingOwner.UI,
+        ttl = 60,
+        expiresAt = 123L,
+        timing = PairTiming(),
+        startedAtMs = 10L
+    )
+
+    @Test
+    fun `mutual exclusion rejects second operation regardless of owner`() {
+        val coordinator = PairingSessionCoordinator(clock = { 10L })
+        assertTrue(coordinator.tryBegin(PairingOwner.COMMAND, "pair-start"))
+        assertTrue(coordinator.isBusy())
+        assertFalse(coordinator.tryBegin(PairingOwner.UI, "pair-color-start"))
+        assertEquals("pair-start", coordinator.snapshot().busy?.operation)
+        assertEquals(PairingOwner.COMMAND, coordinator.snapshot().busy?.owner)
+
+        coordinator.finish()
+        assertFalse(coordinator.isBusy())
+        assertTrue(coordinator.tryBegin(PairingOwner.UI, "pair-color-start"))
+    }
+
+    @Test
+    fun `active session blocks new pairing but allows session-scoped operations`() {
+        val coordinator = PairingSessionCoordinator(clock = { 10L })
+        coordinator.bindSession(session("s1"))
+        assertFalse(coordinator.tryBegin(PairingOwner.UI, "pair-color-start"))
+        assertTrue(
+            coordinator.tryBegin(
+                PairingOwner.UI,
+                "pair-color-submit",
+                allowActiveSession = true
+            )
+        )
+        coordinator.finish()
+        assertNotNull(coordinator.activeSession())
+        assertEquals("s1", coordinator.activeSession()?.sessionId)
+    }
+
+    @Test
+    fun `session clear and result publishing are shared`() {
+        val coordinator = PairingSessionCoordinator(clock = { 10L })
+        coordinator.bindSession(session("s1"))
+        coordinator.clearSession("other")
+        assertEquals("s1", coordinator.activeSession()?.sessionId)
+        coordinator.clearSession("s1")
+        assertNull(coordinator.activeSession())
+
+        val result = PairingOperationResult(
+            ok = true,
+            source = PairingOwner.UI,
+            message = "paired",
+            serial = "SN-1",
+            atMs = 12L
+        )
+        coordinator.publishResult(result)
+        assertEquals(result, coordinator.lastResult())
+        coordinator.clearResult()
+        assertNull(coordinator.lastResult())
+    }
+}

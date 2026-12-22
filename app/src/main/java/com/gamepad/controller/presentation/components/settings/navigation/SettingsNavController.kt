@@ -25,10 +25,11 @@ import androidx.compose.ui.unit.dp
 /** 设置页当前焦点所在区域。 */
 enum class SettingsPane { SIDEBAR, CONTENT }
 
-/** 弹窗打开期间接管 A/B 两个键。 */
+/** 弹窗打开期间接管 A/B 两个键；需要内部方向导航的弹窗可覆写 [onDirection]。 */
 interface SettingsNavDialogHandler {
     fun confirm()
     fun dismiss()
+    fun onDirection(direction: NavDirection): Boolean = false
 }
 
 private class SettingsNavItem(val id: String) {
@@ -70,6 +71,10 @@ class SettingsNavController {
     var registryVersion by mutableIntStateOf(0)
         private set
 
+    /** 可方向导航弹窗内的当前焦点控件 id。 */
+    var dialogFocusedId by mutableStateOf<String?>(null)
+        private set
+
     var navItemCount: Int = 0
 
     /** 给内容区滚动一步（±50% 视口高度），由 SettingsPanel 注入。 */
@@ -80,6 +85,7 @@ class SettingsNavController {
 
     private var viewportBounds: Rect? = null
     private val items = mutableMapOf<String, SettingsNavItem>()
+    private val dialogItems = mutableMapOf<String, SettingsNavItem>()
     private val dialogs = ArrayDeque<SettingsNavDialogHandler>()
 
     // ==================== 左侧导航 ====================
@@ -178,6 +184,95 @@ class SettingsNavController {
 
     fun popDialog(handler: SettingsNavDialogHandler) {
         dialogs.remove(handler)
+        if (dialogs.isEmpty()) dialogFocusedId = null
+    }
+
+    // ==================== 弹窗内容注册 ====================
+
+    fun registerDialogItem(id: String) {
+        if (dialogItems.containsKey(id)) return
+        dialogItems[id] = SettingsNavItem(id)
+        registryVersion++
+    }
+
+    fun updateDialogItemBounds(id: String, bounds: Rect) {
+        val item = dialogItems[id] ?: SettingsNavItem(id).also { dialogItems[id] = it }
+        item.bounds = bounds
+        revalidateDialogFocus()
+    }
+
+    fun updateDialogItem(
+        id: String,
+        enabled: Boolean,
+        confirm: (() -> Unit)?,
+        adjustLeft: (() -> Unit)? = null,
+        adjustRight: (() -> Unit)? = null,
+        editStart: (() -> Unit)? = null,
+        editEnd: (() -> Unit)? = null,
+        focusable: Boolean = enabled
+    ) {
+        val item = dialogItems[id] ?: SettingsNavItem(id).also { dialogItems[id] = it }
+        val changed = item.enabled != enabled || item.focusable != focusable
+        item.enabled = enabled
+        item.focusable = focusable
+        item.confirm = confirm
+        item.adjustLeft = adjustLeft
+        item.adjustRight = adjustRight
+        item.editStart = editStart
+        item.editEnd = editEnd
+        if (changed) registryVersion++
+        revalidateDialogFocus()
+    }
+
+    fun unregisterDialogItem(id: String) {
+        dialogItems.remove(id) ?: return
+        if (dialogFocusedId == id) dialogFocusedId = null
+        registryVersion++
+        revalidateDialogFocus()
+    }
+
+    fun navigateDialog(direction: NavDirection) {
+        val enabled = dialogEnabledItemsSorted()
+        if (enabled.isEmpty()) {
+            dialogFocusedId = null
+            return
+        }
+        val currentIndex = enabled.indexOfFirst { it.id == dialogFocusedId }
+        if (currentIndex == -1) {
+            dialogFocusedId = enabled.first().id
+            return
+        }
+        val delta = when (direction) {
+            NavDirection.UP, NavDirection.LEFT -> -1
+            NavDirection.DOWN, NavDirection.RIGHT -> 1
+        }
+        dialogFocusedId = enabled[(currentIndex + delta).coerceIn(0, enabled.lastIndex)].id
+    }
+
+    fun confirmDialogItem(): Boolean {
+        val item = dialogFocusedId?.let { dialogItems[it] }?.takeIf { it.enabled } ?: return false
+        val confirm = item.confirm ?: return false
+        confirm.invoke()
+        return true
+    }
+
+    private fun revalidateDialogFocus() {
+        val enabled = dialogEnabledItemsSorted()
+        val focused = dialogFocusedId?.let { dialogItems[it] }
+            ?.takeIf { it.enabled && it.focusable && isMeasured(it) }
+        if (focused == null) {
+            dialogFocusedId = enabled.firstOrNull()?.id
+        }
+    }
+
+    private fun dialogEnabledItemsSorted(): List<SettingsNavItem> =
+        dialogItems.values
+            .filter { it.enabled && it.focusable && isMeasured(it) }
+            .sortedBy { it.bounds!!.top }
+
+    private fun isMeasured(item: SettingsNavItem): Boolean {
+        val bounds = item.bounds ?: return false
+        return bounds.width > 0f && bounds.height > 0f
     }
 
     /** 输入框因触屏等原因失焦时，退出编辑态，避免方向键被一直吞掉。 */
@@ -224,7 +319,11 @@ class SettingsNavController {
     }
 
     private fun onDirection(direction: NavDirection) {
-        if (dialogs.isNotEmpty() || editingId != null) return
+        dialogs.lastOrNull()?.let { handler ->
+            handler.onDirection(direction)
+            return
+        }
+        if (editingId != null) return
         if (adjustingId != null) {
             val item = items[adjustingId] ?: run { adjustingId = null; return }
             if (!item.enabled) {
@@ -386,7 +485,8 @@ fun Modifier.settingsNavItem(
     onAdjustLeft: (() -> Unit)? = null,
     onAdjustRight: (() -> Unit)? = null,
     onEditStart: (() -> Unit)? = null,
-    onEditEnd: (() -> Unit)? = null
+    onEditEnd: (() -> Unit)? = null,
+    inDialog: Boolean = false
 ): Modifier {
     val controller = LocalSettingsNavController.current ?: return this
 
@@ -398,29 +498,51 @@ fun Modifier.settingsNavItem(
     val currentEditStart by rememberUpdatedState(onEditStart)
     val currentEditEnd by rememberUpdatedState(onEditEnd)
 
-    DisposableEffect(controller, id) {
-        controller.registerItem(id)
-        onDispose { controller.unregisterItem(id) }
+    DisposableEffect(controller, id, inDialog) {
+        if (inDialog) controller.registerDialogItem(id) else controller.registerItem(id)
+        onDispose {
+            if (inDialog) controller.unregisterDialogItem(id) else controller.unregisterItem(id)
+        }
     }
     SideEffect {
-        controller.updateItem(
-            id = id,
-            enabled = currentEnabled,
-            confirm = currentConfirm,
-            adjustLeft = currentAdjustLeft,
-            adjustRight = currentAdjustRight,
-            editStart = currentEditStart,
-            editEnd = currentEditEnd,
-            focusable = currentFocusable
-        )
+        if (inDialog) {
+            controller.updateDialogItem(
+                id = id,
+                enabled = currentEnabled,
+                confirm = currentConfirm,
+                adjustLeft = currentAdjustLeft,
+                adjustRight = currentAdjustRight,
+                editStart = currentEditStart,
+                editEnd = currentEditEnd,
+                focusable = currentFocusable
+            )
+        } else {
+            controller.updateItem(
+                id = id,
+                enabled = currentEnabled,
+                confirm = currentConfirm,
+                adjustLeft = currentAdjustLeft,
+                adjustRight = currentAdjustRight,
+                editStart = currentEditStart,
+                editEnd = currentEditEnd,
+                focusable = currentFocusable
+            )
+        }
     }
 
-    val focused = controller.pane == SettingsPane.CONTENT && controller.focusedContentId == id &&
-        controller.adjustingId == null
-    val adjustingControl = controller.pane == SettingsPane.CONTENT &&
+    val focused = if (inDialog) {
+        controller.dialogFocusedId == id
+    } else {
+        controller.pane == SettingsPane.CONTENT && controller.focusedContentId == id &&
+            controller.adjustingId == null
+    }
+    val adjustingControl = !inDialog && controller.pane == SettingsPane.CONTENT &&
         controller.adjustingId == id
     return this
-        .onGloballyPositioned { controller.updateItemBounds(id, it.boundsInWindow()) }
+        .onGloballyPositioned {
+            if (inDialog) controller.updateDialogItemBounds(id, it.boundsInWindow())
+            else controller.updateItemBounds(id, it.boundsInWindow())
+        }
         .then(
             if (focused || adjustingControl) {
                 Modifier.border(2.dp, Color(0xFF2D7FF9), shape)
@@ -430,22 +552,32 @@ fun Modifier.settingsNavItem(
         )
 }
 
-/** 弹窗打开期间让 A=确认、B=取消，并忽略底层页面的方向导航。 */
+/**
+ * 弹窗打开期间让 A=确认、B=取消，并忽略底层页面的方向导航。
+ * [navigateDirections] 为 true 时把方向键交给弹窗内的可聚焦项。
+ */
 @Composable
 fun SettingsNavDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    navigateDirections: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val controller = LocalSettingsNavController.current
     val currentConfirm by rememberUpdatedState(onConfirm)
     val currentDismiss by rememberUpdatedState(onDismiss)
+    val currentNavigateDirections by rememberUpdatedState(navigateDirections)
 
     if (controller != null) {
         DisposableEffect(controller) {
             val handler = object : SettingsNavDialogHandler {
                 override fun confirm() = currentConfirm()
                 override fun dismiss() = currentDismiss()
+                override fun onDirection(direction: NavDirection): Boolean {
+                    if (!currentNavigateDirections) return false
+                    controller.navigateDialog(direction)
+                    return true
+                }
             }
             controller.pushDialog(handler)
             onDispose { controller.popDialog(handler) }

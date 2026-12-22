@@ -4,6 +4,7 @@
 package com.gamepad.controller.di
 
 import android.content.Context
+import com.gamepad.controller.data.auth.PairingSessionCoordinator
 import com.gamepad.controller.data.config.ConnectionConfig
 import dagger.Module
 import dagger.Provides
@@ -24,6 +25,11 @@ object AppModule {
     fun provideAppScope(): CoroutineScope {
         return CoroutineScope(SupervisorJob() + Dispatchers.Default)
     }
+
+    @Provides
+    @Singleton
+    fun providePairingSessionCoordinator(): PairingSessionCoordinator =
+        PairingSessionCoordinator()
 
     @Provides
     @Singleton
