@@ -395,17 +395,76 @@ class PairingCommandHandlerTest {
     }
 
     @Test
-    fun `color cancel can cancel a ui-owned color session but submit cannot`() {
+    fun `ui-owned color session allows replay and cancel but submit is rejected`() {
         val h = harness()
         h.coordinator.bindSession(sessionInfo("ui-s", "color", PairingOwner.UI))
         assertEquals(CommandReply.BUSY, h.run("pair color start").code)
         assertEquals(CommandReply.BAD_ARGS, h.run("pair color submit RYBG").code)
-        assertEquals(CommandReply.BAD_ARGS, h.run("pair color replay").code)
+
+        val replay = h.run("pair color replay")
+        assertEquals(CommandReply.OK, replay.code)
+        val replayed = h.run("pair status")
+        assertEquals(CommandReply.OK, replayed.code)
+        assertTrue(replayed.body.contains("replayed session=ui-s"))
+        assertEquals("ui-s", h.coordinator.activeSession()?.sessionId)
 
         val cancel = h.run("pair color cancel")
         assertEquals(CommandReply.OK, cancel.code)
         assertNull(h.coordinator.activeSession())
         assertTrue(h.backend.calls.contains("color-cancel:ui-s"))
+    }
+
+    @Test
+    fun `expired active session no longer blocks starts or management commands`() {
+        val h = harness()
+        h.backend.bindingList = mutableListOf(binding("SN-1"))
+        assertEquals(CommandReply.OK, h.run("pair color start").code)
+        assertEquals("color-s1", h.coordinator.activeSession()?.sessionId)
+
+        now += 60_000L
+        assertNull(h.coordinator.activeSession())
+        val codeStart = h.run("pair start")
+        assertEquals(CommandReply.OK, codeStart.code)
+        assertEquals("code-s1", h.coordinator.activeSession()?.sessionId)
+
+        now += 60_000L
+        val colorStart = h.run("pair color start")
+        assertEquals(CommandReply.OK, colorStart.code)
+        assertEquals("color-s1", h.coordinator.activeSession()?.sessionId)
+
+        now += 60_000L
+        assertNull(h.coordinator.activeSession())
+        assertEquals(CommandReply.OK, h.run("pair robots").code)
+        assertEquals(CommandReply.OK, h.run("pair devices").code)
+    }
+
+    @Test
+    fun `management commands allow idle active session but still reject busy task`() {
+        val h = harness()
+        h.backend.bindingList = mutableListOf(binding("SN-1"))
+        h.coordinator.bindSession(sessionInfo("ui-s", "color", PairingOwner.UI))
+
+        assertEquals(CommandReply.OK, h.run("pair robots").code)
+        assertEquals(CommandReply.OK, h.run("pair select SN-1").code)
+        assertEquals(CommandReply.OK, h.run("pair devices").code)
+        assertEquals(CommandReply.OK, h.run("pair revoke other-key").code)
+        assertEquals(CommandReply.OK, h.run("pair unbind SN-1").code)
+        assertEquals("ui-s", h.coordinator.activeSession()?.sessionId)
+
+        h.backend.bindingList = mutableListOf(binding("SN-1"))
+        assertTrue(
+            h.coordinator.tryBegin(
+                PairingOwner.UI,
+                "pair-color-submit",
+                allowActiveSession = true
+            )
+        )
+        assertEquals(CommandReply.BUSY, h.run("pair robots").code)
+        assertEquals(CommandReply.BUSY, h.run("pair select SN-1").code)
+        assertEquals(CommandReply.BUSY, h.run("pair unbind SN-1").code)
+        assertEquals(CommandReply.BUSY, h.run("pair devices").code)
+        assertEquals(CommandReply.BUSY, h.run("pair revoke other-key").code)
+        h.coordinator.finish()
     }
 
     @Test

@@ -350,7 +350,7 @@ class PairingCommandHandler internal constructor(
 
     private fun pairColorReplay(): CommandReply {
         if (coordinator.isBusy()) return busyReply()
-        val active = currentColorSession(requireCommandOwned = true)
+        val active = currentColorSession(requireCommandOwned = false)
         return launchPairingJob(
             job = "pair-color-replay",
             allowActiveSession = true,
@@ -444,7 +444,9 @@ class PairingCommandHandler internal constructor(
     // ==================== 机器人/设备管理 ====================
 
     private fun runImmediate(job: String, action: () -> CommandReply): CommandReply {
-        if (!coordinator.tryBegin(PairingOwner.COMMAND, job)) return busyReply()
+        if (!coordinator.tryBegin(PairingOwner.COMMAND, job, allowActiveSession = true)) {
+            return busyReply()
+        }
         return try {
             action()
         } finally {
@@ -513,6 +515,7 @@ class PairingCommandHandler internal constructor(
         val target = resolveRobotBinding(args.flag("robot"))
         return launchPairingJob(
             job = "pair-devices",
+            allowActiveSession = true,
             failurePrefix = "pair-devices failed",
             cancelMessage = "pair-devices cancelled"
         ) {
@@ -545,6 +548,7 @@ class PairingCommandHandler internal constructor(
         val target = resolveRobotBinding(args.flag("robot"))
         return launchPairingJob(
             job = "pair-revoke",
+            allowActiveSession = true,
             failurePrefix = "pair-revoke failed",
             cancelMessage = "pair-revoke cancelled"
         ) {

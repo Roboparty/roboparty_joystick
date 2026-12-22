@@ -94,26 +94,39 @@ class PairingSessionCoordinator internal constructor(
     private val _state = MutableStateFlow(PairingCoordinatorState())
     val state: StateFlow<PairingCoordinatorState> = _state.asStateFlow()
 
-    fun snapshot(): PairingCoordinatorState = _state.value
+    private fun PairingSessionInfo.isExpired(nowMs: Long): Boolean =
+        nowMs >= startedAtMs + ttl.coerceAtLeast(1) * 1000L
 
-    fun isBusy(): Boolean = _state.value.isBusy
+    /** 读取前先丢弃已过期的活动会话，避免过期 TTL 永久阻塞后续任务。 */
+    private fun currentLocked(): PairingCoordinatorState {
+        val current = _state.value
+        val session = current.activeSession
+        if (session == null || !session.isExpired(clock())) return current
+        val updated = current.copy(activeSession = null)
+        _state.value = updated
+        return updated
+    }
 
-    fun activeSession(): PairingSessionInfo? = _state.value.activeSession
+    fun snapshot(): PairingCoordinatorState = synchronized(lock) { currentLocked() }
 
-    fun lastResult(): PairingOperationResult? = _state.value.lastResult
+    fun isBusy(): Boolean = snapshot().isBusy
+
+    fun activeSession(): PairingSessionInfo? = snapshot().activeSession
+
+    fun lastResult(): PairingOperationResult? = snapshot().lastResult
 
     /**
      * 尝试占用互斥忙碌位。
      *
-     * `allowActiveSession = true` 用于提交/重播/取消等已有活动会话的辅助操作；
-     * 新发起配对和设备管理默认要求当前没有活动会话。
+     * `allowActiveSession = true` 用于提交/重播/取消等已有活动会话的辅助操作，
+     * 以及只受忙碌任务阻塞的设备管理命令；新发起配对默认要求当前没有活动会话。
      */
     fun tryBegin(
         owner: PairingOwner,
         operation: String,
         allowActiveSession: Boolean = false
     ): Boolean = synchronized(lock) {
-        val current = _state.value
+        val current = currentLocked()
         if (current.busy != null) return false
         if (!allowActiveSession && current.activeSession != null) return false
         _state.value = current.copy(busy = PairingBusyInfo(owner, operation, clock()))
@@ -121,25 +134,29 @@ class PairingSessionCoordinator internal constructor(
     }
 
     fun bindSession(session: PairingSessionInfo) = synchronized(lock) {
-        _state.value = _state.value.copy(activeSession = session)
+        val current = currentLocked()
+        _state.value = current.copy(activeSession = session)
     }
 
     fun clearSession(sessionId: String? = null) = synchronized(lock) {
-        val current = _state.value
+        val current = currentLocked()
         if (sessionId == null || current.activeSession?.sessionId == sessionId) {
             _state.value = current.copy(activeSession = null)
         }
     }
 
     fun publishResult(result: PairingOperationResult) = synchronized(lock) {
-        _state.value = _state.value.copy(lastResult = result)
+        val current = currentLocked()
+        _state.value = current.copy(lastResult = result)
     }
 
     fun clearResult() = synchronized(lock) {
-        _state.value = _state.value.copy(lastResult = null)
+        val current = currentLocked()
+        _state.value = current.copy(lastResult = null)
     }
 
     fun finish() = synchronized(lock) {
-        _state.value = _state.value.copy(busy = null)
+        val current = currentLocked()
+        _state.value = current.copy(busy = null)
     }
 }
