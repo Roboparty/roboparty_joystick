@@ -60,6 +60,10 @@ import okio.ByteString.Companion.toByteString
 import roboparty.v1.Auth.StopAck
 import roboparty.v1.EnvelopeOuterClass.Envelope
 import roboparty.v1.Responses.ConnResponse
+import roboparty.v1.Skill.SkillCatalog
+import roboparty.v1.Skill.SkillCommandResult
+import roboparty.v1.Skill.SkillEvent
+import roboparty.v1.Skill.SkillState
 import roboparty.v1.Status.Notice
 import roboparty.v1.Status.RobotStatus
 import roboparty.v1.Status.RouteState
@@ -73,8 +77,8 @@ import javax.net.ssl.TrustManager
 /**
  * 控制通道（rp_server /ws），支持 WSS + SPKI pin。
  *
- * 控制帧与遥测走 protobuf 二进制帧；认证、续期、租约、心跳、技能动作仍走
- * JSON 文本帧——这些消息低频且服务器契约里本就如此。
+ * 控制帧、遥测与技能目录/状态/命令走 protobuf 二进制帧；认证、续期、租约、
+ * 心跳仍走 JSON 文本帧——这些消息低频且服务器契约里本就如此。
  *
  * 认证：App 私钥（Keystore, EC P-256）对 `<appKeyId>:<challenge>` 做
  * SHA256withECDSA；服务端验签后下发 JWT。传输安全完全交给 TLS，不手搓加密。
@@ -129,6 +133,10 @@ class WssControlChannel(
     private val noticeHistory = NoticeHistory()
     private val _notices = MutableStateFlow<List<Notice>>(emptyList())
     override val notices: StateFlow<List<Notice>> = _notices.asStateFlow()
+    private val _features = MutableStateFlow<Set<String>>(emptySet())
+    override val features: StateFlow<Set<String>> = _features.asStateFlow()
+    private val _skillCatalog = MutableStateFlow<SkillCatalog?>(null)
+    override val skillCatalog: StateFlow<SkillCatalog?> = _skillCatalog.asStateFlow()
     private val _takeoverRequest = MutableStateFlow<TakeoverRequest?>(null)
     override val takeoverRequest: StateFlow<TakeoverRequest?> = _takeoverRequest.asStateFlow()
     private val _takeoverOutcome = MutableStateFlow<TakeoverOutcome?>(null)
@@ -167,8 +175,6 @@ class WssControlChannel(
     var onBatteryDataReceived: ((BatteryData) -> Unit)? = null
     var onImuDataReceived: ((ImuData) -> Unit)? = null
     var onMotorDataReceived: ((MotorStatusResponse) -> Unit)? = null
-    var onSkillActionAckReceived: ((String) -> Unit)? = null
-    var onSkillActionAckCompleted: ((String, String, Long) -> Unit)? = null
     @Volatile var onSessionLost: (() -> Unit)? = null
 
     override fun checkTokenValidity(): Boolean {
@@ -263,8 +269,10 @@ class WssControlChannel(
         leaseRetryJob = null
         leaseBackoff.reset()
         _leaseState.value = LeaseState.IDLE
-        // 断线后机器人状态与通知都不再可信；重连时服务端会整份重推。
+        // 断线后机器人状态、连接能力与技能目录都不再可信；重连时服务端会整份重推。
         _status.value = null
+        _features.value = emptySet()
+        _skillCatalog.value = null
         // 通知历史跨重连保留：服务端会重放尾部，seq 水位让重复的那些不再弹。
         _notices.value = noticeHistory.snapshot()
         loggedUnhandledBodies.clear()
@@ -396,16 +404,6 @@ class WssControlChannel(
         leaseBackoff.reset()
         leaseJob?.cancelAndJoin()
         return acquireLease()
-    }
-
-    override fun sendJson(json: String) {
-        if (!_isConnected.value) return
-        if (manualControlReleased) return
-        if (!hasControlLease) {
-            requestLease()
-            return
-        }
-        webSocket?.send(json)
     }
 
     /** 启动推理不属于控制帧：不需要租约，只要求会话已认证。 */
@@ -653,6 +651,22 @@ class WssControlChannel(
             _notices.value = noticeHistory.add(notice)
         }
 
+        override fun onSkillCatalog(catalog: SkillCatalog) {
+            _skillCatalog.value = catalog
+        }
+
+        override fun onSkillState(state: SkillState) {
+            // 状态/进度展示在后续迭代接入；当前只保证新消息体不致命。
+        }
+
+        override fun onSkillCommandResult(result: SkillCommandResult) {
+            // 执行/中止结果在后续迭代接入。
+        }
+
+        override fun onSkillEvent(event: SkillEvent) {
+            // 机器人事件展示在后续迭代接入。
+        }
+
         override fun onError(message: String) {
             Log.w(TAG, "server error: $message")
         }
@@ -672,6 +686,7 @@ class WssControlChannel(
             failSession()
             return
         }
+        _features.value = conn.featuresList.toSet()
         Log.i(TAG, "Server conn: v${conn.protocolVersion} hw_ok=${conn.hardwareOk} " +
             "features=${conn.featuresList}")
     }
@@ -800,11 +815,13 @@ class WssControlChannel(
                     tokenExpiresAtElapsed = SystemClock.elapsedRealtime() + tokenTtlMs
                     // A malformed `features` must not discard the whole
                     // auth_result (that would leave connect() waiting).
-                    renewalSupported = runCatching {
-                        obj["features"]?.jsonArray?.any {
-                            it.jsonPrimitive.contentOrNull == "token-renew-v2"
-                        }
-                    }.getOrNull() ?: false
+                    val announcedFeatures = runCatching {
+                        obj["features"]?.jsonArray?.mapNotNull {
+                            it.jsonPrimitive.contentOrNull
+                        }?.toSet()
+                    }.getOrNull()
+                    renewalSupported = announcedFeatures?.contains("token-renew-v2") ?: false
+                    if (announcedFeatures != null) _features.value = announcedFeatures
                     _isTokenValid.value = true
                     heartbeatClock.mark(SystemClock.elapsedRealtime())
                     val waiting = renewalCompletable
@@ -833,15 +850,6 @@ class WssControlChannel(
             )
             "takeover_request" -> handleTakeoverRequest(obj)
             "takeover_result" -> handleTakeoverResult(obj)
-            "skill_action_ack_received" -> {
-                obj["request_id"]?.jsonPrimitive?.content?.let { onSkillActionAckReceived?.invoke(it) }
-            }
-            "skill_action_ack_completed" -> {
-                val id = obj["request_id"]?.jsonPrimitive?.content ?: return
-                val status = obj["status"]?.jsonPrimitive?.content ?: "completed"
-                val elapsed = obj["execution_time_ms"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                onSkillActionAckCompleted?.invoke(id, status, elapsed)
-            }
             "error" -> {
                 // 服务器对无法识别的文本帧也回 error；连接本身没坏，只记日志。
                 val code = obj["code"]?.jsonPrimitive?.content.orEmpty()

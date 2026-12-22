@@ -10,6 +10,7 @@ import com.gamepad.controller.domain.model.LeaseState
 import com.gamepad.controller.domain.model.TakeoverOutcome
 import com.gamepad.controller.domain.model.TakeoverRequest
 import kotlinx.coroutines.flow.StateFlow
+import roboparty.v1.Skill.SkillCatalog
 import roboparty.v1.Status.Notice
 import roboparty.v1.Status.RobotStatus
 
@@ -63,6 +64,17 @@ interface ControlChannel {
      * 已收到的通知，最新在前，最多 50 条
      */
     val notices: StateFlow<List<Notice>>
+
+    /**
+     * 当前连接协商到的服务端能力（来自 ConnResponse.features / auth_result）。
+     * 断线后清空；技能库按 `skill-direct-v1` 判断是否可用。
+     */
+    val features: StateFlow<Set<String>>
+
+    /**
+     * 机器人当前的真实技能目录；仅含服务端筛选后的 motion 条目。断线后为 null
+     */
+    val skillCatalog: StateFlow<SkillCatalog?>
 
     /** 别的已配对掌机请求接管时，上一台（当前控制者）收到的确认请求。 */
     val takeoverRequest: StateFlow<TakeoverRequest?>
@@ -141,15 +153,6 @@ interface ControlChannel {
      * @return 是否清除并重新获得控制权
      */
     suspend fun clearEstop(): Boolean = false
-
-    /**
-     * 发送原始JSON数据
-     *
-     * 用于发送技能动作等仍走 JSON 文本帧的指令
-     *
-     * @param json JSON字符串
-     */
-    fun sendJson(json: String)
 
     /**
      * 请求机器人启动推理（PolicyCommand ACTION_START）。

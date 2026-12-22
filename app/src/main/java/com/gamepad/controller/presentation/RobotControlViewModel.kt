@@ -28,13 +28,11 @@ import com.gamepad.controller.data.model.packet.ControlPacket
 import com.gamepad.controller.data.network.GatewayLookup
 import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.service.OtaManager
-import com.gamepad.controller.data.service.ReliableActionSender
 import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.data.service.WssControlChannel
 import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.domain.model.AboutState
-import com.gamepad.controller.domain.model.ActionRequestState
 import com.gamepad.controller.domain.model.ControlSnapshot
 import com.gamepad.controller.domain.model.FieldGroup
 import com.gamepad.controller.domain.model.InputMerger
@@ -81,6 +79,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import roboparty.v1.Skill.SkillCatalog
 import roboparty.v1.Status.InferenceStatus
 import roboparty.v1.Status.Notice
 import roboparty.v1.Status.RouteState
@@ -345,9 +344,13 @@ class RobotControlViewModel @Inject constructor(
     /** 用户划掉过的通知 seq；历史被顶掉后自动清掉。 */
     private val dismissedNotices = mutableSetOf<Long>()
 
-    // ==================== 技能动作 ====================
+    // ==================== 技能库 ====================
 
-    private val actionSender = ReliableActionSender(controlChannel)
+    /** 当前连接协商到的服务端能力；技能库以 `skill-direct-v1` 为开关。 */
+    val serverFeatures: StateFlow<Set<String>> = controlChannel.features
+
+    /** 机器人当前的真实技能目录（服务端已筛为 motion 条目）。 */
+    val skillCatalog: StateFlow<SkillCatalog?> = controlChannel.skillCatalog
 
     // ==================== OTA 更新 ====================
 
@@ -465,55 +468,6 @@ class RobotControlViewModel @Inject constructor(
     }
 
     /**
-     * 当前正在执行的动作ID
-     */
-    val currentActionId: StateFlow<String?> = actionSender.currentAction
-
-    /**
-     * 获取指定动作的状态流
-     */
-    fun getActionState(actionId: String): StateFlow<ActionRequestState> {
-        return actionSender.getActionState(actionId)
-    }
-
-    /**
-     * 是否有动作正在执行
-     */
-    fun isActionExecuting(): Boolean {
-        return actionSender.isActionExecuting()
-    }
-
-    /**
-     * 执行技能动作
-     */
-    fun executeSkillAction(actionId: String) {
-        viewModelScope.launch {
-            try {
-                val success = actionSender.sendAction(actionId)
-                Log.i(TAG, "Skill action $actionId result: $success")
-            } catch (e: IllegalStateException) {
-                Log.w(TAG, "Action rejected: ${e.message}")
-            } catch (e: Exception) {
-                Log.e(TAG, "Skill action failed: ${e.message}")
-            }
-        }
-    }
-
-    /**
-     * 处理技能动作确认（ACK1）
-     */
-    fun handleSkillActionAckReceived(requestId: String) {
-        actionSender.handleAckReceived(requestId)
-    }
-
-    /**
-     * 处理技能动作执行完成（ACK2）
-     */
-    fun handleSkillActionAckCompleted(requestId: String, status: String, executionTime: Long) {
-        actionSender.handleAckCompleted(requestId, status, executionTime)
-    }
-
-    /**
      * 处理电池数据
      */
     fun handleBatteryData(batteryData: BatteryData) {
@@ -580,22 +534,11 @@ class RobotControlViewModel @Inject constructor(
             handleMotorData(motorResponse)
         }
 
-        // 技能动作确认回调
-        val ackReceivedCallback: (String) -> Unit = { requestId ->
-            handleSkillActionAckReceived(requestId)
-        }
-
-        val ackCompletedCallback: (String, String, Long) -> Unit = { requestId, status, executionTime ->
-            handleSkillActionAckCompleted(requestId, status, executionTime)
-        }
-
         // 设置 WSS 通道回调
         (controlChannel as? WssControlChannel)?.let { wss ->
             wss.onBatteryDataReceived = batteryCallback
             wss.onImuDataReceived = imuCallback
             wss.onMotorDataReceived = motorCallback
-            wss.onSkillActionAckReceived = ackReceivedCallback
-            wss.onSkillActionAckCompleted = ackCompletedCallback
             // 会话建立后任何非用户主动的断开都由这里兜底重连。
             wss.onSessionLost = { reconnectRobot() }
         }

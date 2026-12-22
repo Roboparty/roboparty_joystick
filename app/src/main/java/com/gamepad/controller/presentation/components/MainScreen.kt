@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.gamepad.controller.R
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.domain.model.LeaseState
+import com.gamepad.controller.domain.model.SkillCatalogMapper
 import com.gamepad.controller.domain.model.TakeoverRequest
 import com.gamepad.controller.domain.model.TakeoverStatus
 import com.gamepad.controller.domain.model.UiIntent
@@ -361,21 +362,13 @@ fun MainScreen(viewModel: RobotControlViewModel) {
 
             // ---- 技能库面板（屏幕下半部分） ----
             if (showSkillLibrary) {
-                val currentActionId by viewModel.currentActionId.collectAsState()
+                val features by viewModel.serverFeatures.collectAsState()
+                val catalog by viewModel.skillCatalog.collectAsState()
 
                 SkillLibraryPanel(
+                    catalog = catalog,
+                    supported = SkillCatalogMapper.supportsSkillDirect(features),
                     onBack = { showSkillLibrary = false },
-                    onExecuteAction = { actionId ->
-                        viewModel.executeSkillAction(actionId)
-                    },
-                    actionStates = mapOf(
-                        "handshake" to viewModel.getActionState("handshake"),
-                        "bow" to viewModel.getActionState("bow"),
-                        "wave" to viewModel.getActionState("wave"),
-                        "nod" to viewModel.getActionState("nod"),
-                        "dance" to viewModel.getActionState("dance")
-                    ),
-                    currentActionId = currentActionId,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 19.dp)

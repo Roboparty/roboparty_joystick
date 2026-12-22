@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0
+// Copyright (C) 2026 RoboParty
+//
+// Motion skill catalog, state and commands.
+//
+// Open string values are used for entry kinds, operations, outcomes and states
+// so the robot can grow new motion skills without extending this contract for
+// each action. Only `kind="motion"` entries are exposed by the skill API.
+
+syntax = "proto3";
+
+package roboparty.v1;
+
+message SkillEntry {
+  // Complete ROS entry name, e.g. "wave/motion/wave".
+  string id = 1;
+  // Entry kind; this version exposes "motion" only.
+  string kind = 2;
+  // Reserved for future robot-provided descriptors (display name, description,
+  // category, version, source, safety hints, ...).
+  reserved 3 to 15;
+}
+
+message SkillCatalog {
+  // Allowed entries in robot catalog order.
+  repeated SkillEntry entries = 1;
+}
+
+message SkillState {
+  // Robot timestamp in epoch milliseconds, 0 when unknown.
+  uint64 timestamp_ms = 1;
+  // Robot software controller state: disabled/enabled/reset/inference.
+  string state = 2;
+  bool resetting = 3;
+  string selected_skill = 4;
+  string active_skill = 5;
+  bool switch_pending = 6;
+  // Playback progress of the active motion in [0, 1], 1.0 holds the last frame.
+  float playback_progress = 7;
+  repeated string executable_skills = 8;
+  bool can_return = 9;
+  bool stale = 10;
+}
+
+message SkillExecuteRequest {
+  string request_id = 1;
+  string skill_id = 2;
+}
+
+message SkillAbortRequest {
+  string request_id = 1;
+}
+
+message SkillCommandResult {
+  string request_id = 1;
+  string skill_id = 2;
+  // "execute" or "abort".
+  string operation = 3;
+  bool accepted = 4;
+  // 0 success; 1..14 robot RobotEvent codes; 20..23 rp_server skill errors.
+  uint32 code = 5;
+  string message = 6;
+}
+
+message SkillEvent {
+  // Filtered /robot_events operation: select_policy/play_selected/return_to_initial.
+  string operation = 1;
+  // started/succeeded/failed/timeout/cancelled.
+  string outcome = 2;
+  bool final_result = 3;
+  uint32 code = 4;
+  string message = 5;
+  string state = 6;
+  // Robot timestamp in epoch milliseconds, 0 when unset.
+  uint64 timestamp_ms = 7;
+}
