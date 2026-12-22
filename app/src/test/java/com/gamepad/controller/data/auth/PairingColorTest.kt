@@ -131,6 +131,23 @@ class PairingColorTest {
     }
 
     @Test
+    fun `blocked error is terminal and formats remaining ban time`() {
+        assertTrue("PAIR_BLOCKED" in PairFailureCodes.TERMINAL)
+        assertEquals("2小时0分0秒", PairFailureCodes.formatRemaining(7200))
+        assertEquals("1小时1分1秒", PairFailureCodes.formatRemaining(3661))
+        assertEquals("1分5秒", PairFailureCodes.formatRemaining(65))
+        assertEquals("59秒", PairFailureCodes.formatRemaining(59))
+        val error = PairingException(
+            "PAIR_BLOCKED", "pairing blocked for 7200 seconds",
+            7200L, 7300.0, 0
+        )
+        assertEquals("PAIR_BLOCKED", error.code)
+        assertEquals(7200L, error.remainingSeconds)
+        assertEquals(7300.0, error.blockedUntil ?: 0.0, 0.0)
+        assertEquals(0, error.remainingAttempts)
+    }
+
+    @Test
     fun `color selection allows adjacent repeats and stops at four slots`() {
         var selected = emptyList<String>()
         selected = PairingColors.append(selected, PairingColors.RED)!!

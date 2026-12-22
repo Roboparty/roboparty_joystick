@@ -18,15 +18,35 @@ object PairFailureCodes {
         "PAIR_SESSION_EXPIRED",
         "PAIR_SESSION_INVALID",
         "PAIR_SESSION_MISMATCH",
+        "PAIR_BLOCKED",
         "PAIR_CODE_LOCKED",
         "PAIR_COLOR_LOCKED",
         "PAIR_METHOD_UNSUPPORTED",
         "PAIR_COLOR_UNAVAILABLE"
     )
+
+    /** 把剩余秒数格式化为便于现场阅读的“X小时Y分Z秒”。 */
+    fun formatRemaining(seconds: Long): String {
+        val total = seconds.coerceAtLeast(0L)
+        val hours = total / 3600
+        val minutes = (total % 3600) / 60
+        val secs = total % 60
+        return when {
+            hours > 0 -> "${hours}小时${minutes}分${secs}秒"
+            minutes > 0 -> "${minutes}分${secs}秒"
+            else -> "${secs}秒"
+        }
+    }
 }
 
-/** 配对业务失败：保留服务端错误码，UI 可区分可重试（颜色错）与会话终止。 */
-class PairingFailure(val code: String, baseMessage: String) : IllegalStateException(
+/** 配对业务失败：保留服务端错误码、封禁剩余时间与剩余尝试次数。 */
+class PairingFailure(
+    val code: String,
+    baseMessage: String,
+    val remainingSeconds: Long? = null,
+    val blockedUntil: Double? = null,
+    val remainingAttempts: Int? = null
+) : IllegalStateException(
     if (code.isNotBlank()) "$baseMessage ($code)" else baseMessage
 )
 
@@ -223,10 +243,23 @@ class PairingUseCase @Inject constructor(
     }
 
     private fun mapPairingError(e: PairingException): PairingFailure {
+        val remainingSuffix = e.remainingAttempts
+            ?.takeIf { it > 0 }
+            ?.let { "，剩余 $it 次尝试" }
+            .orEmpty()
         val message = when (e.code) {
-            "PAIR_CODE_INVALID" -> "配对码错误，请检查后重试"
+            "PAIR_BLOCKED" -> {
+                val remaining = e.remainingSeconds
+                if (remaining != null && remaining > 0) {
+                    "该设备公钥已被禁止配对，封禁剩余时间 ${PairFailureCodes.formatRemaining(remaining)}"
+                } else {
+                    "该设备公钥已被禁止配对，请稍后再试"
+                }
+            }
+            "PAIR_CODE_INVALID" -> "配对码错误，请检查后重试$remainingSuffix"
             "PAIR_CODE_LOCKED" -> "尝试次数过多，请重新发起配对"
-            "PAIR_COLOR_INVALID" -> "颜色序列错误，请重新观察灯板（可点“重播”）后再试"
+            "PAIR_COLOR_INVALID" ->
+                "颜色序列错误，请重新观察灯板（可点“重播”）后再试$remainingSuffix"
             "PAIR_COLOR_LOCKED" -> "颜色错误次数过多，配对已结束，请重新发起配对"
             "PAIR_COLOR_UNAVAILABLE" -> "机器人灯板不可用，请改用 6 位配对码"
             "PAIR_SESSION_EXPIRED", "PAIR_SESSION_INVALID" ->
@@ -237,6 +270,12 @@ class PairingUseCase @Inject constructor(
             "INVALID_PUBLIC_KEY" -> "App 公钥无效"
             else -> e.message?.takeIf { it.isNotBlank() } ?: "配对失败"
         }
-        return PairingFailure(e.code, message)
+        return PairingFailure(
+            e.code,
+            message,
+            e.remainingSeconds,
+            e.blockedUntil,
+            e.remainingAttempts
+        )
     }
 }

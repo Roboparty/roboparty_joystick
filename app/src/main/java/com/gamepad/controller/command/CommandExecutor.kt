@@ -9,6 +9,7 @@ import android.util.Log
 import java.util.Locale
 import com.gamepad.controller.BuildConfig
 import com.gamepad.controller.data.auth.PairingCode
+import com.gamepad.controller.data.auth.PairingFailure
 import com.gamepad.controller.data.auth.PairingUseCase
 import com.gamepad.controller.data.auth.RobotBindingStore
 import com.gamepad.controller.data.settings.EndpointStore
@@ -199,6 +200,15 @@ class CommandExecutor @Inject constructor(
 
     // ==================== 配对 ====================
 
+    private fun pairFailure(prefix: String, error: Throwable): String {
+        val failure = error as? PairingFailure
+        return buildString {
+            append(prefix).append(": ").append(error.message)
+            failure?.remainingSeconds?.let { append(" remaining=${it}s") }
+            failure?.remainingAttempts?.let { append(" remaining_attempts=$it") }
+        }
+    }
+
     private fun pairStart(): CommandReply {
         synchronized(pairLock) {
             if (pairRunning) return CommandReply.busy("pair 正在进行中")
@@ -221,7 +231,7 @@ class CommandExecutor @Inject constructor(
                 finishPair(CommandReply.failed("pair cancelled"))
                 throw e
             } catch (e: Throwable) {
-                finishPair(CommandReply.failed("pair start failed: ${e.message}"))
+                finishPair(CommandReply.failed(pairFailure("pair start failed", e)))
             }
         }
         return CommandReply.ok("accepted job=pair-start; poll: pair status")
@@ -258,7 +268,7 @@ class CommandExecutor @Inject constructor(
                 finishPair(CommandReply.failed("pair cancelled"))
                 throw e
             } catch (e: Throwable) {
-                finishPair(CommandReply.failed("pair failed: ${e.message}"))
+                finishPair(CommandReply.failed(pairFailure("pair failed", e)))
             }
         }
         return CommandReply.ok("accepted job=pair-submit; poll: pair status")

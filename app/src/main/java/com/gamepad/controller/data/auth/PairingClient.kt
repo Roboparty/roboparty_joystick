@@ -81,7 +81,10 @@ data class PairCancelResult(
 @Serializable
 data class PairError(
     val code: String = "",
-    val message: String = ""
+    val message: String = "",
+    val remainingSeconds: Long? = null,
+    val blockedUntil: Double? = null,
+    val remainingAttempts: Int? = null
 )
 
 @Serializable
@@ -98,8 +101,14 @@ data class PairResult(
     val identity: PairingIdentity? = null
 )
 
-/** 配对接口返回的业务错误（保留服务端错误码，便于 UI 映射提示）。 */
-class PairingException(val code: String, message: String) : IOException(message)
+/** 配对接口返回的业务错误（保留服务端错误码与封禁/剩余次数信息，便于 UI 映射提示）。 */
+class PairingException(
+    val code: String,
+    message: String,
+    val remainingSeconds: Long? = null,
+    val blockedUntil: Double? = null,
+    val remainingAttempts: Int? = null
+) : IOException(message)
 
 /** 可注入的配对 HTTP 传输层（JVM 测试用 fake，正式走配对引导 HTTPS）。 */
 interface PairingTransport {
@@ -220,7 +229,13 @@ class HttpPairingTransport(private val timeoutMs: Int = 5000) : PairingTransport
                 }.getOrNull()
                 val message = error?.message?.takeIf { it.isNotBlank() }
                     ?: "pairing HTTP $responseCode"
-                throw PairingException(error?.code.orEmpty(), message)
+                throw PairingException(
+                    error?.code.orEmpty(),
+                    message,
+                    error?.remainingSeconds,
+                    error?.blockedUntil,
+                    error?.remainingAttempts
+                )
             }
             return text
         } finally {
