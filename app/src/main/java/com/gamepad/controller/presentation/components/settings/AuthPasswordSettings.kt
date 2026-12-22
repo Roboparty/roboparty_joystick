@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.data.auth.AppKeyStore
 import com.gamepad.controller.data.auth.PairFailureCodes
+import com.gamepad.controller.data.auth.PairedApp
 import com.gamepad.controller.data.auth.PairingCode
 import com.gamepad.controller.data.auth.PairingColors
 import com.gamepad.controller.data.auth.PairingFailure
@@ -66,7 +67,6 @@ private fun formatSeconds(value: Double): String =
 @Composable
 fun AuthPasswordSettings(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val bindingStore = remember { RobotBindingStore(context) }
     val appKeyStore = remember { AppKeyStore(context) }
     val pairingUseCase = remember {
         EntryPointAccessors.fromApplication(context.applicationContext, SettingsEntryPoint::class.java)
@@ -74,7 +74,8 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
     }
     val scope = rememberCoroutineScope()
 
-    var binding by remember { mutableStateOf(bindingStore.load()) }
+    var bindings by remember { mutableStateOf(pairingUseCase.bindings()) }
+    var activeBinding by remember { mutableStateOf(pairingUseCase.activeBinding()) }
     var appKeyId by remember { mutableStateOf(appKeyStore.appKeyId()) }
     var selectedMethod by remember { mutableStateOf("code") }
     var colorSupported by remember { mutableStateOf(false) }
@@ -84,7 +85,11 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
     var selectedColors by remember { mutableStateOf(emptyList<String>()) }
     var pairStatus by remember { mutableStateOf("") }
     var pairBusy by remember { mutableStateOf(false) }
-    var showClearBindingDialog by remember { mutableStateOf(false) }
+    var devices by remember { mutableStateOf<List<PairedApp>>(emptyList()) }
+    var devicesStatus by remember { mutableStateOf("") }
+    var devicesBusy by remember { mutableStateOf(false) }
+    var pendingRemoveBinding by remember { mutableStateOf<RobotBindingStore.Binding?>(null) }
+    var pendingRevokeApp by remember { mutableStateOf<PairedApp?>(null) }
     val codeFocusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -101,6 +106,34 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
         colorSupported = supported
         capabilityChecked = true
         if (!supported) selectedMethod = "code"
+    }
+
+    fun refreshDevices() {
+        val target = pairingUseCase.activeBinding()
+        if (target == null) {
+            devices = emptyList()
+            devicesStatus = "尚未绑定机器人"
+            return
+        }
+        scope.launch {
+            devicesBusy = true
+            devicesStatus = "正在读取当前机器人已配对设备..."
+            try {
+                val loaded = pairingUseCase.listPairedDevices(target)
+                devices = loaded
+                devicesStatus = "已配对设备：有效 ${loaded.count { !it.revoked }} 台，" +
+                    "已吊销 ${loaded.count { it.revoked }} 台"
+            } catch (e: Exception) {
+                devicesStatus = "读取已配对设备失败: ${e.message}"
+            } finally {
+                devicesBusy = false
+            }
+        }
+    }
+
+    val activeKey = activeBinding?.let { RobotBindingStore.bindingKey(it) }.orEmpty()
+    LaunchedEffect(activeKey, appKeyId) {
+        refreshDevices()
     }
 
     // 本地超时反馈；同时通知服务端清理（服务端自身也有 TTL 定时清理灯板）。
@@ -207,15 +240,17 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
                         pairingUseCase.submitCode(active.sessionId, code)
                     }
                     appKeyId = outcome.appKeyId
-                    binding = bindingStore.load()
+                    bindings = pairingUseCase.bindings()
+                    activeBinding = pairingUseCase.activeBinding()
                     session = null
                     codeInput = ""
                     selectedColors = emptyList()
                     pairStatus = if (outcome.replaced > 0) {
                         "配对成功；已解除 ${outcome.replaced} 台旧设备绑定"
                     } else {
-                        "配对成功"
+                        "配对成功，已保存该机器人绑定（可配对并切换多台机器人）"
                     }
+                    refreshDevices()
                 } catch (e: Exception) {
                     handlePairFailure(active.method, e)
                 } finally {
@@ -281,12 +316,58 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
     val clearKeyOnClick: () -> Unit = {
         appKeyStore.clear()
         appKeyId = ""
-        pairStatus = "已清除本机 App 密钥（服务端记录需在板端 revoke）"
+        pairStatus = "已清除本机 App 密钥（所有机器人绑定将失效，服务端记录需在板端 revoke）"
     }
-    val clearBinding: () -> Unit = {
-        bindingStore.clear()
-        binding = null
-        showClearBindingDialog = false
+    val selectRobotOnClick: (RobotBindingStore.Binding) -> Unit = { target ->
+        val selected = pairingUseCase.selectBinding(RobotBindingStore.bindingKey(target))
+        if (selected != null) {
+            bindings = pairingUseCase.bindings()
+            activeBinding = pairingUseCase.activeBinding()
+            pairStatus = "已切换当前机器人: " +
+                "${selected.serial.ifBlank { selected.host }}（${selected.host}:${selected.port}）"
+        }
+    }
+    val removeBindingOnConfirm: () -> Unit = {
+        val target = pendingRemoveBinding
+        if (target != null) {
+            pairingUseCase.removeBinding(RobotBindingStore.bindingKey(target))
+            bindings = pairingUseCase.bindings()
+            activeBinding = pairingUseCase.activeBinding()
+            pendingRemoveBinding = null
+            devices = emptyList()
+            devicesStatus = if (activeBinding == null) "尚未绑定机器人" else ""
+            pairStatus = "已解除本机绑定 ${target.serial.ifBlank { target.host }}" +
+                "（未清除 App 密钥，其他机器人绑定不受影响）"
+        }
+    }
+    val refreshDevicesOnClick: () -> Unit = { refreshDevices() }
+    val revokeDeviceOnConfirm: () -> Unit = {
+        val targetApp = pendingRevokeApp
+        val robot = pairingUseCase.activeBinding()
+        if (targetApp != null && robot != null) {
+            pendingRevokeApp = null
+            val keyId = targetApp.appKeyId
+            scope.launch {
+                devicesBusy = true
+                devicesStatus = "正在删除设备 $keyId..."
+                try {
+                    pairingUseCase.revokePairedDevice(keyId, robot)
+                    pairStatus = if (keyId == appKeyId) {
+                        "已删除/吊销当前设备密钥 $keyId；后续认证将被拒绝"
+                    } else {
+                        "已删除/吊销设备 $keyId"
+                    }
+                    val loaded = pairingUseCase.listPairedDevices(robot)
+                    devices = loaded
+                    devicesStatus = "已配对设备：有效 ${loaded.count { !it.revoked }} 台，" +
+                        "已吊销 ${loaded.count { it.revoked }} 台"
+                } catch (e: Exception) {
+                    devicesStatus = "删除设备失败: ${e.message}"
+                } finally {
+                    devicesBusy = false
+                }
+            }
+        }
     }
 
     Column(
@@ -530,37 +611,134 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
         }
 
         Text(
-            text = "机器人绑定",
+            text = "已配对机器人（本机）",
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold,
             color = Color(0xFF1A1A2E)
         )
-        val bindingText = binding?.let {
-            "SN: ${it.serial}\n软件 SN: ${it.softwareSn.ifBlank { "未提供" }}\n主机: ${it.host}\n" +
-                "TLS pin: ${if (it.tlsSpkiSha256.isBlank()) "缺失" else "已设置（自动保存）"}"
-        } ?: "未绑定（请先发起配对）"
-        Text(
-            text = bindingText,
-            fontSize = 13.sp,
-            color = Color(0xFF666666)
-        )
-        if (binding != null) {
-            OutlinedButton(
-                onClick = { showClearBindingDialog = true },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .settingsNavItem(
-                        id = "auth-clear-binding",
-                        shape = RoundedCornerShape(20.dp),
-                        onConfirm = { showClearBindingDialog = true }
-                    )
+        if (bindings.isEmpty()) {
+            Text(
+                text = "未绑定（请先发起配对）",
+                fontSize = 13.sp,
+                color = Color(0xFF666666)
+            )
+        } else {
+            Text(
+                text = "共 ${bindings.size} 台；当前: " +
+                    (activeBinding?.serial?.ifBlank { null } ?: activeBinding?.host ?: "-"),
+                fontSize = 12.sp,
+                color = Color(0xFF666666)
+            )
+        }
+        bindings.forEach { item ->
+            val itemKey = RobotBindingStore.bindingKey(item)
+            val isActive = activeKey == itemKey
+            val navKey = itemKey.replace(':', '_').replace('/', '_')
+            Text(
+                text = (if (isActive) "✓ 当前机器人" else "○ 已配对机器人") +
+                    "\nSN: ${item.serial.ifBlank { "未提供" }}" +
+                    "  软件 SN: ${item.softwareSn.ifBlank { "未提供" }}" +
+                    "\n主机: ${item.host}:${item.port}" +
+                    "\nTLS pin: ${if (item.tlsSpkiSha256.isBlank()) "缺失" else "已设置（自动保存）"}",
+                fontSize = 13.sp,
+                color = Color(0xFF666666)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("清除机器人绑定（换板/重新配对）")
+                OutlinedButton(
+                    onClick = { selectRobotOnClick(item) },
+                    enabled = !isActive && !devicesBusy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .settingsNavItem(
+                            id = "auth-robot-select-$navKey",
+                            shape = RoundedCornerShape(20.dp),
+                            enabled = !isActive && !devicesBusy,
+                            onConfirm = { selectRobotOnClick(item) }
+                        )
+                ) {
+                    Text(if (isActive) "当前机器人" else "切换到此机器人")
+                }
+                OutlinedButton(
+                    onClick = { pendingRemoveBinding = item },
+                    enabled = !devicesBusy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .settingsNavItem(
+                            id = "auth-robot-remove-$navKey",
+                            shape = RoundedCornerShape(20.dp),
+                            enabled = !devicesBusy,
+                            onConfirm = { pendingRemoveBinding = item }
+                        )
+                ) {
+                    Text("解除绑定")
+                }
             }
         }
 
         Text(
-            text = "换控制板或 SN 变化后，需要清除绑定并重新配对。",
+            text = "当前机器人已配对设备",
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF1A1A2E)
+        )
+        if (activeBinding == null) {
+            Text(
+                text = "尚未绑定机器人，无法查看设备列表",
+                fontSize = 13.sp,
+                color = Color(0xFF666666)
+            )
+        } else {
+            OutlinedButton(
+                onClick = refreshDevicesOnClick,
+                enabled = !devicesBusy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .settingsNavItem(
+                        id = "auth-devices-refresh",
+                        shape = RoundedCornerShape(20.dp),
+                        enabled = !devicesBusy,
+                        onConfirm = refreshDevicesOnClick
+                    )
+            ) {
+                Text(if (devicesBusy) "正在读取已配对设备..." else "刷新已配对设备")
+            }
+            if (devicesStatus.isNotEmpty()) {
+                Text(devicesStatus, fontSize = 12.sp, color = Color(0xFF666666))
+            }
+            devices.forEach { app ->
+                val isCurrent = app.appKeyId == appKeyId
+                val label = buildString {
+                    append(app.deviceName.ifBlank { "未命名设备" })
+                    if (isCurrent) append("（本机）")
+                    append("\nappKeyId: ").append(app.appKeyId)
+                    append("  状态: ").append(if (app.revoked) "已吊销" else "有效")
+                }
+                Text(label, fontSize = 13.sp, color = Color(0xFF666666))
+                if (!app.revoked) {
+                    OutlinedButton(
+                        onClick = { pendingRevokeApp = app },
+                        enabled = !devicesBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .settingsNavItem(
+                                id = "auth-device-delete-${app.appKeyId}",
+                                shape = RoundedCornerShape(20.dp),
+                                enabled = !devicesBusy,
+                                onConfirm = { pendingRevokeApp = app }
+                            )
+                    ) {
+                        Text("删除/吊销此设备")
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "解除本机绑定只删除本机记录，不会清除 App 密钥或其他机器人绑定；" +
+                "删除设备会吊销机器人上的信任记录，被吊销设备后续认证会被拒绝。",
             fontSize = 12.sp,
             color = Color(0xFFBBBBBB),
             textAlign = TextAlign.Center,
@@ -568,20 +746,51 @@ fun AuthPasswordSettings(modifier: Modifier = Modifier) {
         )
     }
 
-    if (showClearBindingDialog) {
+    pendingRemoveBinding?.let { target ->
         SettingsNavDialog(
-            onConfirm = clearBinding,
-            onDismiss = { showClearBindingDialog = false }
+            onConfirm = removeBindingOnConfirm,
+            onDismiss = { pendingRemoveBinding = null }
         ) {
             AlertDialog(
-                onDismissRequest = { showClearBindingDialog = false },
-                title = { Text("清除机器人绑定？") },
-                text = { Text("下次连接需要重新发起 6 位码或灯色配对。") },
+                onDismissRequest = { pendingRemoveBinding = null },
+                title = { Text("解除本机机器人绑定？") },
+                text = {
+                    Text(
+                        "仅删除本机这台机器人的绑定记录（${target.serial.ifBlank { target.host }}），" +
+                            "不会清除 App 密钥，也不影响其他已配对机器人；机器人侧信任记录仍保留。"
+                    )
+                },
                 confirmButton = {
-                    TextButton(onClick = clearBinding) { Text("清除") }
+                    TextButton(onClick = removeBindingOnConfirm) { Text("解除绑定") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showClearBindingDialog = false }) { Text("取消") }
+                    TextButton(onClick = { pendingRemoveBinding = null }) { Text("取消") }
+                }
+            )
+        }
+    }
+
+    pendingRevokeApp?.let { targetApp ->
+        val self = targetApp.appKeyId == appKeyId
+        SettingsNavDialog(
+            onConfirm = revokeDeviceOnConfirm,
+            onDismiss = { pendingRevokeApp = null }
+        ) {
+            AlertDialog(
+                onDismissRequest = { pendingRevokeApp = null },
+                title = { Text("删除已配对设备？") },
+                text = {
+                    Text(
+                        "将吊销 ${targetApp.deviceName.ifBlank { "未命名设备" }} " +
+                            "(${targetApp.appKeyId}) 在机器人上的信任记录；被吊销后该设备后续认证会被拒绝。" +
+                            if (self) "\n注意：这是当前掌机设备，吊销后本机后续认证也会被拒绝。" else ""
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = revokeDeviceOnConfirm) { Text("删除/吊销") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingRevokeApp = null }) { Text("取消") }
                 }
             )
         }

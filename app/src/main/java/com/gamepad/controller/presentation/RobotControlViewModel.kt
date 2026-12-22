@@ -394,7 +394,7 @@ class RobotControlViewModel @Inject constructor(
                 state.connectionStatus.displayName
             }
             val token = controlChannel.token.value
-            val pin = bindingStore.load()?.tlsSpkiSha256.orEmpty()
+            val pin = bindingStore.bindingFor(host, port)?.tlsSpkiSha256.orEmpty()
             var full: FullAbout? = null
             var publicInfo: PublicAbout? = null
             var warning: String? = null

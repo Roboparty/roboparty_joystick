@@ -86,6 +86,90 @@ class PairingUseCase @Inject constructor(
     private val bindingStore = RobotBindingStore(context)
     private val client = PairingClient(config.auth.timeoutMs.toInt())
     private val aboutClient = RobotAboutClient(config.auth.timeoutMs.toInt())
+    private val trustClient = RobotTrustClient(config.auth.timeoutMs.toInt())
+
+    /** 本机已配对机器人列表；每台各自保存 host/port/TLS pin。 */
+    fun bindings(): List<RobotBindingStore.Binding> = bindingStore.loadAll()
+
+    fun activeBinding(): RobotBindingStore.Binding? = bindingStore.load()
+
+    fun findBinding(ref: String): RobotBindingStore.Binding? = bindingStore.find(ref)
+
+    /** 切换当前机器人，并把配对/控制/控制台地址切到该机器人的 host:port。 */
+    fun selectBinding(ref: String): RobotBindingStore.Binding? {
+        val binding = bindingStore.select(ref) ?: return null
+        endpoints.setServerHost(binding.host)
+        endpoints.setServerPort(binding.port)
+        return binding
+    }
+
+    /** 仅解除本机某台机器人的绑定，不清除 App 密钥，不影响其他机器人。 */
+    fun removeBinding(ref: String): Boolean {
+        val removed = bindingStore.remove(ref)
+        bindingStore.load()?.let {
+            endpoints.setServerHost(it.host)
+            endpoints.setServerPort(it.port)
+        }
+        return removed
+    }
+
+    /** 读取当前（或指定）机器人上的已配对设备列表。 */
+    suspend fun listPairedDevices(
+        target: RobotBindingStore.Binding? = bindingStore.load()
+    ): List<PairedApp> {
+        val binding = target ?: throw IllegalStateException("当前没有已绑定机器人")
+        val appKeyId = appKeyStore.appKeyId()
+        if (appKeyId.isBlank()) throw IllegalStateException("尚未配对：缺少本机 App 密钥")
+        try {
+            val token = trustClient.authenticate(
+                binding.host, binding.port, binding.tlsSpkiSha256, appKeyId
+            ) { message -> appKeyStore.signBase64(message) }
+            return trustClient.listApps(
+                binding.host, binding.port, binding.tlsSpkiSha256, token
+            )
+        } catch (e: RobotTrustException) {
+            throw mapTrustError(e)
+        } catch (e: IOException) {
+            throw IllegalStateException("无法连接机器人: ${e.message}", e)
+        }
+    }
+
+    /** 吊销当前（或指定）机器人上的一台已配对设备；返回更新后的设备记录。 */
+    suspend fun revokePairedDevice(
+        appKeyId: String,
+        target: RobotBindingStore.Binding? = bindingStore.load()
+    ): PairedApp? {
+        val binding = target ?: throw IllegalStateException("当前没有已绑定机器人")
+        val ownKeyId = appKeyStore.appKeyId()
+        if (ownKeyId.isBlank()) throw IllegalStateException("尚未配对：缺少本机 App 密钥")
+        val keyId = appKeyId.trim()
+        if (keyId.isBlank()) throw IllegalArgumentException("appKeyId 不能为空")
+        try {
+            val token = trustClient.authenticate(
+                binding.host, binding.port, binding.tlsSpkiSha256, ownKeyId
+            ) { message -> appKeyStore.signBase64(message) }
+            val result = trustClient.revokeApp(
+                binding.host, binding.port, binding.tlsSpkiSha256, token, keyId
+            )
+            if (!result.ok) throw IllegalStateException("机器人未确认吊销设备")
+            return result.app
+        } catch (e: RobotTrustException) {
+            throw mapTrustError(e)
+        } catch (e: IOException) {
+            throw IllegalStateException("无法连接机器人: ${e.message}", e)
+        }
+    }
+
+    private fun mapTrustError(e: RobotTrustException): IllegalStateException {
+        val message = when (e.code) {
+            "UNAUTHORIZED", "AUTH_CHALLENGE_REQUIRED", "AUTH_CHALLENGE_EXPIRED",
+            "INVALID_SIGNATURE" -> "机器人拒绝认证：当前 App 密钥未配对或已被吊销"
+            "FORBIDDEN" -> "当前 App 密钥权限不足，无法管理已配对设备"
+            "PAIR_APP_NOT_FOUND" -> "机器人上未找到该已配对设备"
+            else -> "已配对设备操作失败: ${e.message}"
+        }
+        return PairingFailure(e.code, message)
+    }
 
     /** 探测机器人是否声明灯色配对能力（无灯板/旧固件回退 6 位码）。 */
     suspend fun supportsColorPairing(): Boolean {
@@ -229,8 +313,11 @@ class PairingUseCase @Inject constructor(
             deviceSpkiSha256 = identity.deviceSpkiSha256,
             tlsSpkiSha256 = identity.tlsSpkiSha256,
             host = host,
+            port = port,
             softwareSn = identity.softwareSn
         )
+        endpoints.setServerHost(host)
+        endpoints.setServerPort(port)
         return Outcome(
             serial = identity.serial,
             softwareSn = identity.softwareSn,

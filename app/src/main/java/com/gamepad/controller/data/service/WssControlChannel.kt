@@ -203,7 +203,7 @@ class WssControlChannel(
                 authCompletable.await()
             } ?: false
             if (!authenticated) {
-                throw IllegalStateException("WSS 认证失败（可能已被新设备替换或凭据已撤销）")
+                throw IllegalStateException("WSS 认证失败（可能已解除配对或凭据已吊销）")
             }
             _connectionStatus.value = ConnectionStatus.CONNECTED
             _isConnected.value = true
@@ -413,7 +413,7 @@ class WssControlChannel(
     // ==================== 身份与绑定 ====================
 
     override suspend fun probe(host: String, port: Int): Boolean = withContext(Dispatchers.IO) {
-        val pin = bindingStore.load()?.tlsSpkiSha256.orEmpty()
+        val pin = bindingStore.bindingFor(host, port)?.tlsSpkiSha256.orEmpty()
         if (pin.isBlank()) return@withContext false
         try {
             probeClient.fetch(host, port, pin)
@@ -427,7 +427,7 @@ class WssControlChannel(
     }
 
     private suspend fun verifyRobotIdentity(host: String, port: Int): DeviceIdentity {
-        val binding = bindingStore.load()
+        val binding = bindingStore.bindingFor(host, port)
             ?: throw IllegalStateException("未完成安全配对：请在设置→授权与绑定中发起配对")
         if (binding.tlsSpkiSha256.isBlank()) {
             throw IllegalStateException("绑定缺少 TLS SPKI pin：请重新配对")
