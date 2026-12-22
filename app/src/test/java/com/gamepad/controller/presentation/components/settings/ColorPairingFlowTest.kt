@@ -157,6 +157,26 @@ class ColorPairingFlowTest {
     }
 
     @Test
+    fun `fourth selected color auto submits without separate submit action`() = runBlocking {
+        val backend = FakeBackend()
+        val coordinator = PairingSessionCoordinator(clock = { 1_000L })
+        val flow = ColorPairingFlow(backend, coordinator, { 1_000L })
+        flow.startPairing()
+
+        flow.addColorAndAutoSubmit("red")
+        flow.addColorAndAutoSubmit("yellow")
+        flow.addColorAndAutoSubmit("blue")
+        assertEquals(0, backend.submitCalls)
+        assertEquals(ColorPairingStage.SELECTING, flow.state.value.stage)
+
+        flow.addColorAndAutoSubmit("green")
+        assertEquals(1, backend.submitCalls)
+        assertEquals(listOf(listOf("red", "yellow", "blue", "green")), backend.submitted)
+        assertEquals(ColorPairingStage.SUCCESS, flow.state.value.stage)
+        assertNull(coordinator.activeSession())
+    }
+
+    @Test
     fun `replay requests new display and clears selected colors`() = runBlocking {
         val (flow, backend) = flowWith()
         flow.startPairing()

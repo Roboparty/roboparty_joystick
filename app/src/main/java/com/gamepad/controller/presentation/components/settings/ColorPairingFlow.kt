@@ -150,7 +150,7 @@ class ColorPairingFlow internal constructor(
                 session = session,
                 selectedColors = emptyList(),
                 deadlineMs = deadline,
-                message = "请按灯板显示顺序点选 ${PairingColors.ROUNDS} 次颜色（相邻两次允许同色）",
+                message = "请按灯板显示顺序点选 ${PairingColors.ROUNDS} 次颜色",
                 error = null
             )
         } catch (e: CancellationException) {
@@ -179,6 +179,14 @@ class ColorPairingFlow internal constructor(
         if (!current.canAddColor) return
         val updated = PairingColors.append(current.selectedColors, color) ?: return
         _state.value = current.copy(selectedColors = updated, error = null)
+    }
+
+    /** 点选颜色；选满 4 次后自动提交，不需要单独的提交按钮。 */
+    suspend fun addColorAndAutoSubmit(color: String) {
+        addColor(color)
+        if (_state.value.selectedColors.size == PairingColors.ROUNDS) {
+            submit()
+        }
     }
 
     fun undoColor() {
