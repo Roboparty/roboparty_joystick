@@ -50,6 +50,34 @@ class PairingFailure(
     if (code.isNotBlank()) "$baseMessage ($code)" else baseMessage
 )
 
+internal interface PairingKeyAccess {
+    fun ensurePublicKeyBase64(): String
+    fun appKeyId(): String
+    fun setAppKeyId(value: String)
+    fun signBase64(message: String): String
+}
+
+private class AppKeyAccess(private val store: AppKeyStore) : PairingKeyAccess {
+    override fun ensurePublicKeyBase64(): String = store.ensurePublicKeyBase64()
+    override fun appKeyId(): String = store.appKeyId()
+    override fun setAppKeyId(value: String) = store.setAppKeyId(value)
+    override fun signBase64(message: String): String = store.signBase64(message)
+}
+
+internal interface PairingEndpointAccess {
+    val serverHost: String
+    val serverPort: Int
+    fun setServerHost(value: String?)
+    fun setServerPort(value: Int?)
+}
+
+private class EndpointAccess(private val endpoints: EndpointStore) : PairingEndpointAccess {
+    override val serverHost: String get() = endpoints.serverHost
+    override val serverPort: Int get() = endpoints.serverPort
+    override fun setServerHost(value: String?) = endpoints.setServerHost(value)
+    override fun setServerPort(value: Int?) = endpoints.setServerPort(value)
+}
+
 /**
  * 掌机发起的 6 位码 / 灯色序列配对用例。
  *
@@ -58,11 +86,45 @@ class PairingFailure(
  * 配对成功后自动保存服务端返回的 TLS pin、设备身份和 appKeyId。
  */
 @Singleton
-class PairingUseCase @Inject constructor(
-    @ApplicationContext private val context: Context,
-    private val endpoints: EndpointStore,
-    private val config: ConnectionConfig
+class PairingUseCase internal constructor(
+    private val keys: PairingKeyAccess,
+    private val bindingStore: RobotBindingStore,
+    private val endpoints: PairingEndpointAccess,
+    private val client: PairingClient,
+    private val aboutClient: RobotAboutClient,
+    private val trustClient: RobotTrustClient,
+    private val deviceName: String
 ) {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        endpoints: EndpointStore,
+        config: ConnectionConfig
+    ) : this(
+        keys = AppKeyAccess(AppKeyStore(context)),
+        bindingStore = RobotBindingStore(context),
+        endpoints = EndpointAccess(endpoints),
+        client = PairingClient(config.auth.timeoutMs.toInt()),
+        aboutClient = RobotAboutClient(config.auth.timeoutMs.toInt()),
+        trustClient = RobotTrustClient(config.auth.timeoutMs.toInt()),
+        deviceName = Build.MODEL
+    )
+
+    internal constructor(
+        keys: PairingKeyAccess,
+        bindingStore: RobotBindingStore,
+        endpoints: PairingEndpointAccess,
+        client: PairingClient,
+        deviceName: String
+    ) : this(
+        keys = keys,
+        bindingStore = bindingStore,
+        endpoints = endpoints,
+        client = client,
+        aboutClient = RobotAboutClient(),
+        trustClient = RobotTrustClient(),
+        deviceName = deviceName
+    )
 
     data class Session(
         val sessionId: String,
@@ -81,12 +143,6 @@ class PairingUseCase @Inject constructor(
         val host: String,
         val port: Int
     )
-
-    private val appKeyStore = AppKeyStore(context)
-    private val bindingStore = RobotBindingStore(context)
-    private val client = PairingClient(config.auth.timeoutMs.toInt())
-    private val aboutClient = RobotAboutClient(config.auth.timeoutMs.toInt())
-    private val trustClient = RobotTrustClient(config.auth.timeoutMs.toInt())
 
     /** 本机已配对机器人列表；每台各自保存 host/port/TLS pin。 */
     fun bindings(): List<RobotBindingStore.Binding> = bindingStore.loadAll()
@@ -118,12 +174,12 @@ class PairingUseCase @Inject constructor(
         target: RobotBindingStore.Binding? = bindingStore.load()
     ): List<PairedApp> {
         val binding = target ?: throw IllegalStateException("当前没有已绑定机器人")
-        val appKeyId = appKeyStore.appKeyId()
+        val appKeyId = keys.appKeyId()
         if (appKeyId.isBlank()) throw IllegalStateException("尚未配对：缺少本机 App 密钥")
         try {
             val token = trustClient.authenticate(
                 binding.host, binding.port, binding.tlsSpkiSha256, appKeyId
-            ) { message -> appKeyStore.signBase64(message) }
+            ) { message -> keys.signBase64(message) }
             return trustClient.listApps(
                 binding.host, binding.port, binding.tlsSpkiSha256, token
             )
@@ -140,14 +196,14 @@ class PairingUseCase @Inject constructor(
         target: RobotBindingStore.Binding? = bindingStore.load()
     ): PairedApp? {
         val binding = target ?: throw IllegalStateException("当前没有已绑定机器人")
-        val ownKeyId = appKeyStore.appKeyId()
+        val ownKeyId = keys.appKeyId()
         if (ownKeyId.isBlank()) throw IllegalStateException("尚未配对：缺少本机 App 密钥")
         val keyId = appKeyId.trim()
         if (keyId.isBlank()) throw IllegalArgumentException("appKeyId 不能为空")
         try {
             val token = trustClient.authenticate(
                 binding.host, binding.port, binding.tlsSpkiSha256, ownKeyId
-            ) { message -> appKeyStore.signBase64(message) }
+            ) { message -> keys.signBase64(message) }
             val result = trustClient.revokeApp(
                 binding.host, binding.port, binding.tlsSpkiSha256, token, keyId
             )
@@ -195,8 +251,8 @@ class PairingUseCase @Inject constructor(
             client.startSession(
                 host,
                 port,
-                appKeyStore.ensurePublicKeyBase64(),
-                Build.MODEL,
+                keys.ensurePublicKeyBase64(),
+                deviceName,
                 method
             )
         } catch (e: PairingException) {
@@ -228,8 +284,8 @@ class PairingUseCase @Inject constructor(
                 port,
                 sessionId,
                 code,
-                appKeyStore.ensurePublicKeyBase64(),
-                Build.MODEL
+                keys.ensurePublicKeyBase64(),
+                deviceName
             )
         } catch (e: PairingException) {
             throw mapPairingError(e)
@@ -251,8 +307,8 @@ class PairingUseCase @Inject constructor(
                 port,
                 sessionId,
                 normalized,
-                appKeyStore.ensurePublicKeyBase64(),
-                Build.MODEL
+                keys.ensurePublicKeyBase64(),
+                deviceName
             )
         } catch (e: PairingException) {
             throw mapPairingError(e)
@@ -267,7 +323,7 @@ class PairingUseCase @Inject constructor(
         val host = endpoints.serverHost
         val port = endpoints.serverPort
         val result = try {
-            client.replay(host, port, sessionId, appKeyStore.ensurePublicKeyBase64())
+            client.replay(host, port, sessionId, keys.ensurePublicKeyBase64())
         } catch (e: PairingException) {
             throw mapPairingError(e)
         } catch (e: IOException) {
@@ -284,7 +340,7 @@ class PairingUseCase @Inject constructor(
         val host = endpoints.serverHost
         val port = endpoints.serverPort
         val result = try {
-            client.cancel(host, port, sessionId, appKeyStore.ensurePublicKeyBase64())
+            client.cancel(host, port, sessionId, keys.ensurePublicKeyBase64())
         } catch (e: PairingException) {
             throw mapPairingError(e)
         } catch (e: IOException) {
@@ -306,7 +362,7 @@ class PairingUseCase @Inject constructor(
         } catch (e: Exception) {
             throw IllegalStateException("配对负载校验失败: ${e.message}", e)
         }
-        appKeyStore.setAppKeyId(result.appKeyId)
+        keys.setAppKeyId(result.appKeyId)
         bindingStore.savePairing(
             serial = identity.serial,
             machineId = identity.machineId,

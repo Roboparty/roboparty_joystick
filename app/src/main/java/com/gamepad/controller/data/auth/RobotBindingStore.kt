@@ -4,6 +4,7 @@
 package com.gamepad.controller.data.auth
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.gamepad.controller.data.model.DeviceIdentity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -18,7 +19,56 @@ import kotlinx.serialization.json.Json
  * 已配对机器人的绑定。旧版单绑定 SharedPreferences 在首次读取时自动迁移到
  * v2 列表并保持为当前选择。
  */
-class RobotBindingStore(context: Context) {
+internal interface RobotBindingStorage {
+    fun getString(key: String, defValue: String?): String?
+    fun getInt(key: String, defValue: Int): Int
+    fun getLong(key: String, defValue: Long): Long
+    fun putString(key: String, value: String?)
+    fun putInt(key: String, value: Int)
+    fun putLong(key: String, value: Long)
+    fun remove(key: String)
+    fun clear()
+}
+
+private class SharedPreferencesBindingStorage(
+    private val prefs: SharedPreferences
+) : RobotBindingStorage {
+    override fun getString(key: String, defValue: String?): String? =
+        prefs.getString(key, defValue)
+
+    override fun getInt(key: String, defValue: Int): Int = prefs.getInt(key, defValue)
+
+    override fun getLong(key: String, defValue: Long): Long = prefs.getLong(key, defValue)
+
+    override fun putString(key: String, value: String?) {
+        prefs.edit().putString(key, value).apply()
+    }
+
+    override fun putInt(key: String, value: Int) {
+        prefs.edit().putInt(key, value).apply()
+    }
+
+    override fun putLong(key: String, value: Long) {
+        prefs.edit().putLong(key, value).apply()
+    }
+
+    override fun remove(key: String) {
+        prefs.edit().remove(key).apply()
+    }
+
+    override fun clear() {
+        prefs.edit().clear().apply()
+    }
+}
+
+class RobotBindingStore internal constructor(
+    private val prefs: RobotBindingStorage
+) {
+    constructor(context: Context) : this(
+        SharedPreferencesBindingStorage(
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        )
+    )
 
     @Serializable
     data class Binding(
@@ -32,7 +82,6 @@ class RobotBindingStore(context: Context) {
         val boundAt: Long = 0L
     )
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     fun loadAll(): List<Binding> {
@@ -73,7 +122,7 @@ class RobotBindingStore(context: Context) {
 
     fun select(ref: String): Binding? {
         val binding = find(ref) ?: return null
-        prefs.edit().putString(KEY_ACTIVE, bindingKey(binding)).apply()
+        prefs.putString(KEY_ACTIVE, bindingKey(binding))
         return binding
     }
 
@@ -101,7 +150,7 @@ class RobotBindingStore(context: Context) {
             .toMutableList()
         updated.add(binding)
         writeStored(updated)
-        prefs.edit().putString(KEY_ACTIVE, bindingKey(binding)).apply()
+        prefs.putString(KEY_ACTIVE, bindingKey(binding))
         return binding
     }
 
@@ -124,20 +173,18 @@ class RobotBindingStore(context: Context) {
         val active = prefs.getString(KEY_ACTIVE, null)
         if (active == bindingKey(target)) {
             val next = remaining.firstOrNull()?.let { bindingKey(it) }
-            prefs.edit().apply {
-                if (next == null) remove(KEY_ACTIVE) else putString(KEY_ACTIVE, next)
-            }.apply()
+            if (next == null) prefs.remove(KEY_ACTIVE) else prefs.putString(KEY_ACTIVE, next)
         }
         return true
     }
 
     /** 清除本机全部机器人绑定；不触碰 AppKeyStore 里的 Keystore 密钥。 */
     fun clear() {
-        prefs.edit().clear().apply()
+        prefs.clear()
     }
 
     private fun writeStored(bindings: List<Binding>) {
-        prefs.edit().putString(KEY_BINDINGS, json.encodeToString(bindings)).apply()
+        prefs.putString(KEY_BINDINGS, json.encodeToString(bindings))
     }
 
     private fun migrateLegacy(): List<Binding> {
@@ -153,17 +200,15 @@ class RobotBindingStore(context: Context) {
             boundAt = prefs.getLong(KEY_LEGACY_BOUND_AT, 0L)
         )
         writeStored(listOf(legacy))
-        prefs.edit()
-            .putString(KEY_ACTIVE, bindingKey(legacy))
-            .remove(KEY_LEGACY_SERIAL)
-            .remove(KEY_LEGACY_SOFTWARE_SN)
-            .remove(KEY_LEGACY_MACHINE)
-            .remove(KEY_LEGACY_SPKI)
-            .remove(KEY_LEGACY_TLS_SPKI)
-            .remove(KEY_LEGACY_HOST)
-            .remove(KEY_LEGACY_PORT)
-            .remove(KEY_LEGACY_BOUND_AT)
-            .apply()
+        prefs.putString(KEY_ACTIVE, bindingKey(legacy))
+        prefs.remove(KEY_LEGACY_SERIAL)
+        prefs.remove(KEY_LEGACY_SOFTWARE_SN)
+        prefs.remove(KEY_LEGACY_MACHINE)
+        prefs.remove(KEY_LEGACY_SPKI)
+        prefs.remove(KEY_LEGACY_TLS_SPKI)
+        prefs.remove(KEY_LEGACY_HOST)
+        prefs.remove(KEY_LEGACY_PORT)
+        prefs.remove(KEY_LEGACY_BOUND_AT)
         return listOf(legacy)
     }
 
