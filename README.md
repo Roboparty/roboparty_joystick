@@ -34,7 +34,7 @@
 <tr><th align="left" width="33%">Control</th><th align="left" width="33%">Connection</th><th align="left" width="34%">Operations</th></tr>
 </thead>
 <tbody>
-<tr><td valign="top">Dual virtual joysticks, physical gamepads, posture switching and 50 Hz control packets.</td><td valign="top">Protobuf over WSS is the rp_server transport. Auth uses a paired-key ECDSA challenge (Android Keystore).</td><td valign="top">Live battery, IMU and motor panels, reliable skills, latched software stop and OTA updates.</td></tr>
+<tr><td valign="top">Dual virtual joysticks, physical gamepads, the four-state control workspace and 50 Hz control packets.</td><td valign="top">Protobuf over WSS is the rp_server transport. Auth uses a paired-key ECDSA challenge (Android Keystore).</td><td valign="top">Battery/IMU/motor telemetry (hidden diag commands), reliable skills, latched software stop and OTA updates (hidden ota commands).</td></tr>
 </tbody>
 </table>
 
@@ -63,9 +63,9 @@ Use the Obtainium badge above or open the latest GitHub Release. Tagged CI build
 ### Authentication & Security
 - **Three-step authentication**: AuthRequest → Challenge → ChallengeResponse → Token
 - **Challenge-response auth**: ECDSA-P256 with an Android Keystore key, verified by the paired app key in-band on `/ws`
-- **Key storage**: the shared key is set in Settings → 授权与绑定 and encrypted with Android Keystore; no key is hardcoded in the APK
+- **Key storage**: encrypted with Android Keystore; no key is hardcoded in the APK. The legacy Settings → 授权与绑定 entry is hidden per the HTML prototype; bindings/trust are managed in My Devices and the `pair`/`auth` broadcast commands
 - **SN binding**: `GET /identity` (SN from TUI) is checked before auth; a changed SN blocks the connection until the binding is cleared
-- **6-digit pairing code**: start a pairing request under Settings → 授权与绑定, read the one-time code printed in the robot service log, and enter it to register the app EC P-256 key and save the TLS pin/device identity automatically
+- **6-digit pairing code**: start a pairing request in the discovery/pairing flow (or `pair start` / `pair submit`), read the one-time code printed in the robot service log, and enter it to register the app EC P-256 key and save the TLS pin/device identity automatically
 - **Automatic token renewal**: reconnects automatically when the token expires
 - **Heartbeat keep-alive**: periodic heartbeat for connection status monitoring
 
@@ -77,15 +77,16 @@ Use the Obtainium badge above or open the latest GitHub Release. Tagged CI build
 
 ### OTA Self-Update
 - **Version check**: query the separate OTA service over UDP
-- **HTTP download**: APK download with progress display and SHA-256 verification (legacy MD5 fallback)
+- **HTTP download**: APK download with status polling (`ota status`), SHA-256 verification (legacy MD5 fallback)
 - **System installer**: invokes the system installer via FileProvider
-- **Independent config**: OTA server address is configurable separately
+- **Independent config**: OTA server address is configurable separately (`config set ota.host/ota.port`)
+- **Hidden UI**: the legacy settings OTA page is hidden per the HTML prototype; capabilities remain in `ota status|check|download|install` broadcast commands backed by the same `OtaManager`
 
 ### UI
-- **Main screen**: robot Lottie animation, posture switcher, dual joysticks, status bar, side control bar
-- **Skill library**: expressions / actions / talents categories with swipe-triggered execution
-- **Data panels**: BMS battery data (voltage, current, SOC, temperature), IMU attitude and angular velocity, motor status. IMU readings clear after one second of silence and resume on the next sample.
-- **Settings panel**: network, authorization password, motion, voice, volume, about, OTA update, reset
+- **Single adaptive shell**: dark RP UX/UI V0.1 prototype pages for Home, device discovery/AP password, color/6-digit pairing, occupied page, confirm robot, safety notice, control workspace, My Devices, Settings center (motion/controller/about) and usage guide
+- **Robot stage**: native GLES 3.2 `RobotStage` (state indication, on-demand Home rendering, 60/30fps control page)
+- **Legacy entries hidden**: old floating ball/diagnostic card, input debug overlay and old settings subpages (network, auth, screen, voice, volume, OTA, etc.) no longer take UI space; BMS/IMU/motor/input diagnostics, OTA, voice config, volume, screen, network and auth/binding capabilities remain available through adb broadcast commands (see “Hidden legacy broadcast commands” below)
+- **Hidden load test**: `loadtest` broadcast commands open the hidden stress page, HUD, quality/fps overrides and simulated loads
 
 ## Tech Stack
 
@@ -246,12 +247,41 @@ adb shell am broadcast \
 
 `help` lists the available commands (`pair`, `connect`, `input`, `status`, ...).
 The ordered broadcast's `result` is the exit code (0 ok, 1 bad args, 2 unknown,
-3 not ready, 4 release build, 5 busy, 6 failed). Pairing, config, status and
-screen timeout work without the UI; `connect` / `disconnect` / `input` need the
-app running because the control loop lives there. `screen timeout` writes
-`Settings.System.SCREEN_OFF_TIMEOUT` directly and therefore needs `WRITE_SETTINGS`
-(grant with `adb shell appops set com.gamepad.controller.debug WRITE_SETTINGS allow`);
-`off` only keeps the screen on while the app is in the foreground.
+3 not ready, 4 not exposed on non-debug, 5 busy, 6 failed). **Exposure policy**: only debug
+builds expose the command entry (`BuildConfig.DEBUG=true`); `assemblePerf` and release
+(non-debuggable, perf shares the `.debug` package) return NOT_EXPOSED(4), and both
+`CommandReceiver` and `CommandExecutor` gate every command consistently (including
+`loadtest`/`diag`/`ota`/`voice`; no special-case branch). Pairing, config, status,
+screen timeout, volume, voice config and auth status work without the UI; `connect` /
+`disconnect` / `input` / `diag` / `ota` need the app running because the control loop and
+telemetry live there. `screen timeout` writes `Settings.System.SCREEN_OFF_TIMEOUT` directly
+and therefore needs `WRITE_SETTINGS` (grant with
+`adb shell appops set com.gamepad.controller.debug WRITE_SETTINGS allow`); `off` only
+keeps the screen on while the app is in the foreground; `screen status` reads the current
+mode and write permission.
+
+### Hidden legacy broadcast commands
+
+Legacy UI entries (old settings subpages, floating ball/diagnostic card, input debug
+overlay, etc.) are hidden or removed per the HTML prototype; the capabilities below reuse
+the existing command router, ViewModel, services and stores. Existing script arguments,
+exit codes and output formats stay compatible (`help <group>` prints usage):
+
+| Category | Commands | Notes |
+|----------|----------|-------|
+| Diagnostics / BMS / IMU / motors | `diag status`, `diag battery`, `diag imu`, `diag motors`, `diag input` | Read-only live telemetry/input debug; missing fields report `none` / `available=0`, never fake data; requires the app running |
+| Floating ball / diagnostic card | Removed (hidden UI); diagnostics use `diag`, stop uses `stop status\|request\|resync\|clear\|ab` | Old hardcoded function/warning lists are no longer shown; real notices are in `status` / `diag status` |
+| OTA | `ota status`, `ota check`, `ota download`, `ota install` | Reuses the ViewModel `OtaManager`; `check`/`download` accept async jobs then poll `ota status`; `install` opens the system installer (no bypass) |
+| Voice (legacy config) | `voice status`, `voice set disabled <on\|off>`, `voice set language <zh\|en>`, `voice set timbre <default_female\|default_male>`, `voice set listen <1..60>` | Persists the legacy VoiceSettings fields; no voice service/robot dispatch is wired yet, so it never claims real effect |
+| Volume | `volume status`, `volume set <0..max>`, `volume up [steps]`, `volume down [steps]` | Reuses system media volume (AudioManager STREAM_MUSIC) |
+| Screen timeout | `screen status`, `screen timeout <sec\|off>` | Legacy arguments/output/exit codes unchanged; `off` = app foreground always-on |
+| Network | `wifi status\|scan\|connect\|disconnect`, `config dump\|set\|unset`, `connect [--host H] [--port P]`, `status`, `control request\|release` | Covers legacy NetworkSettings WiFi/server address/current network/control lease actions |
+| Authorization / binding | `auth status`, `auth clear-key`, `pair robots\|select\|unbind\|devices\|revoke\|start\|submit\|color ...` | `auth clear-key` matches the legacy “clear app pairing key”: clears only the local key, keeps bindings and robot trust records (`pair revoke` handles those) |
+| Hidden render load test / quality-fps overrides | `loadtest start\|stop\|config\|pause\|resume\|sample\|status` | Opens the hidden stress page and HUD; supports `scene/fps/quality/scale/msaa/shadow/bg/...` overrides; off by default, debug exposure only |
+
+Existing `pair`, `discover`, `haptics`, `battery`, `safety`, `confirm`, `stop`, `loadtest`
+commands and outputs remain compatible; new commands are additive and keep the existing
+`key=value` output and exit codes.
 
 Controller settings (requires the app running; shares the same persisted state as the settings-page haptics toggle):
 - `haptics status`: print the current switch state (`enabled=1|0 state=on|off`).
@@ -458,9 +488,11 @@ export PATH="$JAVA_HOME/bin:$PATH"
 ./gradlew --offline assembleDebug
 ```
 
-`assembleDebug` is needed for adb broadcast commands (including `loadtest`);
-`assemblePerf` builds the non-debuggable same-package perf variant. Both build
-the `arm64-v8a` native library.
+`assembleDebug` is needed for adb broadcast commands; `assemblePerf` builds the
+non-debuggable same-package perf variant. Both build the `arm64-v8a` native library.
+**Only debug builds expose the broadcast command entry**: perf and release builds return
+`NOT_EXPOSED` (result code 4) for every command, including `loadtest` (the command table
+exists in code only for `help`/unit tests and debug builds).
 
 ### Install
 

@@ -24,7 +24,6 @@ enum class AppRoute {
 /** 基础覆盖层：连接对话框、设备下拉菜单。 */
 enum class AppOverlay {
     NONE,
-    CONNECTION_DIALOG,
     DEVICE_DROPDOWN
 }
 
@@ -46,7 +45,7 @@ enum class HomeFocusKey {
     TOOL_FAQ
 }
 
-enum class HomeCtaAction { OPEN_DISCOVER, OPEN_CONNECTION, OPEN_CONFIRM, OPEN_CONTROL, NONE }
+enum class HomeCtaAction { OPEN_DISCOVER, OPEN_CONFIRM, OPEN_CONTROL, NONE }
 enum class HomeCtaIcon { LINK, WARNING, SHIELD, CONTROL }
 
 enum class HomeCalloutId { CONNECT, CONTROL, FIRMWARE, SPEED, ADDRESS }
@@ -434,7 +433,6 @@ sealed interface AppSessionEvent {
     data object Confirm : AppSessionEvent
     data object Back : AppSessionEvent
     data object ToggleDeviceDropdown : AppSessionEvent
-    data object OpenConnectionDialog : AppSessionEvent
     data object CloseOverlay : AppSessionEvent
     data class OpenRoute(val route: AppRoute, val guideTopic: String? = null) : AppSessionEvent
     data class GuideTopicClick(val topic: GuideTopic) : AppSessionEvent
@@ -481,7 +479,6 @@ object AppSessionReducer {
         AppSessionEvent.Confirm -> confirm(state, home)
         AppSessionEvent.Back -> back(state)
         AppSessionEvent.ToggleDeviceDropdown -> toggleDropdown(state, home)
-        AppSessionEvent.OpenConnectionDialog -> state.copy(overlay = AppOverlay.CONNECTION_DIALOG)
         AppSessionEvent.CloseOverlay -> state.copy(overlay = AppOverlay.NONE)
         is AppSessionEvent.OpenRoute -> state.copy(
             route = event.route,
@@ -524,7 +521,7 @@ object AppSessionReducer {
                 val item = items[next]
                 return state.copy(dropdownFocus = item.kind, dropdownFocusKey = item.key)
             }
-            AppOverlay.CONNECTION_DIALOG, AppOverlay.NONE -> Unit
+            AppOverlay.NONE -> Unit
         }
         if (state.route == AppRoute.GUIDE || state.route == AppRoute.SAFETY) {
             return moveGuideFocus(state, direction)
@@ -564,7 +561,6 @@ object AppSessionReducer {
                     ?: items.first()
                 dropdownClick(state, selected.kind)
             }
-            AppOverlay.CONNECTION_DIALOG -> state
             AppOverlay.NONE -> {
                 if (state.route == AppRoute.GUIDE || state.route == AppRoute.SAFETY) {
                     confirmGuide(state)
@@ -761,7 +757,6 @@ object AppSessionReducer {
 
     private fun ctaClick(state: AppSessionState, action: HomeCtaAction): AppSessionState = when (action) {
         HomeCtaAction.OPEN_DISCOVER -> state.copy(route = AppRoute.DISCOVER, overlay = AppOverlay.NONE)
-        HomeCtaAction.OPEN_CONNECTION -> state.copy(overlay = AppOverlay.CONNECTION_DIALOG)
         HomeCtaAction.OPEN_CONFIRM -> state.copy(route = AppRoute.CONFIRM, overlay = AppOverlay.NONE)
         HomeCtaAction.OPEN_CONTROL -> state.copy(route = AppRoute.CONTROL, overlay = AppOverlay.NONE)
         HomeCtaAction.NONE -> state

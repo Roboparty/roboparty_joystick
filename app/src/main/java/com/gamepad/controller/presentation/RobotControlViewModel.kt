@@ -13,6 +13,7 @@ import com.gamepad.controller.command.BatteryCommandSnapshot
 import com.gamepad.controller.command.CommandBus
 import com.gamepad.controller.command.CommandReply
 import com.gamepad.controller.command.ConfirmCommandSnapshot
+import com.gamepad.controller.command.DiagnosticCommandSnapshot
 import com.gamepad.controller.command.InjectedInput
 import com.gamepad.controller.command.LiveSession
 import com.gamepad.controller.command.SafetyCommandSnapshot
@@ -84,6 +85,7 @@ import com.gamepad.controller.domain.model.MyDevicesDialogAction
 import com.gamepad.controller.domain.model.MyDevicesDialogState
 import com.gamepad.controller.domain.model.MyDevicesPolicy
 import com.gamepad.controller.domain.model.MyDevicesPrimaryAction
+import com.gamepad.controller.domain.model.OtaState
 import com.gamepad.controller.domain.model.TrustedDevicesState
 import com.gamepad.controller.domain.model.bindingKeyFromDropdownKey
 import com.gamepad.controller.domain.model.DeviceSummary
@@ -3070,6 +3072,57 @@ class RobotControlViewModel @Inject constructor(
                 handleRawInput(RawInput(deviceId = deviceId, button = GamepadButton.A, isActionDown = false))
             }
             return CommandReply.ok("A+B injected hold_ms=$holdMs; poll: stop status")
+        }
+
+        override fun diagnosticSnapshot(): DiagnosticCommandSnapshot {
+            val ui = _uiState.value
+            val status = controlChannel.status.value
+            val inference = status?.inference
+            val notice = ui.activeNotice ?: ui.notices.firstOrNull()
+            val sticks = this@RobotControlViewModel.sticks
+            val source = when (val inputSource = sticks.inputSource) {
+                null -> null
+                InputSourceId.Virtual -> "virtual"
+                InputSourceId.Command -> "command"
+                is InputSourceId.Device -> "device:${inputSource.id}"
+            }
+            return DiagnosticCommandSnapshot(
+                connected = ui.connectionStatus == ConnectionStatus.CONNECTED,
+                route = status?.route?.name?.removePrefix("ROUTE_STATE_"),
+                inference = inference?.let { current ->
+                    current.state.name.removePrefix("STATE_") +
+                        if (current.policy.isNotBlank()) "/${current.policy}" else ""
+                },
+                battery = _telemetry.value.batteryData,
+                imu = _telemetry.value.imuData,
+                motors = _telemetry.value.motors,
+                motorCount = _telemetry.value.motorCount,
+                notices = ui.notices.size,
+                activeNotice = notice?.code,
+                inputSource = source,
+                deviceName = ui.deviceName,
+                pressedButtons = ui.pressedButtons.map { it.name }.sorted(),
+                leftX = sticks.leftX,
+                leftY = sticks.leftY,
+                rightX = sticks.rightX,
+                rightY = sticks.rightY,
+                leftTrigger = sticks.leftTrigger,
+                rightTrigger = sticks.rightTrigger
+            )
+        }
+
+        override fun otaSnapshot(): OtaState = otaState.value
+
+        override fun otaCheck() {
+            checkOtaUpdate()
+        }
+
+        override fun otaDownload() {
+            downloadOtaApk()
+        }
+
+        override fun otaInstall() {
+            installOtaApk()
         }
 
         override fun safetySnapshot(): SafetyCommandSnapshot {

@@ -34,7 +34,7 @@
 <tr><th align="left" width="33%">控制</th><th align="left" width="33%">连接</th><th align="left" width="34%">运行</th></tr>
 </thead>
 <tbody>
-<tr><td valign="top">双虚拟摇杆、物理手柄、姿态切换和 50 Hz 控制包发送。</td><td valign="top">protobuf over WSS 是 rp_server 的传输方式。认证使用配对密钥的 ECDSA 挑战（Android Keystore）。</td><td valign="top">电池、IMU 和电机状态面板，可靠技能动作，软件停止锁存和 OTA 更新。</td></tr>
+<tr><td valign="top">双虚拟摇杆、物理手柄、四态控制工作台和 50 Hz 控制包发送。</td><td valign="top">protobuf over WSS 是 rp_server 的传输方式。认证使用配对密钥的 ECDSA 挑战（Android Keystore）。</td><td valign="top">电池/IMU/电机遥测（隐藏 diag 广播）、可靠技能动作、软件停止锁存和 OTA 更新（隐藏 ota 广播）。</td></tr>
 </tbody>
 </table>
 
@@ -63,9 +63,9 @@
 ### 认证与安全
 - **三步认证**：AuthRequest → Challenge → ChallengeResponse → Token
 - **挑战-响应认证**：在 `/ws` 上带内完成，使用 Android Keystore 的 ECDSA-P256，由已配对 App 公钥验签
-- **密钥存储**：密钥在「设置 → 授权与绑定」中设置，使用 Android Keystore 加密，APK 内不再硬编码
+- **密钥存储**：使用 Android Keystore 加密，APK 内不再硬编码；旧「设置 → 授权与绑定」入口按 HTML 隐藏，绑定/信任管理在「我的设备」与 `pair`/`auth` 广播命令中完成
 - **身份校验**：认证前用绑定的 TLS SPKI pin 校验 `GET /identity` 的证书/设备公钥指纹与协议能力；SN 只在「关于设备」展示，不阻断连接
-- **6 位配对码**：在「授权与绑定」发起配对请求，机器人日志打印 6 位一次性码；输入后登记 App 公钥（EC P-256，Keystore 私钥）并自动保存 TLS pin/设备身份
+- **6 位配对码**：在发现/配对流程（或 `pair start` / `pair submit` 广播命令）发起配对请求，机器人日志打印 6 位一次性码；输入后登记 App 公钥（EC P-256，Keystore 私钥）并自动保存 TLS pin/设备身份
 - **Token 自动续期**：Token 过期自动重连
 - **心跳保活**：定期心跳检测连接状态
 
@@ -77,15 +77,16 @@
 
 ### OTA 自更新
 - **版本检查**：通过独立的 OTA 服务 UDP 查询最新版本
-- **HTTP 下载**：APK 文件下载，支持进度显示、SHA-256 校验（兼容旧 MD5）
+- **HTTP 下载**：APK 文件下载，支持进度查询（`ota status`）、SHA-256 校验（兼容旧 MD5）
 - **系统安装**：通过 FileProvider 调用系统安装器
-- **独立配置**：OTA 服务器地址可独立配置
+- **独立配置**：OTA 服务器地址可独立配置（`config set ota.host/ota.port`）
+- **UI 隐藏**：旧设置页 OTA 入口按 HTML 隐藏，能力保留在 `ota status|check|download|install` 广播命令，复用同一 `OtaManager`
 
 ### UI 界面
-- **主屏幕**：机器人 Lottie 动画、姿态切换、双摇杆、状态栏、侧边控制栏
-- **技能库**：表情/动作/才艺分类，滑动执行
-- **数据面板**：BMS 电池数据（电压、电流、SOC、温度）、IMU 姿态角和角速度、电机状态。IMU 断流 1 秒后清空，收到新数据自动恢复。
-- **设置面板**：网络、授权密码、运动、语音、音量、关于、OTA 更新、还原
+- **单一自适应壳层**：按 RP UX/UI V0.1 深色原型实现首页、设备发现/AP 密码、灯色/6 位码配对、占用页、确认机器人、安全须知、控制工作台、我的设备、设置中心（运动/手柄/关于）与使用引导
+- **机器人舞台**：原生 GLES 3.2 `RobotStage`（状态示意、首页按需渲染、控制页 60/30fps）
+- **旧功能入口隐藏**：旧悬浮球/诊断卡、输入调试浮层与旧设置子页（网络、授权、屏幕、语音、音量、OTA 等）不再占界面；BMS/IMU/电机/输入调试、OTA、语音配置、音量、屏幕、网络与授权绑定能力保留在 adb 广播命令（见下方「旧功能隐藏广播命令」）
+- **隐藏负载测试**：`loadtest` 广播命令可调起渲染压力页、HUD、画质/帧率覆写与模拟负载
 
 ## 技术栈
 
@@ -243,12 +244,38 @@ adb shell am broadcast \
 
 `help` 列出全部命令（`pair`、`connect`、`input`、`status`、`about` 等），ordered
 broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3 现在做不了 /
-4 release 不开放 / 5 忙 / 6 执行失败）。配对、配置、状态、熄屏不需要界面；
-`screen timeout` 直接写系统 `Settings.System.SCREEN_OFF_TIMEOUT`，需要 `WRITE_SETTINGS`
+4 非 debug 不开放 / 5 忙 / 6 执行失败）。**暴露策略**：仅 debug 构建开放命令入口
+（`BuildConfig.DEBUG=true`）；`assemblePerf` 与 release 同包名/非可调试构建均返回
+NOT_EXPOSED(4)，且 `CommandReceiver` 与 `CommandExecutor` 对所有命令统一门禁（包括
+`loadtest`/`diag`/`ota`/`voice` 等，不单独分支）。配对、配置、状态、熄屏、音量、
+语音配置、授权状态不需要界面；`screen timeout` 直接写系统
+`Settings.System.SCREEN_OFF_TIMEOUT`，需要 `WRITE_SETTINGS`
 （`adb shell appops set com.gamepad.controller.debug WRITE_SETTINGS allow`）；
-`off` 只让 App 在前台常亮。`connect` / `disconnect` / `input` 需要 App 在运行（控制循环在 App 里）；
+`off` 只让 App 在前台常亮；`screen status` 只读查看当前档位与写权限。
+`connect` / `disconnect` / `input` / `diag` / `ota` 需要 App 在运行（控制循环与遥测在 App 里）；
 `about [refresh]` 返回最近一次读取的机器人关于信息（`refresh` 触发重新读取，
 未配对时读取 `/public/about` 受限公开信息，连接后读取 `/api/about` 完整信息）。
+
+### 旧功能隐藏广播命令
+
+旧主界面/设置中的调试入口（旧设置子页、悬浮球/诊断卡、输入调试浮层等）已按 HTML
+隐藏或移除；下列能力全部复用现有命令路由、ViewModel、服务与存储，脚本参数/退出码/
+输出格式与既有命令保持兼容（`help <组>` 可查看用法）：
+
+| 类别 | 命令 | 说明 |
+|------|------|------|
+| 诊断 / BMS / IMU / 电机 | `diag status`、`diag battery`、`diag imu`、`diag motors`、`diag input` | 只读实时遥测/输入调试；缺失字段输出 `none` / `available=0`，不伪造数据；需要 App 运行 |
+| 悬浮球 / 诊断卡 | 已移除（不占界面）；诊断用 `diag`，急停/停止用 `stop status\|request\|resync\|clear\|ab` | 旧卡片中的功能/告警硬编码列表不再展示，真实告警见 `status` / `diag status` 的 notices |
+| OTA | `ota status`、`ota check`、`ota download`、`ota install` | 复用 ViewModel 的 `OtaManager`；`check`/`download` 异步受理后轮询 `ota status`；`install` 拉起系统安装器（不绕过系统确认） |
+| 语音（旧配置项） | `voice status`、`voice set disabled <on\|off>`、`voice set language <zh\|en>`、`voice set timbre <default_female\|default_male>`、`voice set listen <1..60>` | 持久化旧 VoiceSettings 配置项；当前未接入语音服务/机器人下发，不伪称生效 |
+| 音量 | `volume status`、`volume set <0..max>`、`volume up [steps]`、`volume down [steps]` | 复用系统媒体音量（AudioManager STREAM_MUSIC） |
+| 屏幕超时 | `screen status`、`screen timeout <sec\|off>` | 旧命令参数/输出/退出码不变；`off` = App 前台常亮 |
+| 网络 | `wifi status\|scan\|connect\|disconnect`、`config dump\|set\|unset`、`connect [--host H] [--port P]`、`status`、`control request\|release` | 对应旧 NetworkSettings 的 WiFi/服务器地址/当前网络/控制权切换 |
+| 授权与绑定 | `auth status`、`auth clear-key`、`pair robots\|select\|unbind\|devices\|revoke\|start\|submit\|color ...` | `auth clear-key` 等同旧「清除 App 配对密钥」，只清本机密钥，不删除绑定记录或机器人端信任记录（需 `pair revoke`） |
+| 隐藏渲染负载测试 / 画质帧率覆写 | `loadtest start\|stop\|config\|pause\|resume\|sample\|status` | 调起隐藏压测页与 HUD，支持 `scene/fps/quality/scale/msaa/shadow/bg/...` 覆写；默认关闭，仅 debug 暴露 |
+
+`pair`、`discover`、`haptics`、`battery`、`safety`、`confirm`、`stop`、`loadtest` 等
+既有命令及输出保持兼容；新增命令只追加，不改变既有命令的退出码与 `key=value` 输出。
 
 手柄设置（需要 App 在运行；与设置页「振动提示」开关共用同一状态并持久化）：
 - `haptics status`：返回当前开关状态（`enabled=1|0 state=on|off`）。
@@ -412,8 +439,10 @@ export PATH="$JAVA_HOME/bin:$PATH"
 ./gradlew --offline assembleDebug
 ```
 
-`assembleDebug` 用于 adb 广播命令（含 `loadtest`）；`assemblePerf` 构建同包名不可调试性能版。
-两者都会编译 `arm64-v8a` 原生库。
+`assembleDebug` 用于 adb 广播命令；`assemblePerf` 构建同包名不可调试性能版。
+两者都会编译 `arm64-v8a` 原生库。**仅 debug 构建开放广播命令入口**：perf 与 release
+构建收到广播命令时统一返回 `NOT_EXPOSED`（result code 4），`loadtest` 等其他命令
+同样不开放（命令表在代码中存在仅用于 `help`/单测与 debug 构建）。
 
 ### 安装
 

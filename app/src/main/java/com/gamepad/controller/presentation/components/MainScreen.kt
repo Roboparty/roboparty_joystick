@@ -42,13 +42,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.gamepad.controller.BuildConfig
 import com.gamepad.controller.data.model.enums.ConnectionStatus
-import com.gamepad.controller.domain.model.AppOverlay
 import com.gamepad.controller.domain.model.AppRoute
 import com.gamepad.controller.domain.model.AppSessionEvent
 import com.gamepad.controller.domain.model.AppSessionState
 import com.gamepad.controller.domain.model.ConfirmPageMode
-import com.gamepad.controller.domain.model.ControlLeaseBanner
-import com.gamepad.controller.domain.model.ControlLeaseUiPolicy
 import com.gamepad.controller.domain.model.DeviceDetailModelFactory
 import com.gamepad.controller.domain.model.DeviceInfoInput
 import com.gamepad.controller.domain.model.DeviceSummaryFactory
@@ -97,8 +94,9 @@ import kotlinx.coroutines.launch
  * RP UX/UI V0.1 单一自适应壳层。
  *
  * 首页/路由/覆盖层由纯状态模型 [com.gamepad.controller.domain.model.AppSessionReducer]
- * 驱动；当前票覆盖 HOME-01/HOME-02、左侧导航、主 CTA、设备下拉与快捷入口，
- * 机器人舞台使用原生 3D [RobotStage]（可注入 fake），其余页面保留已确认的占位路由或既有设置能力。
+ * 驱动；HOME-01/HOME-02、发现/配对/确认/安全须知/控制工作台/我的设备/设置/引导
+ * 共用同一套壳层，机器人舞台使用原生 3D [RobotStage]（可注入 fake）。旧调试入口
+ * （悬浮球/诊断卡、旧设置子页、输入调试浮层）不再渲染，能力保留在 adb 广播命令。
  */
 @Composable
 fun MainScreen(
@@ -663,35 +661,6 @@ fun MainScreen(
                     )
                 }
             }
-        }
-
-        // ---- 既有连接对话框：保留当前可验证的地址连接能力 ----
-        if (session.overlay == AppOverlay.CONNECTION_DIALOG) {
-            val busy = uiState.connectionStatus == ConnectionStatus.CONNECTING
-            val leaseBanner = ControlLeaseUiPolicy.mainBanner(
-                leaseState = uiState.leaseState,
-                connected = uiState.isConnected,
-                appBlocked = uiState.appBlocked
-            )
-            ConnectionDialog(
-                serverHost = uiState.serverHost,
-                serverPort = uiState.serverPort,
-                connectionStatus = uiState.connectionStatus,
-                connectionError = uiState.connectionError,
-                controlNotice = uiState.takeoverOutcome?.displayMessage
-                    ?: if (leaseBanner == ControlLeaseBanner.BUSY_BY_OTHER) {
-                        ControlLeaseUiPolicy.BUSY_BY_OTHER_MESSAGE
-                    } else null,
-                onDismiss = {
-                    if (!busy) {
-                        viewModel.dispatchSession(AppSessionEvent.CloseOverlay, homeUi)
-                    }
-                },
-                onConnect = { host, port ->
-                    viewModel.sendIntent(UiIntent.ServerConfigChanged(host, port))
-                    viewModel.connectRobot()
-                }
-            )
         }
 
         // ---- 手柄占用：掌机输入被接管 ----

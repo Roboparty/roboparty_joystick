@@ -4,6 +4,7 @@
 package com.gamepad.controller.command
 
 import com.gamepad.controller.domain.model.DiscoveryUiState
+import com.gamepad.controller.domain.model.OtaState
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -72,6 +73,15 @@ interface LiveSession {
     fun stopEnd(): CommandReply
     fun stopEndConfirm(): CommandReply
     fun stopAbHold(holdMs: Long): CommandReply
+
+    /** 旧诊断入口的实时遥测/输入快照（只读，不伪造数据）。 */
+    fun diagnosticSnapshot(): DiagnosticCommandSnapshot
+
+    /** 旧 OTA 设置页：与 ViewModel 中 OtaManager 共用状态。 */
+    fun otaSnapshot(): OtaState
+    fun otaCheck()
+    fun otaDownload()
+    fun otaInstall()
 }
 
 /**

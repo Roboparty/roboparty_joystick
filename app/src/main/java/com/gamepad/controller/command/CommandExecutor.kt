@@ -4,6 +4,7 @@
 package com.gamepad.controller.command
 
 import android.content.Context
+import android.media.AudioManager
 import android.os.Process
 import android.util.Log
 import com.gamepad.controller.BuildConfig
@@ -23,6 +24,7 @@ import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.domain.model.DiscoveryUiState
+import com.gamepad.controller.domain.model.OtaState
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.presentation.MainActivity
 import com.gamepad.controller.presentation.loadtest.LoadTestController
@@ -205,9 +207,130 @@ class CommandExecutor @Inject constructor(
         }
     )
 
+    private val diagnosticCommands = DiagnosticCommandHandler(
+        backend = object : DiagnosticCommandBackend {
+            override fun snapshot(): DiagnosticCommandSnapshot? =
+                bus.session()?.diagnosticSnapshot()
+        }
+    )
+
+    private val otaCommands = OtaCommandHandler(
+        backend = object : OtaCommandBackend {
+            override fun snapshot(): OtaState? = bus.session()?.otaSnapshot()
+
+            override fun startCheck() {
+                requireSession().otaCheck()
+            }
+
+            override fun startDownload() {
+                requireSession().otaDownload()
+            }
+
+            override fun startInstall() {
+                requireSession().otaInstall()
+            }
+        }
+    )
+
+    private val voiceCommands = VoiceCommandHandler(
+        backend = object : VoiceCommandBackend {
+            override fun snapshot(): VoiceSettingsSnapshot = VoiceSettingsSnapshot(
+                disabled = settings.voiceDisabled,
+                language = settings.voiceLanguage,
+                timbre = settings.voiceTimbre,
+                listenSeconds = settings.voiceListenSeconds
+            )
+
+            override fun setDisabled(disabled: Boolean) {
+                settings.voiceDisabled = disabled
+            }
+
+            override fun setLanguage(language: String) {
+                settings.voiceLanguage = language
+            }
+
+            override fun setTimbre(timbre: String) {
+                settings.voiceTimbre = timbre
+            }
+
+            override fun setListenSeconds(seconds: Int) {
+                settings.voiceListenSeconds = seconds
+            }
+        }
+    )
+
+    private val audioManager: AudioManager? by lazy {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
+    private val volumeCommands = VolumeCommandHandler(
+        backend = object : VolumeCommandBackend {
+            private fun requireAudio(): AudioManager =
+                audioManager ?: throw CommandNotReady("系统音频服务不可用")
+
+            override fun snapshot(): VolumeSnapshot {
+                val audio = requireAudio()
+                return VolumeSnapshot(
+                    current = audio.getStreamVolume(AudioManager.STREAM_MUSIC),
+                    max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                )
+            }
+
+            override fun setVolume(level: Int) {
+                val audio = requireAudio()
+                val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                audio.setStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    level.coerceIn(0, max),
+                    0
+                )
+            }
+        }
+    )
+
+    private val screenCommands = ScreenCommandHandler(
+        backend = object : ScreenCommandBackend {
+            override fun snapshot(): ScreenCommandSnapshot = ScreenCommandSnapshot(
+                timeoutMs = systemScreenTimeout.currentMs(),
+                alwaysOn = systemScreenTimeout.isAlwaysOn(),
+                writable = systemScreenTimeout.canWrite()
+            )
+
+            override fun applyMs(ms: Long): Boolean {
+                val ok = systemScreenTimeout.applyMs(ms)
+                if (ok) notifySession()
+                return ok
+            }
+
+            override fun grantCommand(): String =
+                SystemScreenTimeout.grantCommand(context.packageName)
+        }
+    )
+
+    private val authCommands = AuthCommandHandler(
+        backend = object : AuthCommandBackend {
+            override fun snapshot(): AuthCommandSnapshot = AuthCommandSnapshot(
+                appKeyId = appKeyStore.appKeyId(),
+                bindingCount = pairing.bindings().size,
+                activeBinding = pairing.activeBinding()?.let {
+                    it.serial.ifBlank { it.host }
+                }
+            )
+
+            override fun clearKey() {
+                appKeyStore.clear()
+            }
+        }
+    )
+
     private val router = CommandRouter(entry, specs())
 
-    fun dispatch(line: String): CommandReply = router.dispatch(Argv.split(line))
+    fun dispatch(line: String): CommandReply =
+        if (!CommandExposure.isExposed(BuildConfig.DEBUG)) {
+            CommandExposure.rejection()
+        } else {
+            router.dispatch(Argv.split(line))
+        }
 
     /** 蓝牙/WiFi 等会等待系统回调的命令放到 IO 线程，避免阻塞广播主线程。 */
     fun dispatchAsync(line: String, onResult: (CommandReply) -> Unit) {
@@ -221,7 +344,9 @@ class CommandExecutor @Inject constructor(
     private fun specs(): List<CommandSpec> =
         pairingCommands.specs() + wifiCommands.specs() + discoveryCommands.specs() +
             confirmCommands.specs() + hapticsCommands.specs() + batteryCommands.specs() +
-            safetyCommands.specs() + stopCommands.specs() + listOf(
+            safetyCommands.specs() + stopCommands.specs() + diagnosticCommands.specs() +
+            otaCommands.specs() + voiceCommands.specs() + volumeCommands.specs() +
+            screenCommands.specs() + authCommands.specs() + listOf(
         CommandSpec(listOf("app", "info"), "app info", "版本、进程、配对概况", acceptsArgs = false) { appInfo() },
         CommandSpec(listOf("status"), "status", "连接 / 租约 / 配对 / 熄屏", acceptsArgs = false) { status() },
         CommandSpec(listOf("about"), "about [refresh]", "机器人关于信息（about refresh 触发刷新）") { about(it) },
@@ -236,7 +361,6 @@ class CommandExecutor @Inject constructor(
         CommandSpec(listOf("takeover", "reject"), "takeover reject [requestId]", "拒绝下一台掌机的接管请求") { takeover(false, it) },
         CommandSpec(listOf("inference", "start"), "inference start [--policy P]", "人工重启推理（等同界面按钮）") { inferenceStart(it) },
         CommandSpec(listOf("input"), "input key|stick|trigger|reset", "注入虚拟输入（需已连接）") { input(it) },
-        CommandSpec(listOf("screen", "timeout"), "screen timeout <sec|off>", "系统熄屏超时，off = 常亮") { screenTimeout(it) },
         CommandSpec(listOf("loadtest", "start"), "loadtest start [key=value ...]", "调起隐藏渲染负载测试页并开始采样") { loadTest.start(it) },
         CommandSpec(listOf("loadtest", "stop"), "loadtest stop", "停止并隐藏负载测试", acceptsArgs = false) { loadTest.stop() },
         CommandSpec(listOf("loadtest", "config"), "loadtest config key=value ...", "配置场景/画质/帧率/HUD/模拟负载/线程") { loadTest.configure(it) },
@@ -357,23 +481,6 @@ class CommandExecutor @Inject constructor(
         val port = raw.toIntOrNull() ?: throw CommandBadArgs("端口需要整数: $raw")
         if (port !in 1..65535) throw CommandBadArgs("端口范围是 1..65535: $port")
         return port
-    }
-
-    private fun screenTimeout(rest: List<String>): CommandReply {
-        val arg = rest.singleOrNull() ?: throw CommandBadArgs("用法: screen timeout <sec|off>")
-        val ms = if (arg == "off") 0L else {
-            val sec = arg.toLongOrNull() ?: throw CommandBadArgs("需要秒数或 off: $arg")
-            if (sec !in 0..86_400) throw CommandBadArgs("秒数范围是 0..86400")
-            sec * 1000L
-        }
-        if (!systemScreenTimeout.applyMs(ms)) {
-            return CommandReply.failed(
-                "无法写入系统熄屏时间：缺少 WRITE_SETTINGS；先 " +
-                    SystemScreenTimeout.grantCommand(context.packageName)
-            )
-        }
-        notifySession()
-        return CommandReply.ok(if (ms == 0L) "screen_off=off" else "screen_off=${ms / 1000}s")
     }
 
     private fun help(rest: List<String>): CommandReply = router.help(rest)

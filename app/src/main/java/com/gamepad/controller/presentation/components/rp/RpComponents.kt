@@ -9,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -273,69 +272,6 @@ fun RpBackButton(
         )
         if (metrics.terminal == TerminalType.HANDHELD) {
             RpKeycap(label = "B", sizeDp = metrics.keycapSizeDp)
-        }
-    }
-}
-
-/** 占位页面通用骨架（后续票替换为正式页面）。 */
-@Composable
-fun RpStubPage(
-    title: String,
-    description: String,
-    metrics: RpLayoutMetrics,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier,
-    detail: String? = null,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-    actionContent: (@Composable () -> Unit)? = null
-) {
-    Column(
-        modifier = modifier
-            .background(RpColors.Canvas)
-            .padding(
-                PaddingValues(
-                    horizontal = (metrics.contentPaddingDp * 2f).dp,
-                    vertical = metrics.contentPaddingDp.dp
-                )
-            ),
-        verticalArrangement = Arrangement.spacedBy((metrics.contentPaddingDp * 0.8f).dp)
-    ) {
-        RpBackButton(onClick = onBack, metrics = metrics)
-        Spacer(Modifier.height((metrics.contentPaddingDp * 0.4f).dp))
-        Text(
-            text = title,
-            color = RpColors.TextPrimary,
-            fontSize = (metrics.titleSp + 4f).sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (!detail.isNullOrBlank()) {
-            Text(
-                text = detail,
-                color = RpColors.TextSecondary,
-                fontSize = metrics.baseSp.sp,
-                lineHeight = (metrics.baseSp * 1.4f).sp
-            )
-        }
-        RpBanner(
-            text = description,
-            level = RpBannerLevel.INFO,
-            fontSizeSp = metrics.baseSp
-        )
-        if (actionLabel != null && onAction != null) {
-            Spacer(Modifier.height((metrics.contentPaddingDp * 0.5f).dp))
-            RpPrimaryButton(
-                text = actionLabel,
-                onClick = onAction,
-                metrics = metrics,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-        if (actionContent != null) {
-            Spacer(Modifier.height((metrics.contentPaddingDp * 0.5f).dp))
-            actionContent()
         }
     }
 }

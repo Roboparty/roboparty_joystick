@@ -258,19 +258,6 @@ class AppSessionModelTest {
     }
 
     @Test
-    fun connectionDialogOverlayOpensAndCloses() {
-        val state = AppSessionReducer.reduce(
-            AppSessionState(),
-            AppSessionEvent.OpenConnectionDialog,
-            home()
-        )
-        assertEquals(AppOverlay.CONNECTION_DIALOG, state.overlay)
-        val closed = AppSessionReducer.reduce(state, AppSessionEvent.Back, home())
-        assertEquals(AppOverlay.NONE, closed.overlay)
-        assertEquals(AppRoute.HOME, closed.route)
-    }
-
-    @Test
     fun homeFocusMovesBetweenNavAndStageAndActivatesFocusedItem() {
         val disconnected = home()
         var state = AppSessionState()
