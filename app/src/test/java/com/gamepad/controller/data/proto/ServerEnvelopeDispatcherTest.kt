@@ -252,7 +252,12 @@ class ServerEnvelopeDispatcherTest {
         )
         assertEquals(listOf("skillEvent"), eventSink.calls)
         assertEquals("play_selected", eventSink.skillEvent!!.operation)
+        assertEquals("failed", eventSink.skillEvent!!.outcome)
+        assertEquals(true, eventSink.skillEvent!!.finalResult)
         assertEquals(2, eventSink.skillEvent!!.code)
+        assertEquals("busy", eventSink.skillEvent!!.message)
+        assertEquals("inference", eventSink.skillEvent!!.state)
+        assertEquals(456L, eventSink.skillEvent!!.timestampMs)
     }
 
     @Test

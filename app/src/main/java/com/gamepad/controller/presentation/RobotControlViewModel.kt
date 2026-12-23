@@ -43,6 +43,7 @@ import com.gamepad.controller.domain.model.LeaseState
 import com.gamepad.controller.domain.model.PostureMode
 import com.gamepad.controller.domain.model.RawInput
 import com.gamepad.controller.domain.model.SkillActionPhase
+import com.gamepad.controller.domain.model.SkillEventMapper
 import com.gamepad.controller.domain.model.SkillExecutionPolicy
 import com.gamepad.controller.domain.model.SkillItem
 import com.gamepad.controller.domain.model.SkillUiState
@@ -446,6 +447,18 @@ class RobotControlViewModel @Inject constructor(
 
     fun requestSkillAbort() {
         if (_skillUiState.value.busy) return
+        val state = controlChannel.skillState.value
+        val reason = SkillExecutionPolicy.abortDisabledReason(state)
+        if (reason != null) {
+            _skillUiState.update {
+                it.copy(
+                    confirmingSkill = null,
+                    message = reason,
+                    errorCode = if (state?.stale == true) 22 else null
+                )
+            }
+            return
+        }
         _skillUiState.update {
             it.copy(
                 confirmingSkill = null,
@@ -668,6 +681,7 @@ class RobotControlViewModel @Inject constructor(
         observeTokenValidity()
         observeRobotStatus()
         observeSkillState()
+        observeSkillEvents()
         observeTakeover()
         setupChannelCallbacks()
     }
@@ -846,6 +860,7 @@ class RobotControlViewModel @Inject constructor(
         viewModelScope.launch {
             controlChannel.skillState.collect { state ->
                 val locked = SkillExecutionPolicy.isLocked(state)
+                val stale = SkillExecutionPolicy.isStale(state)
                 val wasBlocked = skillActiveBlocked
                 skillActiveBlocked = locked
                 if (locked && !wasBlocked) {
@@ -855,8 +870,31 @@ class RobotControlViewModel @Inject constructor(
                     publishInput()
                     sendControlPacket()
                 }
-                if (_skillUiState.value.locked != locked) {
-                    _skillUiState.update { it.copy(locked = locked) }
+                if (_skillUiState.value.locked != locked || _skillUiState.value.stale != stale) {
+                    _skillUiState.update {
+                        it.copy(
+                            locked = locked,
+                            stale = stale,
+                            confirmingSkill = if (stale) null else it.confirmingSkill
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 消费机器人 /robot_events 过滤后的异步失败/超时/取消提示。
+     *
+     * 只更新提示文案与错误码，不覆盖 active/进度/锁定/stale——这些始终由
+     * SkillState 快照推导（事件与状态冲突时以快照为准）。
+     */
+    private fun observeSkillEvents() {
+        viewModelScope.launch {
+            controlChannel.skillEvents.collect { event ->
+                val notice = SkillEventMapper.map(event) ?: return@collect
+                _skillUiState.update {
+                    it.copy(message = notice.message, errorCode = notice.code)
                 }
             }
         }

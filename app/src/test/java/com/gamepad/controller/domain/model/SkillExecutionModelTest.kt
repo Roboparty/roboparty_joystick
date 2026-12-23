@@ -5,9 +5,11 @@ package com.gamepad.controller.domain.model
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import roboparty.v1.Skill.SkillCommandResult
+import roboparty.v1.Skill.SkillEvent
 import roboparty.v1.Skill.SkillState
 
 class SkillExecutionModelTest {
@@ -126,6 +128,112 @@ class SkillExecutionModelTest {
         assertTrue(blankMessage.contains("桥不可用或状态过期"))
         assertFalse(blankMessage.contains("时长"))
         assertFalse(blankMessage.contains("剩余"))
+    }
+
+    private fun event(
+        operation: String = "play_selected",
+        outcome: String = "failed",
+        finalResult: Boolean = true,
+        code: Int = 2,
+        message: String = "busy"
+    ): SkillEvent = SkillEvent.newBuilder()
+        .setOperation(operation)
+        .setOutcome(outcome)
+        .setFinalResult(finalResult)
+        .setCode(code)
+        .setMessage(message)
+        .setState("inference")
+        .setTimestampMs(1234)
+        .build()
+
+    @Test
+    fun staleStateLocksExecuteAndAbortShowsHintAndRecovers() {
+        val stale = state(stale = true)
+        assertTrue(SkillExecutionPolicy.isStale(stale))
+        val hint = SkillExecutionPolicy.staleMessage(stale)!!
+        assertTrue(hint.contains("过期"))
+        assertTrue(hint.contains("桥不可用"))
+        assertFalse(SkillExecutionPolicy.canExecute(stale, "wave/motion/wave"))
+        assertTrue(
+            SkillExecutionPolicy.disabledReason(stale, "wave/motion/wave")!!
+                .contains("桥不可用")
+        )
+
+        val staleActive = state(active = "wave/motion/wave", stale = true)
+        assertFalse(SkillExecutionPolicy.canAbort(staleActive))
+        assertTrue(
+            SkillExecutionPolicy.abortDisabledReason(staleActive)!!
+                .contains("桥不可用")
+        )
+
+        // Clearing stale from the next fresh snapshot restores both paths.
+        val freshActive = state(active = "wave/motion/wave", stale = false)
+        assertNull(SkillExecutionPolicy.staleMessage(freshActive))
+        assertFalse(SkillExecutionPolicy.isStale(freshActive))
+        assertTrue(SkillExecutionPolicy.canAbort(freshActive))
+        val fresh = state(stale = false)
+        assertTrue(SkillExecutionPolicy.canExecute(fresh, "wave/motion/wave"))
+        assertFalse(SkillExecutionPolicy.canExecute(fresh, "dance1/motion/dance1"))
+    }
+
+    @Test
+    fun skillEventsMapFailureTimeoutCancelledAndIgnoreNonSkillOrNonFinal() {
+        val failed = SkillEventMapper.map(
+            event(operation = "play_selected", outcome = "failed", code = 2, message = "busy")
+        )!!
+        assertTrue(failed.message.contains("执行动作"))
+        assertTrue(failed.message.contains("失败"))
+        assertTrue(failed.message.contains("错误码 2"))
+        assertTrue(failed.message.contains("正忙"))
+        assertTrue(failed.message.contains("busy"))
+        assertEquals(2, failed.code)
+
+        val timeout = SkillEventMapper.map(
+            event(operation = "select_policy", outcome = "timeout", code = 6,
+                message = "timed out")
+        )!!
+        assertTrue(timeout.message.contains("预选技能"))
+        assertTrue(timeout.message.contains("超时"))
+        assertTrue(timeout.message.contains("错误码 6"))
+        assertEquals(6, timeout.code)
+
+        val cancelled = SkillEventMapper.map(
+            event(operation = "return_to_initial", outcome = "cancelled", code = 5,
+                message = "operator cancelled")
+        )!!
+        assertTrue(cancelled.message.contains("返回初始策略"))
+        assertTrue(cancelled.message.contains("已取消"))
+        assertTrue(cancelled.message.contains("错误码 5"))
+        assertEquals(5, cancelled.code)
+
+        assertNull(SkillEventMapper.map(event(outcome = "started", code = 0, message = "")))
+        assertNull(SkillEventMapper.map(event(outcome = "succeeded", code = 0)))
+        assertNull(SkillEventMapper.map(event(finalResult = false, outcome = "failed")))
+        assertNull(SkillEventMapper.map(event(operation = "reset_joints")))
+        assertNull(SkillEventMapper.map(event(operation = "clear_errors")))
+    }
+
+    @Test
+    fun eventFailureNeverOverridesStateSnapshotLockAndReconnectRestoresFromSnapshots() {
+        // Event says failed, but snapshot still shows an active motion: the
+        // snapshot decides lock/progress/stale; the event is only a hint.
+        val playing = state(active = "wave/motion/wave", progress = 0.5f)
+        val notice = SkillEventMapper.map(event(outcome = "failed", code = 2))!!
+        assertTrue(notice.message.isNotBlank())
+        assertTrue(SkillExecutionPolicy.isLocked(playing))
+        assertFalse(SkillExecutionPolicy.isStale(playing))
+        assertEquals("wave/motion/wave", playing.activeSkill)
+
+        // Disconnect clears flows (null); reconnect replays fresh catalog/state,
+        // dropping the old lock/stale instead of remembering them locally.
+        assertFalse(SkillExecutionPolicy.isLocked(null))
+        assertNull(SkillExecutionPolicy.staleMessage(null))
+        val reconnected = state(active = "", selected = "dance0/motion/dance0")
+        assertFalse(SkillExecutionPolicy.isLocked(reconnected))
+        assertTrue(SkillExecutionPolicy.canExecute(reconnected, "dance0/motion/dance0"))
+        val reconnectedStale = state(active = "wave/motion/wave", stale = true)
+        assertTrue(SkillExecutionPolicy.isStale(reconnectedStale))
+        assertFalse(SkillExecutionPolicy.canAbort(reconnectedStale))
     }
 
     @Test

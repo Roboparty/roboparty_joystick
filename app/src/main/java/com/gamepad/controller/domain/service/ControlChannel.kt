@@ -9,9 +9,11 @@ import com.gamepad.controller.data.model.packet.ControlPacket
 import com.gamepad.controller.domain.model.LeaseState
 import com.gamepad.controller.domain.model.TakeoverOutcome
 import com.gamepad.controller.domain.model.TakeoverRequest
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import roboparty.v1.Skill.SkillCatalog
 import roboparty.v1.Skill.SkillCommandResult
+import roboparty.v1.Skill.SkillEvent
 import roboparty.v1.Skill.SkillState
 import roboparty.v1.Status.Notice
 import roboparty.v1.Status.RobotStatus
@@ -83,6 +85,12 @@ interface ControlChannel {
      * 服务端 5 Hz 持续推送，断线后为 null
      */
     val skillState: StateFlow<SkillState?>
+
+    /**
+     * 机器人 /robot_events 过滤后的技能异步结果事件（辅助错误/终态提示）。
+     * 不保存历史，仅实时分发；状态仍以 [skillState] 快照为准。
+     */
+    val skillEvents: SharedFlow<SkillEvent>
 
     /**
      * 发送技能执行请求并等待同步 SkillCommandResult；断线/超时返回 null。

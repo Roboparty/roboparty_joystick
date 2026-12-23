@@ -83,6 +83,9 @@ fun SkillLibraryPanel(
     val aborting = skillUi.phase == SkillActionPhase.ABORTING ||
         skillUi.phase == SkillActionPhase.AWAITING_CLEAR
     val showAbort = SkillExecutionPolicy.isLocked(state) || aborting
+    val abortDisabledReason = if (aborting) null
+        else SkillExecutionPolicy.abortDisabledReason(state)
+    val staleMessage = SkillExecutionPolicy.staleMessage(state)
 
     Box(
         modifier = modifier
@@ -121,7 +124,7 @@ fun SkillLibraryPanel(
                 if (showAbort) {
                     TextButton(
                         onClick = onAbortSkill,
-                        enabled = !aborting
+                        enabled = !aborting && abortDisabledReason == null
                     ) {
                         Text(if (aborting) "正在返回…" else "返回/退出")
                     }
@@ -173,6 +176,22 @@ fun SkillLibraryPanel(
                         text = "动作执行中或已完成保持末帧：普通操控与其他技能已锁定，请先返回/退出",
                         fontSize = 12.sp,
                         color = Color(0xFFB8561A)
+                    )
+                }
+                if (staleMessage != null) {
+                    Text(
+                        text = staleMessage,
+                        fontSize = 12.sp,
+                        color = Color(0xFFD93025)
+                    )
+                }
+                abortDisabledReason?.takeIf {
+                    aborting.not() && showAbort && staleMessage == null
+                }?.let { reason ->
+                    Text(
+                        text = reason,
+                        fontSize = 12.sp,
+                        color = Color(0xFF666666)
                     )
                 }
                 skillUi.message?.let { message ->

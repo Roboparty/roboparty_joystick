@@ -35,8 +35,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -139,6 +142,8 @@ class WssControlChannel(
     override val skillCatalog: StateFlow<SkillCatalog?> = _skillCatalog.asStateFlow()
     private val _skillState = MutableStateFlow<SkillState?>(null)
     override val skillState: StateFlow<SkillState?> = _skillState.asStateFlow()
+    private val _skillEvents = MutableSharedFlow<SkillEvent>(extraBufferCapacity = 16)
+    override val skillEvents: SharedFlow<SkillEvent> = _skillEvents.asSharedFlow()
     private val skillPending = ConcurrentHashMap<String, CompletableDeferred<SkillCommandResult?>>()
     private val skillRequestSeq = AtomicInteger(0)
     private val _takeoverRequest = MutableStateFlow<TakeoverRequest?>(null)
@@ -708,7 +713,8 @@ class WssControlChannel(
         }
 
         override fun onSkillEvent(event: SkillEvent) {
-            // 机器人事件展示在后续迭代接入。
+            // 辅助异步结果：不写 skillState，由 ViewModel 映射为错误/提示展示。
+            _skillEvents.tryEmit(event)
         }
 
         override fun onError(message: String) {
