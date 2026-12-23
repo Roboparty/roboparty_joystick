@@ -37,23 +37,75 @@ class CommandRouter(
             .filter { tokens.size >= it.path.size && tokens.subList(0, it.path.size) == it.path }
             .maxByOrNull { it.path.size }
             ?: return CommandReply.unknown(
-                "unknown command: ${tokens.joinToString(" ")}; try: help"
+                "unknown command: ${redactSecrets(tokens)}; try: help"
             )
 
         val rest = tokens.drop(spec.path.size)
         if (!spec.acceptsArgs && rest.isNotEmpty()) {
-            return CommandReply.badArgs("${spec.path.joinToString(" ")} 不接受参数: ${rest.joinToString(" ")}")
+            return CommandReply.badArgs(
+                "${spec.path.joinToString(" ")} 不接受参数: ${redactSecrets(rest)}"
+            )
         }
         return try {
             spec.handler(rest)
         } catch (e: CommandBadArgs) {
-            CommandReply.badArgs(e.message ?: "bad args")
+            CommandReply.badArgs(redactSecretText(e.message ?: "bad args", tokens))
         } catch (e: CommandNotReady) {
-            CommandReply.notReady(e.message ?: "not ready")
+            CommandReply.notReady(redactSecretText(e.message ?: "not ready", tokens))
         } catch (e: Exception) {
-            Log.e(TAG, "command failed: ${tokens.joinToString(" ")}", e)
-            CommandReply.failed("internal error: ${e.message}")
+            Log.e(
+                TAG,
+                "command failed: ${redactSecrets(tokens)}: " +
+                    redactSecretText(e.message.orEmpty(), tokens),
+                e
+            )
+            CommandReply.failed("internal error: ${redactSecretText(e.message.orEmpty(), tokens)}")
         }
+    }
+
+    /** 日志/错误里去掉 `--password` 等敏感选项的值，绝不回显密码。 */
+    private fun redactSecrets(tokens: List<String>): String {
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i < tokens.size) {
+            val token = tokens[i]
+            when {
+                token == "--password" -> {
+                    out += token
+                    out += if (i + 1 < tokens.size) "***" else ""
+                    i += 2
+                }
+                token.startsWith("--password=") -> {
+                    out += "--password=***"
+                    i++
+                }
+                else -> {
+                    out += token
+                    i++
+                }
+            }
+        }
+        return out.joinToString(" ")
+    }
+
+    private fun redactSecretText(text: String, tokens: List<String>): String {
+        var out = text
+        var i = 0
+        while (i < tokens.size) {
+            val token = tokens[i]
+            if (token == "--password" && i + 1 < tokens.size) {
+                val value = tokens[i + 1]
+                if (value.isNotEmpty()) out = out.replace(value, "***")
+                i += 2
+            } else if (token.startsWith("--password=")) {
+                val value = token.substringAfter('=')
+                if (value.isNotEmpty()) out = out.replace(value, "***")
+                i++
+            } else {
+                i++
+            }
+        }
+        return out
     }
 
     fun help(prefix: List<String>): CommandReply {

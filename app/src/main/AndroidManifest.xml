@@ -10,9 +10,13 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
 
-    <!-- WiFi 扫描需要位置权限 -->
+    <!-- WiFi 扫描/连接需要位置权限；Android 13+ 还需附近 WiFi/设备权限 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="33" />
 
     <!-- ==================== 手柄震动反馈 ==================== -->
     <uses-permission android:name="android.permission.VIBRATE" />

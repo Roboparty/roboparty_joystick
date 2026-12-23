@@ -132,12 +132,7 @@ fun NetworkSettings(
     }
 
     val requestLocationPermission: () -> Unit = {
-        permissionLauncher.launch(
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            )
-        )
+        permissionLauncher.launch(requiredWifiPermissions())
     }
 
 
@@ -184,13 +179,8 @@ fun NetworkSettings(
 
         // 初始化
         if (wifiEnabled && !hasLocationPermission) {
-            // 请求位置权限
-            permissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                )
-            )
+            // 请求位置/附近 WiFi 权限
+            permissionLauncher.launch(requiredWifiPermissions())
         } else {
             refreshWifiState(requestScan = true)
         }
@@ -485,12 +475,29 @@ fun NetworkSettings(
 }
 
 /**
- * 检查位置权限
+ * WiFi 扫描/连接需要的位置与附近 WiFi 权限（Android 13+ 增加 NEARBY_WIFI_DEVICES）。
+ */
+private fun requiredWifiPermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        arrayOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        )
+    } else {
+        arrayOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+    }
+
+/**
+ * 检查位置/附近 WiFi 权限
  */
 private fun checkLocationPermission(context: Context): Boolean {
-    return ContextCompat.checkSelfPermission(
-        context, Manifest.permission.ACCESS_FINE_LOCATION
-    ) == PackageManager.PERMISSION_GRANTED
+    return requiredWifiPermissions().all { permission ->
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
 }
 
 /**
