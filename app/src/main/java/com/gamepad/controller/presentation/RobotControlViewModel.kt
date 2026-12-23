@@ -14,6 +14,7 @@ import com.gamepad.controller.command.CommandReply
 import com.gamepad.controller.command.ConfirmCommandSnapshot
 import com.gamepad.controller.command.InjectedInput
 import com.gamepad.controller.command.LiveSession
+import com.gamepad.controller.command.SafetyCommandSnapshot
 import com.gamepad.controller.data.auth.PairingSessionCoordinator
 import com.gamepad.controller.data.auth.PairingUseCase
 import com.gamepad.controller.data.auth.RobotAboutClient
@@ -42,9 +43,11 @@ import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.data.service.WssControlChannel
 import com.gamepad.controller.data.settings.EndpointStore
+import com.gamepad.controller.data.settings.SafetyAcknowledgementStore
 import com.gamepad.controller.data.settings.SavedApPasswordStore
 import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.domain.model.AboutState
+import com.gamepad.controller.domain.model.AppOverlay
 import com.gamepad.controller.domain.model.AppRoute
 import com.gamepad.controller.domain.model.AppSessionEvent
 import com.gamepad.controller.domain.model.AppSessionReducer
@@ -66,7 +69,16 @@ import com.gamepad.controller.domain.model.DeviceSummary
 import com.gamepad.controller.domain.model.DeviceSummaryFactory
 import com.gamepad.controller.domain.model.RobotBodyStateMapper
 import com.gamepad.controller.domain.model.RobotBodyStatusUi
+import com.gamepad.controller.domain.model.SAFETY_NOTICE_VERSION
+import com.gamepad.controller.domain.model.SafetyCancelDecision
+import com.gamepad.controller.domain.model.SafetyCancelInput
+import com.gamepad.controller.domain.model.SafetyNoticeCopy
+import com.gamepad.controller.domain.model.SafetyNoticeEvent
+import com.gamepad.controller.domain.model.SafetyNoticePolicy
+import com.gamepad.controller.domain.model.SafetyNoticeReducer
+import com.gamepad.controller.domain.model.SafetyNoticeState
 import com.gamepad.controller.domain.model.RobotGateException
+import com.gamepad.controller.domain.model.SessionDirection
 import com.gamepad.controller.domain.model.RobotValidationGate
 import com.gamepad.controller.domain.model.SpeedSyncState
 import com.gamepad.controller.domain.model.DiscoveryEffect
@@ -76,6 +88,8 @@ import com.gamepad.controller.domain.model.DiscoveryScanPhase
 import com.gamepad.controller.domain.model.DiscoveryScreen
 import com.gamepad.controller.domain.model.DiscoveryUiState
 import com.gamepad.controller.domain.model.FieldGroup
+import com.gamepad.controller.domain.model.HomeCtaAction
+import com.gamepad.controller.domain.model.HomeFocusKey
 import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.InputMerger
 import com.gamepad.controller.domain.model.InputSourceId
@@ -211,6 +225,21 @@ class RobotControlViewModel @Inject constructor(
     val confirmState: StateFlow<ConfirmFlowState> = _confirmState.asStateFlow()
     private var confirmRetryJob: Job? = null
 
+    // ==================== 首次控制安全须知 & 全局过渡/提示 ====================
+
+    private val safetyAcknowledgements = SafetyAcknowledgementStore(appContext)
+    private val _safetyNotice = MutableStateFlow(SafetyNoticeState())
+    val safetyNotice: StateFlow<SafetyNoticeState> = _safetyNotice.asStateFlow()
+
+    private val _controlIntroToken = MutableStateFlow(0)
+    val controlIntroToken: StateFlow<Int> = _controlIntroToken.asStateFlow()
+
+    private val _uiToast = MutableStateFlow<String?>(null)
+    val uiToast: StateFlow<String?> = _uiToast.asStateFlow()
+    private val _uiToastWarning = MutableStateFlow(false)
+    val uiToastWarning: StateFlow<Boolean> = _uiToastWarning.asStateFlow()
+    private var uiToastJob: Job? = null
+
     private data class ConfirmGateOverrides(
         val minProtocolVersion: Int? = null,
         val additionalFeatures: Set<String> = emptySet(),
@@ -226,11 +255,30 @@ class RobotControlViewModel @Inject constructor(
         ) {
             return
         }
+        // 进入控制前先走安全须知门禁（触屏按钮与手柄 A 走同一入口）。
+        val state = _sessionState.value
+        if (state.route == AppRoute.HOME && state.overlay == AppOverlay.NONE) {
+            val action = when {
+                event is AppSessionEvent.CtaClick && event.action == HomeCtaAction.OPEN_CONTROL -> true
+                event is AppSessionEvent.Confirm &&
+                    state.focus == HomeFocusKey.PRIMARY_CTA &&
+                    homeUi?.cta?.action == HomeCtaAction.OPEN_CONTROL -> true
+                else -> false
+            }
+            if (action) {
+                enterControlSession(cinematic = true)
+                return
+            }
+        }
         _sessionState.update { AppSessionReducer.reduce(it, event, homeUi) }
     }
 
-    /** 统一返回：确认页 / T-02 搜索页先处理各自子状态，再退回会话路由。 */
+    /** 统一返回：安全须知 / 确认页 / T-02 搜索页先处理各自子状态，再退回会话路由。 */
     fun handleBack(homeUi: HomeUiModel? = null) {
+        if (_safetyNotice.value.visible) {
+            onSafetyCancel()
+            return
+        }
         if (_sessionState.value.route == AppRoute.CONFIRM) {
             onConfirmBack()
             return
@@ -257,12 +305,145 @@ class RobotControlViewModel @Inject constructor(
             ConfirmPageMode.FIRST_CONFIRM, ConfirmPageMode.SESSION_ENDED -> {
                 if (!state.canStartControl) return
                 _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.StartControl) }
-                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONTROL))
+                enterControlSession(cinematic = false)
             }
             ConfirmPageMode.CURRENT_DEVICE -> {
-                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONTROL))
+                enterControlSession(cinematic = false)
             }
             ConfirmPageMode.VALIDATION_ERROR -> Unit
+        }
+    }
+
+    // ==================== 首次控制安全须知 ====================
+
+    private fun currentRobotIdForSafety(): String {
+        val summary = currentDeviceSummary()
+        val ui = _uiState.value
+        return listOf(
+            summary.serial,
+            summary.softwareSn,
+            summary.machineId,
+            _robotBinding.value?.serial.orEmpty(),
+            "${ui.serverHost}:${ui.serverPort}"
+        ).firstOrNull { it.isNotBlank() } ?: "robot"
+    }
+
+    private fun currentRobotNameForSafety(): String {
+        val name = currentDeviceSummary().name
+        if (name.isNotBlank() && name != DeviceSummaryFactory.UNREPORTED) return name
+        return _uiState.value.serverHost.ifBlank { "机器人" }
+    }
+
+    /** 进入控制会话统一入口：首次未确认安全须知时先弹 T-01；确认后按需播放转场。 */
+    private fun enterControlSession(cinematic: Boolean): Boolean {
+        val ui = _uiState.value
+        if (ui.connectionStatus != ConnectionStatus.CONNECTED) {
+            showUiToast("当前设备不可进入控制")
+            return false
+        }
+        val flow = _confirmState.value
+        if (flow.failure != null) {
+            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
+            return false
+        }
+        if (!flow.canStartControl) {
+            showUiToast("当前设备不可进入控制")
+            return false
+        }
+        if (!flow.inSession) {
+            _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.StartControl) }
+        }
+        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONTROL))
+        val robotId = currentRobotIdForSafety()
+        if (!safetyAcknowledgements.hasAcknowledged(robotId, SAFETY_NOTICE_VERSION)) {
+            _safetyNotice.value = SafetyNoticeReducer.reduce(
+                SafetyNoticeState(),
+                SafetyNoticeEvent.Open(robotId, currentRobotNameForSafety())
+            )
+        } else if (cinematic) {
+            _controlIntroToken.value = _controlIntroToken.value + 1
+        }
+        return true
+    }
+
+    fun onSafetyToggle(index: Int) {
+        _safetyNotice.update {
+            SafetyNoticeReducer.reduce(it, SafetyNoticeEvent.Toggle(index))
+        }
+    }
+
+    fun onSafetyMoveFocus(direction: SessionDirection) {
+        _safetyNotice.update {
+            SafetyNoticeReducer.reduce(it, SafetyNoticeEvent.MoveFocus(direction))
+        }
+    }
+
+    fun onSafetyActivateFocused() {
+        val state = _safetyNotice.value
+        if (!state.visible) return
+        when (val action = state.focusedAction) {
+            is com.gamepad.controller.domain.model.SafetyFocusAction.Item -> onSafetyToggle(action.index)
+            com.gamepad.controller.domain.model.SafetyFocusAction.Cancel -> onSafetyCancel()
+            com.gamepad.controller.domain.model.SafetyFocusAction.Confirm -> {
+                if (state.canConfirm) {
+                    onSafetyConfirm()
+                } else {
+                    showUiToast(SafetyNoticeCopy.CONFIRM_DISABLED_TOAST, warn = true)
+                }
+            }
+        }
+    }
+
+    fun onSafetyConfirm() {
+        val state = _safetyNotice.value
+        if (!state.canConfirm) return
+        safetyAcknowledgements.acknowledge(state.robotId, SAFETY_NOTICE_VERSION)
+        _safetyNotice.value = SafetyNoticeReducer.reduce(state, SafetyNoticeEvent.Confirm)
+        // 安全须知确认后进入控制并播放首页→控制转场（HTML pendingHomeCinematic 路径）。
+        _controlIntroToken.value = _controlIntroToken.value + 1
+        showUiToast(SafetyNoticeCopy.CONFIRMED_TOAST)
+    }
+
+    private fun currentSafetyCancelInput(): SafetyCancelInput {
+        val ui = _uiState.value
+        val busy = ui.isEstopping || ui.estopStatus in setOf(
+            com.gamepad.controller.domain.model.EstopStatus.SENDING,
+            com.gamepad.controller.domain.model.EstopStatus.WAITING
+        )
+        return SafetyCancelInput(
+            connected = ui.connectionStatus == ConnectionStatus.CONNECTED,
+            bodyState = currentBodyStatus().state,
+            busy = busy,
+            protectFailed = false
+        )
+    }
+
+    fun onSafetyCancel() {
+        val state = _safetyNotice.value
+        if (!state.visible) return
+        val decision = SafetyNoticePolicy.cancelDecision(currentSafetyCancelInput())
+        if (decision != SafetyCancelDecision.AllowReturnConfirm) {
+            showUiToast(SafetyNoticePolicy.cancelMessage(decision), warn = true)
+            return
+        }
+        _safetyNotice.value = SafetyNoticeReducer.reduce(
+            state,
+            SafetyNoticeEvent.Cancel(decision)
+        )
+        _confirmState.update {
+            ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.CancelSafety)
+        }
+        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
+        showUiToast(SafetyNoticeCopy.CANCEL_ALLOWED_TOAST)
+    }
+
+    private fun showUiToast(message: String, warn: Boolean = false) {
+        uiToastJob?.cancel()
+        _uiToastWarning.value = warn
+        _uiToast.value = message
+        uiToastJob = viewModelScope.launch {
+            delay(if (warn) 2800L else 2200L)
+            if (_uiToast.value == message) _uiToast.value = null
         }
     }
 
@@ -1390,8 +1571,11 @@ class RobotControlViewModel @Inject constructor(
                 return CommandReply.ok("already in control session; poll: confirm status")
             }
             _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.StartControl) }
-            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONTROL))
-            return CommandReply.ok("control session started; poll: confirm status")
+            enterControlSession(cinematic = false)
+            val modal = if (_safetyNotice.value.visible) 1 else 0
+            return CommandReply.ok(
+                "control session started safety_modal=$modal; poll: confirm/safety status"
+            )
         }
 
         override fun confirmRetry(): CommandReply {
@@ -1417,6 +1601,36 @@ class RobotControlViewModel @Inject constructor(
                 return CommandReply.notReady("当前没有进行中的控制会话")
             }
             return CommandReply.ok("session ended; poll: confirm status")
+        }
+
+        override fun safetySnapshot(): SafetyCommandSnapshot {
+            val ui = _uiState.value
+            val modal = _safetyNotice.value
+            val cancelInput = currentSafetyCancelInput()
+            return SafetyCommandSnapshot(
+                version = SAFETY_NOTICE_VERSION,
+                robotId = if (modal.visible) modal.robotId else currentRobotIdForSafety(),
+                robotName = if (modal.visible) modal.robotName else currentRobotNameForSafety(),
+                acknowledged = safetyAcknowledgements.hasAcknowledged(
+                    currentRobotIdForSafety(),
+                    SAFETY_NOTICE_VERSION
+                ),
+                modalVisible = modal.visible,
+                checkedCount = modal.checked.size,
+                canConfirm = modal.canConfirm,
+                focus = modal.focused,
+                connected = ui.connectionStatus == ConnectionStatus.CONNECTED,
+                bodyState = currentBodyStatus().state,
+                busy = cancelInput.busy,
+                protectFailed = cancelInput.protectFailed
+            )
+        }
+
+        override fun safetyReset(): CommandReply {
+            safetyAcknowledgements.clearAll()
+            return CommandReply.ok(
+                "safety acknowledgements cleared; modal_visible=${if (_safetyNotice.value.visible) 1 else 0}"
+            )
         }
 
         override fun confirmCheck(
@@ -2488,6 +2702,7 @@ class RobotControlViewModel @Inject constructor(
         confirmRetryJob?.cancel()
         confirmRetryJob = null
         _confirmState.value = ConfirmFlowState()
+        _safetyNotice.value = SafetyNoticeState()
         // 先置 CONNECTING：探测可能挂起，期间不能再放第二个 connect 进来。
         _uiState.value = _uiState.value.copy(
             serverHost = configuredHost,
@@ -2576,7 +2791,8 @@ class RobotControlViewModel @Inject constructor(
             _confirmState.value,
             ConfirmFlowEvent.ConnectionBoundary
         )
-        if (_sessionState.value.route == AppRoute.CONFIRM) {
+        _safetyNotice.value = SafetyNoticeState()
+        if (_sessionState.value.route == AppRoute.CONFIRM || _sessionState.value.route == AppRoute.CONTROL) {
             dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
         }
         // 探测阶段被取消时通道状态可能还是 DISCONNECTED，同值不会触发订阅。
@@ -2695,6 +2911,7 @@ class RobotControlViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
         confirmRetryJob?.cancel()
+        uiToastJob?.cancel()
         commandBus.unregister(liveSession)
         clearInjectedInput()
         controlSendJob?.cancel()

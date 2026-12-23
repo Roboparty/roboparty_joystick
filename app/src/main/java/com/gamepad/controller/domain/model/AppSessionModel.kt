@@ -371,6 +371,9 @@ object HomeUiModelFactory {
 data class AppSessionState(
     val route: AppRoute = AppRoute.HOME,
     val guideTopic: String? = null,
+    val guideReturnTo: GuideReturnTarget = GuideReturnTarget.HOME,
+    val guideFocus: String? = null,
+    val settingsTab: String? = null,
     val overlay: AppOverlay = AppOverlay.NONE,
     val focus: HomeFocusKey = HomeFocusKey.PRIMARY_CTA,
     val dropdownFocus: DeviceDropdownKind = DeviceDropdownKind.SEARCH,
@@ -385,6 +388,11 @@ sealed interface AppSessionEvent {
     data object OpenConnectionDialog : AppSessionEvent
     data object CloseOverlay : AppSessionEvent
     data class OpenRoute(val route: AppRoute, val guideTopic: String? = null) : AppSessionEvent
+    data class GuideTopicClick(val topic: GuideTopic) : AppSessionEvent
+    data class OpenGuide(
+        val topic: GuideTopic?,
+        val returnTo: GuideReturnTarget = GuideReturnTarget.HOME
+    ) : AppSessionEvent
     data class FeatureClick(val feature: HomeFeatureId) : AppSessionEvent
     data class CtaClick(val action: HomeCtaAction) : AppSessionEvent
     data class CalloutClick(val action: HomeCalloutAction) : AppSessionEvent
@@ -426,8 +434,13 @@ object AppSessionReducer {
         is AppSessionEvent.OpenRoute -> state.copy(
             route = event.route,
             guideTopic = event.guideTopic,
+            guideReturnTo = GuideReturnTarget.HOME,
+            guideFocus = null,
+            settingsTab = null,
             overlay = AppOverlay.NONE
         )
+        is AppSessionEvent.GuideTopicClick -> guideTopicClick(state, event.topic)
+        is AppSessionEvent.OpenGuide -> openGuide(state, event.topic, event.returnTo)
         is AppSessionEvent.FeatureClick -> featureClick(state, event.feature)
         is AppSessionEvent.CtaClick -> ctaClick(state, event.action)
         is AppSessionEvent.CalloutClick -> calloutClick(state, event.action)
@@ -456,6 +469,9 @@ object AppSessionReducer {
                 return state.copy(dropdownFocus = order[next])
             }
             AppOverlay.CONNECTION_DIALOG, AppOverlay.NONE -> Unit
+        }
+        if (state.route == AppRoute.GUIDE || state.route == AppRoute.SAFETY) {
+            return moveGuideFocus(state, direction)
         }
         if (state.route != AppRoute.HOME) return state
 
@@ -493,7 +509,9 @@ object AppSessionReducer {
             }
             AppOverlay.CONNECTION_DIALOG -> state
             AppOverlay.NONE -> {
-                if (state.route != AppRoute.HOME) {
+                if (state.route == AppRoute.GUIDE || state.route == AppRoute.SAFETY) {
+                    confirmGuide(state)
+                } else if (state.route != AppRoute.HOME) {
                     state
                 } else {
                     when (state.focus) {
@@ -522,13 +540,98 @@ object AppSessionReducer {
 
     private fun back(state: AppSessionState): AppSessionState = when {
         state.overlay != AppOverlay.NONE -> state.copy(overlay = AppOverlay.NONE)
-        state.route != AppRoute.HOME -> state.copy(
-            route = AppRoute.HOME,
-            guideTopic = null,
-            overlay = AppOverlay.NONE
-        )
+        state.route == AppRoute.GUIDE -> backFromGuide(state)
+        state.route == AppRoute.SAFETY -> homeState()
+        state.route != AppRoute.HOME -> homeState()
         state.detailMode -> state.copy(detailMode = false)
         else -> state
+    }
+
+    private fun homeState(): AppSessionState = AppSessionState(route = AppRoute.HOME)
+
+    private fun backFromGuide(state: AppSessionState): AppSessionState {
+        val topic = GuideCatalog.resolve(state.guideTopic)
+        if (topic == null) return homeState()
+        return when (state.guideReturnTo) {
+            GuideReturnTarget.SETTINGS -> state.copy(
+                route = AppRoute.SETTINGS,
+                guideTopic = null,
+                guideReturnTo = GuideReturnTarget.HOME,
+                guideFocus = null,
+                settingsTab = "about",
+                overlay = AppOverlay.NONE
+            )
+            GuideReturnTarget.HOME_SHORTCUT -> homeState()
+            GuideReturnTarget.HOME -> state.copy(
+                guideTopic = null,
+                guideReturnTo = GuideReturnTarget.HOME,
+                guideFocus = GuideCatalog.focusOrder.firstOrNull(),
+                overlay = AppOverlay.NONE
+            )
+        }
+    }
+
+    private fun openGuide(
+        state: AppSessionState,
+        topic: GuideTopic?,
+        returnTo: GuideReturnTarget
+    ): AppSessionState = state.copy(
+        route = AppRoute.GUIDE,
+        guideTopic = topic?.storageKey,
+        guideReturnTo = returnTo,
+        guideFocus = if (topic == null) {
+            GuideCatalog.focusOrder.firstOrNull()
+        } else {
+            GuideCatalog.backFocusKey
+        },
+        settingsTab = null,
+        overlay = AppOverlay.NONE
+    )
+
+    private fun guideTopicClick(state: AppSessionState, topic: GuideTopic): AppSessionState {
+        if (state.route != AppRoute.GUIDE) return state
+        return state.copy(
+            guideTopic = topic.storageKey,
+            guideReturnTo = GuideReturnTarget.HOME,
+            guideFocus = GuideCatalog.backFocusKey,
+            settingsTab = null,
+            overlay = AppOverlay.NONE
+        )
+    }
+
+    private fun moveGuideFocus(
+        state: AppSessionState,
+        direction: SessionDirection
+    ): AppSessionState {
+        if (state.route == AppRoute.SAFETY) return state
+        val topic = GuideCatalog.resolve(state.guideTopic)
+        if (topic != null) return state
+        val order = listOf(GuideCatalog.backFocusKey) + GuideCatalog.focusOrder
+        val current = state.guideFocus?.takeIf { it in order }
+            ?: GuideCatalog.focusOrder.firstOrNull()
+            ?: GuideCatalog.backFocusKey
+        val index = order.indexOf(current).coerceAtLeast(0)
+        val next = when (direction) {
+            SessionDirection.UP, SessionDirection.LEFT ->
+                (index - 1 + order.size) % order.size
+            SessionDirection.DOWN, SessionDirection.RIGHT ->
+                (index + 1) % order.size
+        }
+        return state.copy(guideFocus = order[next])
+    }
+
+    private fun confirmGuide(state: AppSessionState): AppSessionState {
+        if (state.route == AppRoute.SAFETY) return back(state)
+        val topic = GuideCatalog.resolve(state.guideTopic)
+        if (topic != null) return back(state)
+        val focus = state.guideFocus
+        if (focus == null || focus == GuideCatalog.backFocusKey) return back(state)
+        val selected = GuideCatalog.resolve(focus) ?: return state
+        return state.copy(
+            guideTopic = selected.storageKey,
+            guideReturnTo = GuideReturnTarget.HOME,
+            guideFocus = GuideCatalog.backFocusKey
+        )
     }
 
     private fun toggleDropdown(state: AppSessionState, home: HomeUiModel?): AppSessionState {
@@ -555,11 +658,27 @@ object AppSessionReducer {
             HomeFeatureId.SETTINGS -> AppRoute.SETTINGS
             HomeFeatureId.ABOUT -> AppRoute.ABOUT
         }
-        return state.copy(
-            route = route,
-            guideTopic = null,
-            overlay = AppOverlay.NONE
-        )
+        return when (feature) {
+            HomeFeatureId.GUIDE -> openGuide(state, null, GuideReturnTarget.HOME)
+            HomeFeatureId.SAFETY -> openGuide(state, GuideTopic.SAFETY, GuideReturnTarget.HOME_SHORTCUT)
+                .copy(route = AppRoute.SAFETY)
+            HomeFeatureId.SETTINGS -> state.copy(
+                route = route,
+                guideTopic = null,
+                guideReturnTo = GuideReturnTarget.HOME,
+                guideFocus = null,
+                settingsTab = null,
+                overlay = AppOverlay.NONE
+            )
+            else -> state.copy(
+                route = route,
+                guideTopic = null,
+                guideReturnTo = GuideReturnTarget.HOME,
+                guideFocus = null,
+                settingsTab = null,
+                overlay = AppOverlay.NONE
+            )
+        }
     }
 
     private fun ctaClick(state: AppSessionState, action: HomeCtaAction): AppSessionState = when (action) {
@@ -571,32 +690,20 @@ object AppSessionReducer {
     }
 
     private fun calloutClick(state: AppSessionState, action: HomeCalloutAction): AppSessionState = when (action) {
-        HomeCalloutAction.OPEN_GUIDE_CONNECT -> state.copy(
-            route = AppRoute.GUIDE,
-            guideTopic = "连接方式",
-            overlay = AppOverlay.NONE
-        )
-        HomeCalloutAction.OPEN_GUIDE_CONTROL -> state.copy(
-            route = AppRoute.GUIDE,
-            guideTopic = "操控方式",
-            overlay = AppOverlay.NONE
-        )
+        HomeCalloutAction.OPEN_GUIDE_CONNECT ->
+            openGuide(state, GuideTopic.CONNECT, GuideReturnTarget.HOME_SHORTCUT)
+        HomeCalloutAction.OPEN_GUIDE_CONTROL ->
+            openGuide(state, GuideTopic.HANDHELD, GuideReturnTarget.HOME_SHORTCUT)
         HomeCalloutAction.OPEN_SETTINGS -> state.copy(route = AppRoute.SETTINGS, overlay = AppOverlay.NONE)
         HomeCalloutAction.OPEN_ABOUT -> state.copy(route = AppRoute.ABOUT, overlay = AppOverlay.NONE)
     }
 
     private fun toolClick(state: AppSessionState, id: HomeToolId): AppSessionState = when (id) {
-        HomeToolId.QUICKSTART -> state.copy(
-            route = AppRoute.GUIDE,
-            guideTopic = "快速上手",
-            overlay = AppOverlay.NONE
-        )
+        HomeToolId.QUICKSTART ->
+            openGuide(state, GuideTopic.QUICKSTART, GuideReturnTarget.HOME_SHORTCUT)
         HomeToolId.DETAIL -> state.copy(detailMode = !state.detailMode)
-        HomeToolId.FAQ -> state.copy(
-            route = AppRoute.GUIDE,
-            guideTopic = "常见问题",
-            overlay = AppOverlay.NONE
-        )
+        HomeToolId.FAQ ->
+            openGuide(state, GuideTopic.FAQ, GuideReturnTarget.HOME_SHORTCUT)
     }
 
     private val DEFAULT_STAGE_FOCUS = listOf(

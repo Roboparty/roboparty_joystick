@@ -5,6 +5,9 @@ package com.gamepad.controller.presentation.components
 
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -48,6 +52,8 @@ import com.gamepad.controller.domain.model.ControlLeaseUiPolicy
 import com.gamepad.controller.domain.model.DeviceDetailModelFactory
 import com.gamepad.controller.domain.model.DeviceInfoInput
 import com.gamepad.controller.domain.model.DeviceSummaryFactory
+import com.gamepad.controller.domain.model.GuideReturnTarget
+import com.gamepad.controller.domain.model.GuideTopic
 import com.gamepad.controller.domain.model.HomeCalloutAction
 import com.gamepad.controller.domain.model.HomeConfirmStatus
 import com.gamepad.controller.domain.model.HomeInput
@@ -64,6 +70,7 @@ import com.gamepad.controller.presentation.components.rp.DeviceDetailDialog
 import com.gamepad.controller.presentation.components.rp.RpBanner
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
 import com.gamepad.controller.presentation.components.rp.RpStubPage
+import com.gamepad.controller.presentation.components.rp.RpToast
 import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
 import com.gamepad.controller.presentation.components.settings.navigation.NavGestureEvent
 import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavGesture
@@ -98,6 +105,10 @@ fun MainScreen(
     val confirmState by viewModel.confirmState.collectAsState()
     val robotIdentity by viewModel.robotIdentity.collectAsState()
     val robotBinding by viewModel.robotBinding.collectAsState()
+    val safetyNotice by viewModel.safetyNotice.collectAsState()
+    val controlIntroToken by viewModel.controlIntroToken.collectAsState()
+    val uiToast by viewModel.uiToast.collectAsState()
+    val uiToastWarning by viewModel.uiToastWarning.collectAsState()
 
     // 隐藏负载测试页：默认不展示，广播 loadtest start 后才覆盖正常壳层。
     if (loadTestState.visible) {
@@ -281,6 +292,18 @@ fun MainScreen(
     val currentTerminal by rememberUpdatedState(terminal)
     val currentShowDeviceDetail by rememberUpdatedState(showDeviceDetail)
 
+    // 首页/确认 → 控制转场（HTML camera intro 的 Compose 状态层对应）；仅在进入控制时播放一次。
+    val controlIntro = remember { Animatable(1f) }
+    LaunchedEffect(controlIntroToken, session.route) {
+        if (controlIntroToken > 0 && session.route == AppRoute.CONTROL) {
+            controlIntro.snapTo(0f)
+            controlIntro.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
     // 手柄方向/A/B 导航复用设置页手势解析（方向 + A 确认/B 返回），并复用同一 reducer。
     LaunchedEffect(Unit) {
         val gesture = SettingsNavGesture()
@@ -295,6 +318,16 @@ fun MainScreen(
                 else -> emptyList()
             }
             events.forEach { event ->
+                if (viewModel.safetyNotice.value.visible) {
+                    when (event) {
+                        is NavGestureEvent.Direction ->
+                            viewModel.onSafetyMoveFocus(event.direction.toSessionDirection())
+                        NavGestureEvent.Confirm -> viewModel.onSafetyActivateFocused()
+                        NavGestureEvent.Back -> viewModel.onSafetyCancel()
+                        NavGestureEvent.Estop -> Unit
+                    }
+                    return@forEach
+                }
                 val sessionEvent: AppSessionEvent? = when (event) {
                     is NavGestureEvent.Direction -> AppSessionEvent.MoveFocus(
                         event.direction.toSessionDirection()
@@ -323,6 +356,22 @@ fun MainScreen(
             .fillMaxSize()
             .background(RpColors.Canvas)
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (session.route == AppRoute.CONTROL) {
+                        Modifier.graphicsLayer {
+                            alpha = controlIntro.value
+                            val scale = 0.96f + 0.04f * controlIntro.value
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
         when (session.route) {
             AppRoute.HOME -> HomePage(
                 session = session,
@@ -330,13 +379,22 @@ fun MainScreen(
                 metrics = metrics,
                 stage = robotStage,
                 onEvent = { event ->
-                    if (event is AppSessionEvent.CalloutClick &&
-                        event.action == HomeCalloutAction.OPEN_ABOUT &&
-                        homeUi.connected
-                    ) {
-                        showDeviceDetail = true
-                    } else {
-                        viewModel.dispatchSession(event, homeUi)
+                    when {
+                        event is AppSessionEvent.CalloutClick &&
+                            event.action == HomeCalloutAction.OPEN_ABOUT &&
+                            homeUi.connected -> showDeviceDetail = true
+                        event is AppSessionEvent.CalloutClick &&
+                            event.action == HomeCalloutAction.OPEN_GUIDE_CONTROL &&
+                            terminal == TerminalType.TABLET -> {
+                            viewModel.dispatchSession(
+                                AppSessionEvent.OpenGuide(
+                                    GuideTopic.JOYSTICK,
+                                    GuideReturnTarget.HOME_SHORTCUT
+                                ),
+                                homeUi
+                            )
+                        }
+                        else -> viewModel.dispatchSession(event, homeUi)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -360,6 +418,13 @@ fun MainScreen(
                 onRequestControl = { viewModel.sendIntent(UiIntent.RequestControl) },
                 aboutState = aboutState,
                 onRefreshAbout = { viewModel.refreshAbout() },
+                initialNavIndex = if (session.settingsTab == "about") 6 else 0,
+                onOpenSafety = {
+                    viewModel.dispatchSession(
+                        AppSessionEvent.OpenGuide(GuideTopic.SAFETY, GuideReturnTarget.SETTINGS),
+                        homeUi
+                    )
+                },
                 otaState = otaState,
                 onCheckOtaUpdate = { viewModel.checkOtaUpdate() },
                 onDownloadOta = { viewModel.downloadOtaApk() },
@@ -387,18 +452,29 @@ fun MainScreen(
                 metrics = metrics,
                 onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) }
             )
-            AppRoute.GUIDE -> StubRoute(
-                title = "使用引导",
-                description = "使用引导内容将在后续版本提供。",
-                detail = session.guideTopic,
+            AppRoute.GUIDE -> GuideRoute(
+                session = session,
                 metrics = metrics,
-                onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) }
+                onBack = { viewModel.handleBack(homeUi) },
+                onTopicClick = { topic ->
+                    viewModel.dispatchSession(
+                        AppSessionEvent.GuideTopicClick(topic),
+                        homeUi
+                    )
+                },
+                modifier = Modifier.fillMaxSize()
             )
-            AppRoute.SAFETY -> StubRoute(
-                title = "安全须知",
-                description = "安全须知与首次进入确认将在后续版本提供。",
+            AppRoute.SAFETY -> GuideRoute(
+                session = session,
                 metrics = metrics,
-                onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) }
+                onBack = { viewModel.handleBack(homeUi) },
+                onTopicClick = { topic ->
+                    viewModel.dispatchSession(
+                        AppSessionEvent.GuideTopicClick(topic),
+                        homeUi
+                    )
+                },
+                modifier = Modifier.fillMaxSize()
             )
             AppRoute.ABOUT -> StubRoute(
                 title = "关于应用",
@@ -435,6 +511,7 @@ fun MainScreen(
                 metrics = metrics,
                 onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) }
             )
+        }
         }
 
         // ---- 机器人通知 / 接管提示（沿用既有业务能力） ----
@@ -551,6 +628,29 @@ fun MainScreen(
                 model = deviceDetailModel,
                 metrics = metrics,
                 onClose = { showDeviceDetail = false }
+            )
+        }
+
+        // ---- T-01 首次控制安全须知模态（位于控制页之上） ----
+        SafetyNoticeModal(
+            state = safetyNotice,
+            metrics = metrics,
+            onToggle = viewModel::onSafetyToggle,
+            onConfirm = viewModel::onSafetyConfirm,
+            onCancel = viewModel::onSafetyCancel,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // ---- 全局轻提示 ----
+        uiToast?.let { message ->
+            RpToast(
+                text = message,
+                metrics = metrics,
+                warning = uiToastWarning,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+                    .zIndex(12f)
             )
         }
     }

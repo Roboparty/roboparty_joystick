@@ -53,7 +53,8 @@ fun AboutSettings(
     serverHost: String,
     serverPort: Int,
     onRefresh: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenSafety: (() -> Unit)? = null
 ) {
     LaunchedEffect(Unit) { onRefresh() }
 
@@ -124,6 +125,29 @@ fun AboutSettings(
                 "机器人地址",
                 if (serverHost.isBlank()) "未知" else "$serverHost:$serverPort"
             )
+            if (onOpenSafety != null) {
+                AboutDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenSafety)
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "查看安全须知",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF2D7FF9)
+                    )
+                    Text(
+                        text = "吊绳 · 软件停止边界 · 现场防护",
+                        fontSize = 12.sp,
+                        color = Color(0xFF666666)
+                    )
+                }
+            }
         }
 
         aboutState.error?.let {

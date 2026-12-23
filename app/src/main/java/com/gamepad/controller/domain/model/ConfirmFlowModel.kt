@@ -282,6 +282,8 @@ sealed interface ConfirmFlowEvent {
     data object StartControl : ConfirmFlowEvent
     data object OpenCurrentDevice : ConfirmFlowEvent
     data object SessionEnded : ConfirmFlowEvent
+    /** 在首次安全须知弹窗中取消（仅失能态允许）：关闭会话态并回到 T-03。 */
+    data object CancelSafety : ConfirmFlowEvent
     data object Disconnect : ConfirmFlowEvent
 }
 
@@ -347,6 +349,19 @@ object ConfirmFlowReducer {
                 inSession = false,
                 sessionEnded = true
             )
+        }
+        is ConfirmFlowEvent.CancelSafety -> if (
+            state.mode == ConfirmPageMode.CURRENT_DEVICE &&
+            state.inSession &&
+            state.canStartControl
+        ) {
+            state.copy(
+                mode = ConfirmPageMode.FIRST_CONFIRM,
+                inSession = false,
+                sessionEnded = false
+            )
+        } else {
+            state
         }
     }
 }

@@ -50,6 +50,10 @@ interface LiveSession {
         additionalRequiredFeature: String?,
         speedFault: Boolean
     ): CommandReply
+
+    /** 首次安全须知：与界面共用 SafetyNoticeState + 按机器人/版本持久化。 */
+    fun safetySnapshot(): SafetyCommandSnapshot?
+    fun safetyReset(): CommandReply
 }
 
 /**

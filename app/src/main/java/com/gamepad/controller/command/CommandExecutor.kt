@@ -157,6 +157,13 @@ class CommandExecutor @Inject constructor(
         }
     )
 
+    private val safetyCommands = SafetyCommandHandler(
+        backend = object : SafetyCommandBackend {
+            override fun snapshot(): SafetyCommandSnapshot? = bus.session()?.safetySnapshot()
+            override fun resetAcknowledgements(): CommandReply = requireSession().safetyReset()
+        }
+    )
+
     private val router = CommandRouter(entry, specs())
 
     fun dispatch(line: String): CommandReply = router.dispatch(Argv.split(line))
@@ -172,7 +179,7 @@ class CommandExecutor @Inject constructor(
 
     private fun specs(): List<CommandSpec> =
         pairingCommands.specs() + wifiCommands.specs() + discoveryCommands.specs() +
-            confirmCommands.specs() + listOf(
+            confirmCommands.specs() + safetyCommands.specs() + listOf(
         CommandSpec(listOf("app", "info"), "app info", "版本、进程、配对概况", acceptsArgs = false) { appInfo() },
         CommandSpec(listOf("status"), "status", "连接 / 租约 / 配对 / 熄屏", acceptsArgs = false) { status() },
         CommandSpec(listOf("about"), "about [refresh]", "机器人关于信息（about refresh 触发刷新）") { about(it) },

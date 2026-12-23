@@ -140,6 +140,8 @@ fun SettingsPanel(
     onRequestControl: () -> Unit = {},
     aboutState: AboutState = AboutState(),
     onRefreshAbout: () -> Unit = {},
+    initialNavIndex: Int = 0,
+    onOpenSafety: () -> Unit = {},
     otaState: OtaState = OtaState(),
     onCheckOtaUpdate: () -> Unit = {},
     onDownloadOta: () -> Unit = {},
@@ -164,6 +166,7 @@ fun SettingsPanel(
     var contentHeightPx by remember { mutableIntStateOf(0) }
     var sidebarViewportHeightPx by remember { mutableIntStateOf(0) }
     val viewportHolder = remember { ViewportHolder() }
+    var initialTabApplied by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onSettingsModalActiveChanged(true)
@@ -172,6 +175,13 @@ fun SettingsPanel(
 
     SideEffect {
         navController.navItemCount = SETTINGS_NAV_ITEMS.size
+        if (!initialTabApplied) {
+            initialTabApplied = true
+            if (initialNavIndex in 0 until SETTINGS_NAV_ITEMS.size) {
+                navController.selectNav(initialNavIndex)
+                displayedNavIndex = navController.selectedNavIndex
+            }
+        }
         navController.onClosePanel = onBack
         navController.onEstop = onEstop
         navController.onScrollContent = scroll@{ direction ->
@@ -522,7 +532,8 @@ fun SettingsPanel(
                             connectionStatus = connectionStatus,
                             serverHost = serverHost,
                             serverPort = serverPort,
-                            onRefresh = onRefreshAbout
+                            onRefresh = onRefreshAbout,
+                            onOpenSafety = onOpenSafety
                         )
                         7 -> OtaSettings(
                             otaState = otaState,

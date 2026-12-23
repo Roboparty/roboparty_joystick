@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -370,6 +371,42 @@ fun RpIconWrap(
         contentAlignment = Alignment.Center
     ) {
         content()
+    }
+}
+
+/** 全局轻提示（HTML .toast 深色样式），由壳层放在顶部中央避免遮挡底部操作区。 */
+@Composable
+fun RpToast(
+    text: String,
+    metrics: RpLayoutMetrics,
+    modifier: Modifier = Modifier,
+    warning: Boolean = false
+) {
+    val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.85f).dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .widthIn(max = (metrics.baseSp * 34f).dp)
+            .clip(shape)
+            .background(if (warning) RpColors.WarnSoft else RpColors.Raise)
+            .border(
+                1.dp,
+                if (warning) RpColors.Warn.copy(alpha = 0.55f) else RpColors.Edge,
+                shape
+            )
+            .padding(
+                horizontal = (metrics.contentPaddingDp * 1.1f).dp,
+                vertical = (metrics.smallSp * 0.6f).dp
+            )
+    ) {
+        Text(
+            text = text,
+            color = if (warning) RpColors.WarnFg else RpColors.TextPrimary,
+            fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
