@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 [cenliey]
+
+package com.gamepad.controller.presentation.components
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import com.gamepad.controller.R
+import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+
+/**
+ * 首页机器人舞台的静态首帧占位（来自原型 RP1_FRONT）。
+ *
+ * 仅做等比缩放与“查看配对灯”放大；原生 GLES 3D 舞台将在后续票替换本组件，
+ * 上层首页布局不依赖具体渲染实现。
+ */
+@Composable
+fun RobotStagePlaceholder(
+    detailMode: Boolean,
+    metrics: RpLayoutMetrics,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(
+        modifier = modifier.clipToBounds(),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        val imageHeight = maxHeight * metrics.sceneImageHeightFraction
+        val imageWidth = imageHeight * (530f / 1183f)
+        val bottomPadding = maxHeight * metrics.sceneImageBottomFraction
+        val glowWidth = imageHeight * 0.62f
+        val glowHeight = imageHeight * 0.075f
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = (bottomPadding - glowHeight * 0.35f).coerceAtLeast(0.dp))
+                .width(glowWidth)
+                .height(glowHeight)
+                .background(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.10f),
+                            Color.White.copy(alpha = 0.035f),
+                            Color.Transparent
+                        )
+                    ),
+                    shape = RoundedCornerShape(50)
+                )
+        )
+
+        Image(
+            painter = painterResource(id = R.drawable.rp1_front),
+            contentDescription = "RP1.3 机器人（静态首帧占位）",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .padding(bottom = bottomPadding)
+                .width(imageWidth)
+                .height(imageHeight)
+                .graphicsLayer {
+                    val zoom = if (detailMode) 1.35f else 1f
+                    scaleX = zoom
+                    scaleY = zoom
+                    transformOrigin = TransformOrigin(0.5f, 0.18f)
+                }
+        )
+    }
+}

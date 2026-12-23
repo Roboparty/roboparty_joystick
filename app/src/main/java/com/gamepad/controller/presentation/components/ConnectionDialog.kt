@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.gamepad.controller.data.model.enums.ConnectionStatus
+import com.gamepad.controller.presentation.theme.RpColors
 import kotlinx.coroutines.delay
 
 /**
@@ -114,9 +116,10 @@ fun ConnectionDialog(
     ) {
         Box(
             modifier = Modifier
+                .widthIn(max = 420.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color.White)
+                .clip(RoundedCornerShape(16.dp))
+                .background(RpColors.Surface)
                 .padding(24.dp)
         ) {
             Column(
@@ -133,7 +136,7 @@ fun ConnectionDialog(
                         text = "连接机器人",
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1A1A2E)
+                        color = RpColors.TextPrimary
                     )
                     if (!isConnecting) {
                         IconButton(
@@ -143,7 +146,7 @@ fun ConnectionDialog(
                             Icon(
                                 imageVector = Icons.Filled.Close,
                                 contentDescription = "关闭",
-                                tint = Color(0xFF333333)
+                                tint = RpColors.TextSecondary
                             )
                         }
                     }
@@ -156,7 +159,7 @@ fun ConnectionDialog(
                     modifier = Modifier
                         .size(80.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFF0F4FF)),
+                        .background(RpColors.Raise),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -165,10 +168,10 @@ fun ConnectionDialog(
                         contentDescription = null,
                         modifier = Modifier.size(40.dp),
                         tint = when (connectionStatus) {
-                            ConnectionStatus.CONNECTED -> Color(0xFF3FB950)
-                            ConnectionStatus.CONNECTING -> Color(0xFF2D7FF9)
-                            ConnectionStatus.FAILED -> Color(0xFFEF4444)
-                            else -> Color(0xFF333333)
+                            ConnectionStatus.CONNECTED -> RpColors.OkFg
+                            ConnectionStatus.CONNECTING -> RpColors.BrandText
+                            ConnectionStatus.FAILED -> RpColors.DangerHover
+                            else -> RpColors.TextMuted
                         }
                     )
                 }
@@ -185,10 +188,10 @@ fun ConnectionDialog(
                         text = connectionMessage,
                         fontSize = 14.sp,
                         color = when (connectionStatus) {
-                            ConnectionStatus.CONNECTED -> Color(0xFF3FB950)
-                            ConnectionStatus.CONNECTING -> Color(0xFF2D7FF9)
-                            ConnectionStatus.FAILED -> Color(0xFFEF4444)
-                            else -> Color(0xFF666666)
+                            ConnectionStatus.CONNECTED -> RpColors.OkFg
+                            ConnectionStatus.CONNECTING -> RpColors.BrandText
+                            ConnectionStatus.FAILED -> RpColors.DangerHover
+                            else -> RpColors.TextSecondary
                         },
                         modifier = Modifier.padding(bottom = 16.dp)
                     )
@@ -199,7 +202,7 @@ fun ConnectionDialog(
                     Text(
                         text = controlNotice,
                         fontSize = 13.sp,
-                        color = Color(0xFFB45309),
+                        color = RpColors.WarnFg,
                         modifier = Modifier.padding(bottom = 16.dp)
                     )
                 }
@@ -214,11 +217,11 @@ fun ConnectionDialog(
                     enabled = !isConnecting,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFF2D7FF9),
-                        focusedLabelColor = Color(0xFF2D7FF9),
-                        focusedTextColor = Color.Black,
-                        unfocusedTextColor = Color.Black,
-                        cursorColor = Color.Black
+                        focusedBorderColor = RpColors.Brand,
+                        focusedLabelColor = RpColors.BrandText,
+                        focusedTextColor = RpColors.TextPrimary,
+                        unfocusedTextColor = RpColors.TextPrimary,
+                        cursorColor = RpColors.BrandText
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -235,11 +238,11 @@ fun ConnectionDialog(
                     enabled = !isConnecting,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFF2D7FF9),
-                        focusedLabelColor = Color(0xFF2D7FF9),
-                        focusedTextColor = Color.Black,
-                        unfocusedTextColor = Color.Black,
-                        cursorColor = Color.Black
+                        focusedBorderColor = RpColors.Brand,
+                        focusedLabelColor = RpColors.BrandText,
+                        focusedTextColor = RpColors.TextPrimary,
+                        unfocusedTextColor = RpColors.TextPrimary,
+                        cursorColor = RpColors.BrandText
                     ),
                     modifier = Modifier.width(150.dp)
                 )
@@ -258,8 +261,8 @@ fun ConnectionDialog(
                         },
                         enabled = !isConnecting,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF2D7FF9),
-                            disabledContainerColor = Color(0xFF666666),
+                            containerColor = RpColors.Brand,
+                            disabledContainerColor = RpColors.Control,
                             disabledContentColor = Color.White
                         ),
                         modifier = Modifier
@@ -298,14 +301,14 @@ fun ConnectionDialog(
                     ) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(32.dp),
-                            color = Color(0xFF2D7FF9),
+                            color = RpColors.Brand,
                             strokeWidth = 3.dp
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = "正在连接 $editHost:$editPort",
                             fontSize = 12.sp,
-                            color = Color(0xFF999999)
+                            color = RpColors.TextSecondary
                         )
                     }
                 }

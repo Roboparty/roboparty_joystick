@@ -33,8 +33,12 @@ import com.gamepad.controller.data.service.WssControlChannel
 import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.domain.model.AboutState
+import com.gamepad.controller.domain.model.AppSessionEvent
+import com.gamepad.controller.domain.model.AppSessionReducer
+import com.gamepad.controller.domain.model.AppSessionState
 import com.gamepad.controller.domain.model.ControlSnapshot
 import com.gamepad.controller.domain.model.FieldGroup
+import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.InputMerger
 import com.gamepad.controller.domain.model.InputSourceId
 import com.gamepad.controller.domain.model.EstopStatus
@@ -134,6 +138,14 @@ class RobotControlViewModel @Inject constructor(
         ).withScreenTimeout()
     )
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    /** 会话/路由纯状态模型：页面与后续广播命令共用同一套转换。 */
+    private val _sessionState = MutableStateFlow(AppSessionState())
+    val sessionState: StateFlow<AppSessionState> = _sessionState.asStateFlow()
+
+    fun dispatchSession(event: AppSessionEvent, homeUi: HomeUiModel? = null) {
+        _sessionState.update { AppSessionReducer.reduce(it, event, homeUi) }
+    }
 
     private fun UiState.withScreenTimeout(): UiState = copy(
         screenOffTimeoutMs = systemScreenTimeout.currentMs(),
