@@ -9,6 +9,10 @@ import com.gamepad.controller.data.model.MotorStatusResponse
 import roboparty.v1.Auth.StopAck
 import roboparty.v1.EnvelopeOuterClass.Envelope
 import roboparty.v1.Responses.ConnResponse
+import roboparty.v1.Skill.SkillCatalog
+import roboparty.v1.Skill.SkillCommandResult
+import roboparty.v1.Skill.SkillEvent
+import roboparty.v1.Skill.SkillState
 import roboparty.v1.Status.Notice
 import roboparty.v1.Status.RobotStatus
 
@@ -30,6 +34,10 @@ object ServerEnvelopeDispatcher {
         fun onStopAck(ack: StopAck)
         fun onStatus(status: RobotStatus)
         fun onNotice(notice: Notice)
+        fun onSkillCatalog(catalog: SkillCatalog)
+        fun onSkillState(state: SkillState)
+        fun onSkillCommandResult(result: SkillCommandResult)
+        fun onSkillEvent(event: SkillEvent)
         fun onError(message: String)
         fun onUnhandled(body: Envelope.BodyCase)
     }
@@ -43,6 +51,10 @@ object ServerEnvelopeDispatcher {
             Envelope.BodyCase.STOP_ACK -> sink.onStopAck(envelope.stopAck)
             Envelope.BodyCase.STATUS -> sink.onStatus(envelope.status)
             Envelope.BodyCase.NOTICE -> sink.onNotice(envelope.notice)
+            Envelope.BodyCase.SKILL_CATALOG -> sink.onSkillCatalog(envelope.skillCatalog)
+            Envelope.BodyCase.SKILL_STATE -> sink.onSkillState(envelope.skillState)
+            Envelope.BodyCase.SKILL_COMMAND_RESULT -> sink.onSkillCommandResult(envelope.skillCommandResult)
+            Envelope.BodyCase.SKILL_EVENT -> sink.onSkillEvent(envelope.skillEvent)
             Envelope.BodyCase.ERROR -> sink.onError(envelope.error.message)
             else -> sink.onUnhandled(envelope.bodyCase)
         }

@@ -20,6 +20,8 @@ import roboparty.v1.Commands.Joystick
 import roboparty.v1.Commands.PolicyCommand
 import roboparty.v1.Common.Header
 import roboparty.v1.EnvelopeOuterClass.Envelope
+import roboparty.v1.Skill.SkillAbortRequest
+import roboparty.v1.Skill.SkillExecuteRequest
 import kotlin.math.abs
 
 /**
@@ -103,6 +105,27 @@ object EnvelopeMapping {
                 PolicyCommand.newBuilder()
                     .setName(name)
                     .setAction(PolicyCommand.Action.ACTION_START)
+                    .build()
+            )
+            .build()
+
+    /** 高层技能执行请求；同步结果由 SkillCommandResult 按 request_id 返回。 */
+    fun skillExecuteEnvelope(requestId: String, skillId: String): Envelope =
+        Envelope.newBuilder()
+            .setSkillExecute(
+                SkillExecuteRequest.newBuilder()
+                    .setRequestId(requestId)
+                    .setSkillId(skillId)
+                    .build()
+            )
+            .build()
+
+    /** 高层技能中止/返回请求；同步结果由 SkillCommandResult 按 request_id 返回。 */
+    fun skillAbortEnvelope(requestId: String): Envelope =
+        Envelope.newBuilder()
+            .setSkillAbort(
+                SkillAbortRequest.newBuilder()
+                    .setRequestId(requestId)
                     .build()
             )
             .build()

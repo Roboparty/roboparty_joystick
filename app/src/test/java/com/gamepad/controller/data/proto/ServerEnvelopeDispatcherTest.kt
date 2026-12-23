@@ -11,6 +11,11 @@ import roboparty.v1.Common.Header
 import roboparty.v1.EnvelopeOuterClass.Envelope
 import roboparty.v1.Responses.ConnResponse
 import roboparty.v1.Responses.Error
+import roboparty.v1.Skill.SkillCatalog
+import roboparty.v1.Skill.SkillCommandResult
+import roboparty.v1.Skill.SkillEntry
+import roboparty.v1.Skill.SkillEvent
+import roboparty.v1.Skill.SkillState
 import roboparty.v1.Status.GamepadStatus
 import roboparty.v1.Status.InferenceStatus
 import roboparty.v1.Status.Notice
@@ -34,6 +39,10 @@ class ServerEnvelopeDispatcherTest {
         var stopAck: StopAck? = null
         var status: RobotStatus? = null
         var notice: Notice? = null
+        var skillCatalog: SkillCatalog? = null
+        var skillState: SkillState? = null
+        var skillCommandResult: SkillCommandResult? = null
+        var skillEvent: SkillEvent? = null
         var error: String? = null
         var unhandled: Envelope.BodyCase? = null
 
@@ -70,6 +79,26 @@ class ServerEnvelopeDispatcherTest {
         override fun onNotice(notice: Notice) {
             calls += "notice"
             this.notice = notice
+        }
+
+        override fun onSkillCatalog(catalog: SkillCatalog) {
+            calls += "skillCatalog"
+            skillCatalog = catalog
+        }
+
+        override fun onSkillState(state: SkillState) {
+            calls += "skillState"
+            skillState = state
+        }
+
+        override fun onSkillCommandResult(result: SkillCommandResult) {
+            calls += "skillCommandResult"
+            skillCommandResult = result
+        }
+
+        override fun onSkillEvent(event: SkillEvent) {
+            calls += "skillEvent"
+            skillEvent = event
         }
 
         override fun onError(message: String) {
@@ -174,6 +203,61 @@ class ServerEnvelopeDispatcherTest {
         assertEquals("PAD_BLOCKED_BY_GAMEPAD", notice.code)
         assertEquals(NoticeSeverity.NOTICE_SEVERITY_WARNING, notice.severity)
         assertEquals(true, notice.sticky)
+    }
+
+    @Test
+    fun skillMessagesAreRoutedToTheirSinkCallbacks() {
+        val catalogSink = dispatch(
+            envelope().setSkillCatalog(
+                SkillCatalog.newBuilder().addEntries(
+                    SkillEntry.newBuilder().setId("wave/motion/wave").setKind("motion")
+                ).build()
+            ).build()
+        )
+        assertEquals(listOf("skillCatalog"), catalogSink.calls)
+        assertEquals("wave/motion/wave", catalogSink.skillCatalog!!.entriesList[0].id)
+
+        val stateSink = dispatch(
+            envelope().setSkillState(
+                SkillState.newBuilder()
+                    .setTimestampMs(123L).setState("inference")
+                    .setActiveSkill("wave/motion/wave").setPlaybackProgress(0.5f)
+                    .addExecutableSkills("reach/motion/reach")
+                    .setCanReturn(true).setStale(false)
+                    .build()
+            ).build()
+        )
+        assertEquals(listOf("skillState"), stateSink.calls)
+        assertEquals("inference", stateSink.skillState!!.state)
+        assertEquals(0.5f, stateSink.skillState!!.playbackProgress, 1e-6f)
+
+        val resultSink = dispatch(
+            envelope().setSkillCommandResult(
+                SkillCommandResult.newBuilder()
+                    .setRequestId("r1").setSkillId("wave/motion/wave")
+                    .setOperation("execute").setAccepted(true).setCode(0)
+                    .setMessage("ok").build()
+            ).build()
+        )
+        assertEquals(listOf("skillCommandResult"), resultSink.calls)
+        assertEquals("r1", resultSink.skillCommandResult!!.requestId)
+
+        val eventSink = dispatch(
+            envelope().setSkillEvent(
+                SkillEvent.newBuilder()
+                    .setOperation("play_selected").setOutcome("failed")
+                    .setFinalResult(true).setCode(2).setMessage("busy")
+                    .setState("inference").setTimestampMs(456L).build()
+            ).build()
+        )
+        assertEquals(listOf("skillEvent"), eventSink.calls)
+        assertEquals("play_selected", eventSink.skillEvent!!.operation)
+        assertEquals("failed", eventSink.skillEvent!!.outcome)
+        assertEquals(true, eventSink.skillEvent!!.finalResult)
+        assertEquals(2, eventSink.skillEvent!!.code)
+        assertEquals("busy", eventSink.skillEvent!!.message)
+        assertEquals("inference", eventSink.skillEvent!!.state)
+        assertEquals(456L, eventSink.skillEvent!!.timestampMs)
     }
 
     @Test

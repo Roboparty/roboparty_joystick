@@ -101,12 +101,4 @@ class PacketSerializationTest {
         assertTrue(response.hasUpdate)
     }
 
-    @Test
-    fun skillAckDecodesStatus() {
-        val ack = json.decodeFromString<SkillActionAckCompleted>(
-            """{"request_id":"r1","status":"success","execution_time_ms":42}"""
-        )
-        assertEquals("success", ack.status)
-        assertEquals(42L, ack.executionTimeMs)
-    }
 }

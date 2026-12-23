@@ -5,17 +5,14 @@ package com.gamepad.controller.presentation.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,21 +20,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Help
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,35 +40,52 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.gamepad.controller.data.model.SkillAction
-import com.gamepad.controller.data.model.SkillActionRegistry
-import com.gamepad.controller.domain.model.ActionRequestState
-import kotlinx.coroutines.flow.StateFlow
-import kotlin.math.roundToInt
+import com.gamepad.controller.domain.model.SkillActionPhase
+import com.gamepad.controller.domain.model.SkillCategory
+import com.gamepad.controller.domain.model.SkillCatalogMapper
+import com.gamepad.controller.domain.model.SkillExecutionPolicy
+import com.gamepad.controller.domain.model.SkillItem
+import com.gamepad.controller.domain.model.SkillStateMapper
+import com.gamepad.controller.domain.model.SkillUiState
+import roboparty.v1.Skill.SkillCatalog
+import roboparty.v1.Skill.SkillState
 
 /**
- * 技能库面板 — 屏幕下半部分，单卡片布局
+ * 技能库面板 — 屏幕下半部分，保留表情/动作/才艺三标签页。
  *
- * 风格与设置面板保持一致，顶部带表情/动作/才艺导航
+ * 数据来自 rp_server 按 `skill-direct-v1` 推送的真实 motion 目录与裁剪后的
+ * 技能状态；点击卡片先弹统一安全确认（映射预留高动态滑动确认），确认后走
+ * 高层 execute_skill，活动期间（播放中或完成保持末帧）锁定普通操控与其他技能，
+ * 通过明确的“返回/退出”发 abort_skill 并等待状态快照清空。
  */
 @Composable
 fun SkillLibraryPanel(
+    catalog: SkillCatalog?,
+    state: SkillState?,
+    skillUi: SkillUiState,
+    supported: Boolean,
     onBack: () -> Unit,
-    onExecuteAction: (String) -> Unit,
-    actionStates: Map<String, StateFlow<ActionRequestState>>,
-    currentActionId: String?,
+    onSkillClick: (SkillItem) -> Unit,
+    onConfirmSkill: () -> Unit,
+    onCancelConfirm: () -> Unit,
+    onAbortSkill: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedTabIndex by remember { mutableStateOf(0) }
+    var selectedTabIndex by remember { mutableStateOf(1) }
 
-    val tabs = listOf("表情", "动作", "才艺")
-    val isAnyActionExecuting = currentActionId != null
+    val tabs = listOf(SkillCategory.EXPRESSION, SkillCategory.ACTION, SkillCategory.TALENT)
+    val items = remember(catalog) { SkillCatalogMapper.map(catalog) }
+    val playback = remember(state) { SkillStateMapper.map(state) }
+    val selectedCategory = tabs[selectedTabIndex.coerceIn(tabs.indices)]
+    val aborting = skillUi.phase == SkillActionPhase.ABORTING ||
+        skillUi.phase == SkillActionPhase.AWAITING_CLEAR
+    val showAbort = SkillExecutionPolicy.isLocked(state) || aborting
+    val abortDisabledReason = if (aborting) null
+        else SkillExecutionPolicy.abortDisabledReason(state)
+    val staleMessage = SkillExecutionPolicy.staleMessage(state)
 
     Box(
         modifier = modifier
@@ -83,7 +93,6 @@ fun SkillLibraryPanel(
             .height(400.dp)
             .padding(horizontal = 24.dp)
     ) {
-        // 卡片
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -92,7 +101,6 @@ fun SkillLibraryPanel(
                 .background(Color.White)
                 .padding(24.dp)
         ) {
-            // 标题行 + 返回按钮
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -112,24 +120,89 @@ fun SkillLibraryPanel(
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF1A1A2E)
                 )
+                Spacer(modifier = Modifier.weight(1f))
+                if (showAbort) {
+                    TextButton(
+                        onClick = onAbortSkill,
+                        enabled = !aborting && abortDisabledReason == null
+                    ) {
+                        Text(if (aborting) "正在返回…" else "返回/退出")
+                    }
+                }
+            }
 
-                // 显示当前执行的动作
-                if (isAnyActionExecuting && currentActionId != null) {
-                    Spacer(modifier = Modifier.weight(1f))
-                    val actionName = SkillActionRegistry.getAction(currentActionId)?.name ?: currentActionId
+            // 当前动作/预选动作与真实进度：进度只来自机器人快照，不展示时长。
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = "执行中: $actionName",
-                        fontSize = 12.sp,
-                        color = Color(0xFF2D7FF9),
+                        text = playback.activeLabel,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF1A1A2E)
+                    )
+                    Text(
+                        text = playback.statusText,
+                        fontSize = 13.sp,
+                        color = if (playback.completed) Color(0xFF2D7FF9) else Color(0xFF666666)
+                    )
+                }
+                Text(
+                    text = playback.selectedLabel,
+                    fontSize = 12.sp,
+                    color = Color(0xFF666666)
+                )
+                if (playback.activeSkillId.isNotBlank()) {
+                    LinearProgressIndicator(
+                        progress = { playback.progressPercent / 100f },
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFFE3F2FD))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = Color(0xFF2D7FF9),
+                        trackColor = Color(0xFFE0E0E0)
+                    )
+                }
+                if (skillUi.locked) {
+                    Text(
+                        text = "动作执行中或已完成保持末帧：普通操控与其他技能已锁定，请先返回/退出",
+                        fontSize = 12.sp,
+                        color = Color(0xFFB8561A)
+                    )
+                }
+                if (staleMessage != null) {
+                    Text(
+                        text = staleMessage,
+                        fontSize = 12.sp,
+                        color = Color(0xFFD93025)
+                    )
+                }
+                abortDisabledReason?.takeIf {
+                    aborting.not() && showAbort && staleMessage == null
+                }?.let { reason ->
+                    Text(
+                        text = reason,
+                        fontSize = 12.sp,
+                        color = Color(0xFF666666)
+                    )
+                }
+                skillUi.message?.let { message ->
+                    Text(
+                        text = message,
+                        fontSize = 12.sp,
+                        color = if (skillUi.errorCode != null) Color(0xFFD93025) else Color(0xFF2D7FF9)
                     )
                 }
             }
 
-            // 顶部标签导航
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -157,7 +230,7 @@ fun SkillLibraryPanel(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = tab,
+                            text = tab.label,
                             fontSize = 14.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (isSelected) Color.White else Color(0xFF1A1A2E)
@@ -166,249 +239,174 @@ fun SkillLibraryPanel(
                 }
             }
 
-            // 内容区域
-            val category = when (selectedTabIndex) {
-                0 -> "expression"
-                1 -> "action"
-                2 -> "talent"
-                else -> "action"
-            }
-
-            val actions = SkillActionRegistry.getActionsByCategory(category)
-
-            if (actions.isEmpty()) {
-                // 空状态
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = when (category) {
-                            "expression" -> Icons.Filled.Mood
-                            "talent" -> Icons.Filled.MusicNote
-                            else -> Icons.Filled.Handshake
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.width(48.dp),
-                        tint = Color(0xFFCCCCCC)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "暂无${tabs[selectedTabIndex]}技能",
-                        fontSize = 14.sp,
-                        color = Color(0xFF999999)
-                    )
-                }
+            if (!supported) {
+                SkillEmptyState(
+                    category = selectedCategory,
+                    text = "当前机器人不支持技能库（需要 skill-direct-v1）"
+                )
             } else {
-                // 动作列表
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(actions) { action ->
-                        val stateFlow = actionStates[action.id]
-                        val state by (stateFlow?.collectAsState() ?: remember {
-                            mutableStateOf(ActionRequestState.Idle)
-                        })
-
-                        val isThisActionExecuting = currentActionId == action.id
-                        val isDisabled = isAnyActionExecuting && !isThisActionExecuting
-
-                        SwipeToExecuteCard(
-                            action = action,
-                            state = state,
-                            isDisabled = isDisabled,
-                            onExecute = { onExecuteAction(action.id) }
-                        )
+                val categoryItems = remember(items, selectedCategory) {
+                    SkillCatalogMapper.itemsFor(items, selectedCategory)
+                }
+                when {
+                    catalog == null -> SkillEmptyState(
+                        category = selectedCategory,
+                        text = "正在获取技能目录…"
+                    )
+                    categoryItems.isEmpty() -> SkillEmptyState(
+                        category = selectedCategory,
+                        text = "暂无${selectedCategory.label}技能"
+                    )
+                    else -> LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(categoryItems, key = { it.id }) { item ->
+                            val disabledReason = if (skillUi.busy) {
+                                "正在处理技能请求…"
+                            } else {
+                                SkillExecutionPolicy.disabledReason(state, item.id)
+                            }
+                            val enabled = disabledReason == null
+                            SkillCard(
+                                item = item,
+                                enabled = enabled,
+                                disabledReason = disabledReason,
+                                onClick = { onSkillClick(item) }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    skillUi.confirmingSkill?.let { item ->
+        SkillConfirmDialog(
+            item = item,
+            onConfirm = onConfirmSkill,
+            onCancel = onCancelConfirm
+        )
     }
 }
 
-/**
- * 滑动执行卡片
- */
 @Composable
-private fun SwipeToExecuteCard(
-    action: SkillAction,
-    state: ActionRequestState,
-    isDisabled: Boolean,
-    onExecute: () -> Unit
+private fun SkillConfirmDialog(
+    item: SkillItem,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit
 ) {
-    val density = LocalDensity.current
-    val maxSwipeDp = 200.dp
-    val maxSwipePx = with(density) { maxSwipeDp.toPx() }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var executed by remember { mutableStateOf(false) }
-
-    // 根据状态确定颜色和文字
-    val backgroundColor = when {
-        isDisabled -> Color(0xFFF5F5F5)  // 禁用状态灰色
-        state is ActionRequestState.Idle -> Color(0xFFF0F4FF)
-        state is ActionRequestState.Sending -> Color(0xFFFFF8E1)
-        state is ActionRequestState.Executing -> Color(0xFFE3F2FD)
-        state is ActionRequestState.Success -> Color(0xFFE8F5E9)
-        state is ActionRequestState.Failed -> Color(0xFFFFEBEE)
-        state is ActionRequestState.Timeout -> Color(0xFFFFF3E0)
-        else -> Color(0xFFF0F4FF)
-    }
-
-    val statusText = when {
-        isDisabled -> "其他动作执行中"
-        state is ActionRequestState.Idle -> "→ 滑动执行"
-        state is ActionRequestState.Sending -> "发送中..."
-        state is ActionRequestState.Executing -> "执行中..."
-        state is ActionRequestState.Success -> "✓ 执行成功"
-        state is ActionRequestState.Failed -> "❌ ${state.reason}"
-        state is ActionRequestState.Timeout -> "❓ 状态未知"
-        else -> ""
-    }
-
-    val statusColor = when {
-        isDisabled -> Color(0xFFCCCCCC)
-        state is ActionRequestState.Idle -> Color(0xFF2D7FF9).copy(alpha = 0.5f)
-        state is ActionRequestState.Sending -> Color(0xFFF59E0B)
-        state is ActionRequestState.Executing -> Color(0xFF2D7FF9)
-        state is ActionRequestState.Success -> Color(0xFF10B981)
-        state is ActionRequestState.Failed -> Color(0xFFEF4444)
-        state is ActionRequestState.Timeout -> Color(0xFFF59E0B)
-        else -> Color(0xFFCCCCCC)
-    }
-
-    val statusIcon = when {
-        isDisabled -> Icons.Filled.Timer
-        state is ActionRequestState.Idle -> Icons.AutoMirrored.Filled.Send
-        state is ActionRequestState.Sending -> Icons.Filled.Refresh
-        state is ActionRequestState.Executing -> Icons.Filled.Timer
-        state is ActionRequestState.Success -> Icons.Filled.CheckCircle
-        state is ActionRequestState.Failed -> Icons.Filled.Error
-        state is ActionRequestState.Timeout -> Icons.AutoMirrored.Filled.Help
-        else -> Icons.AutoMirrored.Filled.Send
-    }
-
-    // 是否可交互
-    val isInteractive = !isDisabled && (state is ActionRequestState.Idle || state is ActionRequestState.Failed || state is ActionRequestState.Timeout)
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(80.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(backgroundColor)
-    ) {
-        // 背景提示
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.End
-        ) {
-            Icon(
-                imageVector = statusIcon,
-                contentDescription = null,
-                tint = statusColor
-            )
-            Text(
-                text = statusText,
-                fontSize = 12.sp,
-                color = statusColor,
-                modifier = Modifier.padding(start = 4.dp)
-            )
-        }
-
-        // 可滑动卡片
-        val cardColor = when {
-            isDisabled -> Brush.linearGradient(
-                colors = listOf(Color(0xFFCCCCCC), Color(0xFFBBBBBB))
-            )
-            state is ActionRequestState.Success -> Brush.linearGradient(
-                colors = listOf(Color(0xFF10B981), Color(0xFF059669))
-            )
-            state is ActionRequestState.Failed -> Brush.linearGradient(
-                colors = listOf(Color(0xFFEF4444), Color(0xFFDC2626))
-            )
-            else -> Brush.linearGradient(
-                colors = listOf(Color(0xFF2D7FF9), Color(0xFF6C5CE7))
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxHeight()
-                .offset { IntOffset(offsetX.roundToInt(), 0) }
-                .width(200.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(cardColor)
-                .pointerInput(isInteractive) {
-                    if (isInteractive) {
-                        detectHorizontalDragGestures(
-                            onDragEnd = {
-                                if (offsetX > maxSwipePx * 0.7f) {
-                                    offsetX = maxSwipePx
-                                    if (!executed) {
-                                        executed = true
-                                        onExecute()
-                                    }
-                                } else {
-                                    offsetX = 0f
-                                }
-                            },
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                val newOffset = (offsetX + dragAmount).coerceIn(0f, maxSwipePx)
-                                if (!executed) {
-                                    offsetX = newOffset
-                                }
-                            }
-                        )
-                    }
+    var slideValue by remember(item.id) { mutableStateOf(0f) }
+    val needsSlide = item.requireSlideConfirm
+    val canConfirm = !needsSlide || slideValue >= 0.95f
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("确认执行技能") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(SkillExecutionPolicy.confirmMessage(item.name))
+                if (needsSlide) {
+                    Text(
+                        text = "高动态动作需滑动确认：请向右滑动到末尾",
+                        fontSize = 12.sp,
+                        color = Color(0xFFB8561A)
+                    )
+                    Slider(
+                        value = slideValue,
+                        onValueChange = { slideValue = it },
+                        valueRange = 0f..1f
+                    )
                 }
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Handshake,
-                contentDescription = null,
-                tint = if (isDisabled) Color(0xFF999999) else Color.White,
-                modifier = Modifier.width(28.dp)
-            )
-            Column {
-                Text(
-                    text = action.name,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isDisabled) Color(0xFF999999) else Color.White
-                )
-                Text(
-                    text = when {
-                        isDisabled -> "等待中"
-                        state is ActionRequestState.Idle -> "→ 滑动"
-                        state is ActionRequestState.Sending -> "发送中..."
-                        state is ActionRequestState.Executing -> "执行中..."
-                        state is ActionRequestState.Success -> "完成 ✓"
-                        state is ActionRequestState.Failed -> "失败"
-                        state is ActionRequestState.Timeout -> "超时"
-                        else -> ""
-                    },
-                    fontSize = 11.sp,
-                    color = if (isDisabled) Color(0xFF999999) else Color.White.copy(alpha = 0.8f)
-                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = canConfirm) {
+                Text("确认执行")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) {
+                Text("取消")
             }
         }
+    )
+}
 
-        // 成功/失败后重置
-        if (state is ActionRequestState.Success || state is ActionRequestState.Failed || state is ActionRequestState.Timeout) {
-            executed = false
-            offsetX = 0f
+@Composable
+private fun SkillEmptyState(category: SkillCategory, text: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = when (category) {
+                SkillCategory.EXPRESSION -> Icons.Filled.Mood
+                SkillCategory.TALENT -> Icons.Filled.MusicNote
+                SkillCategory.ACTION -> Icons.Filled.Handshake
+            },
+            contentDescription = null,
+            modifier = Modifier.width(48.dp),
+            tint = Color(0xFFCCCCCC)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = text,
+            fontSize = 14.sp,
+            color = Color(0xFF999999)
+        )
+    }
+}
+
+@Composable
+private fun SkillCard(
+    item: SkillItem,
+    enabled: Boolean,
+    disabledReason: String?,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                if (enabled) {
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF2D7FF9), Color(0xFF6C5CE7))
+                    )
+                } else {
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFFB8B8C2), Color(0xFF9A9AA8))
+                    )
+                }
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = item.name,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White
+        )
+        if (item.description.isNotBlank()) {
+            Text(
+                text = item.description,
+                fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.85f)
+            )
+        }
+        if (!enabled && disabledReason != null) {
+            Text(
+                text = disabledReason,
+                fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.9f)
+            )
         }
     }
 }
