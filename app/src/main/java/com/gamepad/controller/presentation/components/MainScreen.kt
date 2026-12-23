@@ -52,6 +52,8 @@ import com.gamepad.controller.domain.model.ControlLeaseUiPolicy
 import com.gamepad.controller.domain.model.DeviceDetailModelFactory
 import com.gamepad.controller.domain.model.DeviceInfoInput
 import com.gamepad.controller.domain.model.DeviceSummaryFactory
+import com.gamepad.controller.domain.model.GlobalStatusInputFactory
+import com.gamepad.controller.domain.model.GlobalStatusPolicy
 import com.gamepad.controller.domain.model.GuideReturnTarget
 import com.gamepad.controller.domain.model.GuideTopic
 import com.gamepad.controller.domain.model.HomeCalloutAction
@@ -122,6 +124,7 @@ fun MainScreen(
     val uiToastWarning by viewModel.uiToastWarning.collectAsState()
     val stopFeedback by viewModel.stopFeedback.collectAsState()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsState()
+    val debugBatterySoc by viewModel.debugBatterySoc.collectAsState()
 
     // 隐藏负载测试页：默认不展示，广播 loadtest start 后才覆盖正常壳层。
     if (loadTestState.visible) {
@@ -177,7 +180,8 @@ fun MainScreen(
     } else {
         null
     }
-    val batterySoc = telemetry.batteryData?.soc?.takeIf { it >= 0f }
+    val batterySoc = debugBatterySoc
+        ?: telemetry.batteryData?.soc?.takeIf { it.isFinite() && it >= 0f }
     val appVersion = aboutState.appVersion.ifBlank { BuildConfig.VERSION_NAME }
     val bodyStatus = remember(skillState) { RobotBodyStateMapper.map(skillState) }
     val homeConfirmStatus = if (uiState.isConnected) {
@@ -242,6 +246,28 @@ fun MainScreen(
     }
     val validationError = confirmState.failure != null ||
         confirmState.mode == ConfirmPageMode.VALIDATION_ERROR
+    val globalStatus = remember(
+        uiState,
+        stopFeedback,
+        skillState,
+        confirmState,
+        validationError,
+        batterySoc,
+        session.route
+    ) {
+        GlobalStatusPolicy.derive(
+            GlobalStatusInputFactory.from(
+                connected = uiState.isConnected,
+                inSession = confirmState.inSession,
+                uiState = uiState,
+                stopFeedback = stopFeedback,
+                skillState = skillState,
+                validationError = validationError,
+                batterySocPercent = batterySoc,
+                onControl = session.route == AppRoute.CONTROL
+            )
+        )
+    }
     val myDevicesPrimary = MyDevicesPolicy.currentPrimary(
         connected = uiState.isConnected,
         validationError = validationError,
@@ -457,6 +483,7 @@ fun MainScreen(
             AppRoute.HOME -> HomePage(
                 session = session,
                 home = homeUi,
+                globalStatus = globalStatus,
                 metrics = metrics,
                 stage = robotStage,
                 onEvent = { event ->

@@ -157,6 +157,35 @@ class CommandExecutor @Inject constructor(
         }
     )
 
+    private val hapticsCommands = HapticsCommandHandler(
+        backend = object : HapticsCommandBackend {
+            override fun snapshot(): Boolean? = bus.session()?.hapticsSnapshot()
+            override fun setEnabled(enabled: Boolean) {
+                val session = bus.session()
+                    ?: throw CommandNotReady("App 未运行；haptics 状态与设置页共享，先启动 App")
+                session.setHapticsEnabled(enabled)
+            }
+        }
+    )
+
+    private val batteryCommands = BatteryCommandHandler(
+        backend = object : BatteryCommandBackend {
+            override fun snapshot(): BatteryCommandSnapshot? = bus.session()?.batterySnapshot()
+
+            override fun setInjected(percent: Float) {
+                val session = bus.session()
+                    ?: throw CommandNotReady("App 未运行；battery 状态与界面共享，先启动 App")
+                session.setDebugBatterySoc(percent)
+            }
+
+            override fun clearInjected() {
+                val session = bus.session()
+                    ?: throw CommandNotReady("App 未运行；battery 状态与界面共享，先启动 App")
+                session.clearDebugBatterySoc()
+            }
+        }
+    )
+
     private val safetyCommands = SafetyCommandHandler(
         backend = object : SafetyCommandBackend {
             override fun snapshot(): SafetyCommandSnapshot? = bus.session()?.safetySnapshot()
@@ -191,8 +220,8 @@ class CommandExecutor @Inject constructor(
 
     private fun specs(): List<CommandSpec> =
         pairingCommands.specs() + wifiCommands.specs() + discoveryCommands.specs() +
-            confirmCommands.specs() + safetyCommands.specs() +
-            stopCommands.specs() + listOf(
+            confirmCommands.specs() + hapticsCommands.specs() + batteryCommands.specs() +
+            safetyCommands.specs() + stopCommands.specs() + listOf(
         CommandSpec(listOf("app", "info"), "app info", "版本、进程、配对概况", acceptsArgs = false) { appInfo() },
         CommandSpec(listOf("status"), "status", "连接 / 租约 / 配对 / 熄屏", acceptsArgs = false) { status() },
         CommandSpec(listOf("about"), "about [refresh]", "机器人关于信息（about refresh 触发刷新）") { about(it) },

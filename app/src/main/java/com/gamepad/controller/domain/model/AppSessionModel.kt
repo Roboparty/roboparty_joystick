@@ -5,7 +5,6 @@ package com.gamepad.controller.domain.model
 
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import roboparty.v1.Skill.SkillState
-import kotlin.math.roundToInt
 
 /** 终端类型：只影响键帽/焦点/操控提示等局部差异，页面树保持同一套。 */
 enum class TerminalType { HANDHELD, TABLET }
@@ -119,6 +118,8 @@ data class HomeUiModel(
     val connectedChip: Boolean,
     val linkLabel: String,
     val batteryLabel: String?,
+    val batteryPercent: Int? = null,
+    val batteryLevel: BatteryAlertLevel? = null,
     val bodyState: RobotBodyState,
     val bodyLabel: String,
     val bodyKnown: Boolean,
@@ -197,9 +198,13 @@ object HomeUiModelFactory {
         }
         val connectionMode = input.connectionMode?.takeIf { it.isNotBlank() }
         val firmware = input.firmwareVersion?.takeIf { it.isNotBlank() }
-        val batteryLabel = input.batterySoc
-            ?.takeIf { connected && it >= 0f }
-            ?.let { "${it.roundToInt()}%" }
+        val batteryPercent = if (connected) {
+            BatteryAlertPolicy.normalizedPercent(input.batterySoc)
+        } else {
+            null
+        }
+        val batteryLevel = BatteryAlertPolicy.level(batteryPercent)
+        val batteryLabel = batteryPercent?.let { "$it%" }
         val linkLabel = if (connected) {
             connectionMode ?: input.serverHost.takeIf { it.isNotBlank() } ?: "网络连接"
         } else {
@@ -393,6 +398,8 @@ object HomeUiModelFactory {
             connectedChip = connected,
             linkLabel = linkLabel,
             batteryLabel = batteryLabel,
+            batteryPercent = batteryPercent,
+            batteryLevel = batteryLevel,
             bodyState = body.state,
             bodyLabel = body.label,
             bodyKnown = input.skillState != null && body.state != RobotBodyState.UNKNOWN,

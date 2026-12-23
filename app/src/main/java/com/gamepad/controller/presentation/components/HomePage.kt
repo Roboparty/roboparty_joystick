@@ -66,6 +66,8 @@ import com.gamepad.controller.domain.model.HomeFeature
 import com.gamepad.controller.domain.model.HomeFeatureId
 import com.gamepad.controller.domain.model.HomeFocusKey
 import com.gamepad.controller.domain.model.HomeTool
+import com.gamepad.controller.domain.model.GlobalStatusTone
+import com.gamepad.controller.domain.model.GlobalStatusUi
 import com.gamepad.controller.domain.model.HomeToolId
 import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.TerminalType
@@ -85,6 +87,7 @@ import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 fun HomePage(
     session: AppSessionState,
     home: HomeUiModel,
+    globalStatus: GlobalStatusUi,
     metrics: RpLayoutMetrics,
     stage: RobotStage,
     onEvent: (AppSessionEvent) -> Unit,
@@ -221,10 +224,31 @@ fun HomePage(
         ) {
             DeviceHeader(
                 home = home,
+                globalStatus = globalStatus,
                 focus = session.focus,
                 metrics = metrics,
                 onClick = { onEvent(AppSessionEvent.ToggleDeviceDropdown) }
             )
+            if (globalStatus.alert != null || home.alert != null) {
+                Spacer(Modifier.height((metrics.navPaddingVerticalDp * 0.55f).dp))
+                val fallbackTone = if (home.connectionStatus ==
+                    com.gamepad.controller.data.model.enums.ConnectionStatus.CONNECTED
+                ) GlobalStatusTone.WARN else GlobalStatusTone.DANGER
+                if (globalStatus.alert != null) {
+                    GsbAlertBanner(
+                        alert = globalStatus.alert,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    GsbAlertBanner(
+                        text = home.alert.orEmpty(),
+                        tone = fallbackTone,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
             Spacer(Modifier.height((metrics.navPaddingVerticalDp * 0.75f).dp))
 
             PrimaryCta(
@@ -267,25 +291,6 @@ fun HomePage(
                     onClick = { onEvent(AppSessionEvent.FeatureClick(about.id)) }
                 )
             }
-        }
-
-        home.alert?.let { alert ->
-            val level = if (home.connectionStatus ==
-                com.gamepad.controller.data.model.enums.ConnectionStatus.CONNECTED
-            ) RpBannerLevel.WARN else RpBannerLevel.DANGER
-            RpBanner(
-                text = alert,
-                level = level,
-                fontSizeSp = metrics.smallSp,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(
-                        top = metrics.contentPaddingDp.dp,
-                        end = metrics.contentPaddingDp.dp
-                    )
-                    .widthIn(max = maxWidth * 0.46f)
-                    .zIndex(3f)
-            )
         }
 
         // ---- 设备下拉菜单 ----
@@ -334,6 +339,7 @@ private val HomeFeatureId.focusKey: HomeFocusKey
 @Composable
 private fun DeviceHeader(
     home: HomeUiModel,
+    globalStatus: GlobalStatusUi,
     focus: HomeFocusKey,
     metrics: RpLayoutMetrics,
     onClick: () -> Unit
@@ -412,16 +418,17 @@ private fun DeviceHeader(
                 .padding(horizontal = (metrics.navPaddingHorizontalDp * 0.5f).dp)
         ) {
             if (home.connected) {
-                RpStatusDot(color = RpColors.Ok, sizeDp = 6f * metrics.scale)
-                if (home.batteryLabel != null) {
-                    Text(
-                        text = "电量 ${home.batteryLabel}",
-                        color = RpColors.TextSecondary,
-                        fontSize = metrics.smallSp.sp,
-                        maxLines = 1
+                val batteryPercent = home.batteryPercent
+                val batteryLevel = home.batteryLevel
+                if (batteryPercent != null && batteryLevel != null) {
+                    GsbBatteryPill(
+                        percent = batteryPercent,
+                        level = batteryLevel,
+                        metrics = metrics
                     )
                     StatusDivider(metrics)
                 }
+                RpStatusDot(color = RpColors.Ok, sizeDp = 6f * metrics.scale)
                 Text(
                     text = home.linkLabel,
                     color = RpColors.TextSecondary,
@@ -432,8 +439,8 @@ private fun DeviceHeader(
                 )
                 StatusDivider(metrics)
                 Text(
-                    text = home.bodyLabel,
-                    color = home.bodyState.accentColor(),
+                    text = globalStatus.stateLabelOverride ?: home.bodyLabel,
+                    color = if (globalStatus.stateFault) RpColors.DangerFg else home.bodyState.accentColor(),
                     fontSize = metrics.smallSp.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1

@@ -52,7 +52,7 @@
 - **触屏操控**：虚拟摇杆圆盘，支持触屏拖拽控制
 - **高频发送**：50Hz 控制包发送频率（20ms/帧）
 - **按键映射**：A/B/X/Y、LB/RB/LT/RT、十字键、摇杆按下（L3/R3）
-- **急停保护**：手动急停按钮，三步确认协议（request → accepted → received），状态实时反馈（发送中/等待确认/已确认/失败）
+- **急停保护**：停止按钮或 A+B 同时按住满 1s 发送锁存软件停止，四阶段反馈（已发请求 → 已收到 → 已确认停止 / 未收到确认）；15s 超时对齐服务端 5s SIGTERM + SIGKILL 停止流程。确认停止后若后续断连仍保持已确认停止，连接中断事实单独展示。这只是软件请求，不等同硬件急停或电机断电确认。
 
 ### 控制工作台（T-10/T-10b/T-11b/T-13/T-14）
 - **深色 HUD + 原生 3D 舞台**：控制页复用 `RobotStage` 原生 T14 场景，按设备能力选档并在 90Hz 屏锁 60fps（或显式 30fps），非运动/异常状态冻结当前画面并始终标注“状态示意”；支持第三/第一视角切换。
@@ -250,6 +250,16 @@ broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3
 `about [refresh]` 返回最近一次读取的机器人关于信息（`refresh` 触发重新读取，
 未配对时读取 `/public/about` 受限公开信息，连接后读取 `/api/about` 完整信息）。
 
+手柄设置（需要 App 在运行；与设置页「振动提示」开关共用同一状态并持久化）：
+- `haptics status`：返回当前开关状态（`enabled=1|0 state=on|off`）。
+- `haptics set <on|off>`：切换振动提示并持久化，设置页开关同步更新。
+
+低电量/全局状态栏调试验收（需要 App 在运行；仅 debug 构建开放，不持久化、不写真实遥测，
+也不参与任何低电量保护逻辑）：
+- `battery status`：返回 `real_soc`（真实遥测，缺失为 `none`）、`injected_soc`、`effective_soc` 与 `source=real|injected|unavailable`。
+- `battery set <0..100>`：受控注入有效 SOC，用于验证 ≤20% 低电量警示/≤10% 极低告警；`battery clear` 恢复真实遥测。
+- 真实遥测 SOC 缺失时界面隐藏电量且不显示低电量告警，不伪造正常电量。
+
 配对命令（异步任务受理后轮询 `pair status`）：
 
 - 6 位码：`pair start` 发起，`pair submit <6位码>` 提交（机器人只把配对码打到服务日志）。
@@ -261,6 +271,36 @@ broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3
 - 设备管理：`pair robots`、`pair select <serial|host>`、`pair unbind <serial|host>`、
   `pair devices [--robot <serial|host>]`、`pair revoke <appKeyId> [--robot <serial|host>]`。
 
+发现/AP 密码流程（T-02/T-03a，需要 App 在运行；与界面共用同一 ViewModel/状态模型，密码不输出、不入日志）：
+
+- `discover scan`：触发真实 Wi-Fi 扫描（异步，之后 `discover status` 轮询）。
+- `discover status`：输出当前步骤与**候选 Wi-Fi 热点**列表（`candidate_kind=wifi_hotspot`、SSID/RSSI/安全类型/是否记住密码/links=ap）；扫描阶段不能确认是机器人，只按候选热点报告，不输出密码。
+- `discover select <ssid>`：展开/收起候选热点卡片。
+- `discover connect <ssid> [--password <password>] [--remember 0|1]`：连接候选热点；无保存密码且未带 `--password` 时进入 T-03a AP 密码步骤，之后用 `discover password` 提交；带 `--password` 直接走同一校验/连接路径；`--remember` 控制记住密码（默认沿用界面勾选状态）。SSID 含空格用引号包裹。
+- `discover password --password <password> [--remember 0|1]`：提交当前 AP 密码步骤（异步，之后 `discover status` / `status` 查询；连接成功后自动接控制通道）。
+- `discover cancel`：取消 AP 密码步骤回到候选热点列表。
+
+隐藏渲染负载测试 / HUD（仅 debug 构建开放；默认关闭，正常启动不创建额外负载线程、不显示 HUD）：
+
+- `loadtest start [key=value ...]`：调起隐藏负载测试页并开始采样。配置键包括
+  `scene=t14|home`、`fps=60|30`（拒绝 90fps）、`hud=0|1`、
+  `quality=auto|full|balanced|high_res|low_msaa|low_shadow|minimal`，
+  以及 `scale/msaa/shadow/bg` 显式覆盖（`auto` 或具体值）、`3d=0|1`、
+  `control=0|1` + `controlHz`、`input=0|1` + `inputHz`、`comm=0|1`、
+  `jointHz` + `jointDropEvery`、`nice`、`mask`（`0x` 十六进制）、`autodrag`、
+  `autoDegrade=0|1`、`label`。示例：
+  `loadtest start scene=t14 fps=60 hud=1 control=1 controlHz=50 input=1 inputHz=200 comm=1 jointHz=50 nice=5`
+- `loadtest config key=value ...`：修改负载测试配置（重新 attach 场景/画质/帧率/负载参数）。
+- `loadtest pause` / `loadtest resume`：暂停/恢复 3D 渲染；2D UI、HUD 与模拟控制/输入/回环/关节流继续运行。
+- `loadtest sample`：输出当前 HUD/负载指标行（`3d_fps`、`2d_fps`、GPU/CPU/PSS/电池/关节/控制/输入/线程等），
+  并触发原生 `STATS`/`CTRL`/`JOINT` 窗口日志。
+- `loadtest status`：输出当前配置、设备能力探测结果和最近一次指标。
+- `loadtest stop`：停止采样并隐藏隐藏页（回到正常首页）。
+
+正常首页 3D 查看器同样会探测设备 GPU/GLES/分辨率/长边/刷新率/API/内存，应用共享画质档
+（首页 proven 基线 `1024 + MSAA4`，运行时按分辨率 → MSAA → 阴影 → 背景自动降档），
+高刷屏按时间节拍锁 60fps 或显式 30fps（不跑 90fps）。
+
 ## 通信协议
 
 链路是 WSS `/ws`（子协议 `roboparty.v2.proto`）。控制帧和遥测走 protobuf 二进制帧
@@ -268,7 +308,7 @@ broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3
 
 | 消息 | 帧类型 |
 |---|---|
-| 控制帧、IMU / 电池 / 电机遥测、软件停止、`status` 快照、`notice` 事件 | protobuf 二进制 |
+| 控制帧、IMU / 电池 / 电机遥测、软件停止（`StopRequest`/`StopAck`）、`status` 快照、`notice` 事件、`skill_catalog`/`skill_state`/`skill_command_result`/`skill_event`、`state_sync` | protobuf 二进制 |
 | 认证握手与带内续期、租约、心跳、技能动作及其 ack、错误 | JSON 文本 |
 
 ### 状态与通知
@@ -279,6 +319,15 @@ broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3
 `replayed = true`，粘性通知（`PAD_BLOCKED_BY_GAMEPAD`）要等服务端条件解除。
 `status.seq` 比本地水位小时说明服务端丢了历史文件：App 清空本地历史继续跑。
 
+`RobotStatus.fields` 包含 `inference_ready` 以及真实控制停止锁存
+`control_stop_latched` / `control_stop_fault`。`Envelope.skill_state`
+（`SkillState`）是机器人过滤后的技能/部署状态：`state`
+（`disabled`/`enabled`/`reset`/`inference`）、`resetting`、`selected_skill`、
+`active_skill`、`switch_pending`、`playback_progress`、`executable_skills`、
+`can_return`、deploy `active_policy`、`available_policies`、`stale`、`missing`
+以及 `protect_state`（`protecting` / `disabled` / `protect_failed` / `unknown`）。
+机器人状态缺失或过期会如实上报（`missing=true` / `stale=true`），不伪装正常态。
+
 ### 控制帧
 
 `Envelope.control` 是 `ControlFrame`：`Header`（时间戳、`uint32` 序列号）、
@@ -287,9 +336,14 @@ broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3
 
 帧里不带 token：rp_server 用会话 token 鉴权。
 
+`Envelope.state_sync`（`StateSyncRequest { request_id }`）要求 rp_server 立即
+重发当前 `RobotStatus` 与 `SkillState` 快照（以及当前停止锁存字段）。机器人状态
+确实不可用时快照仍保持 `stale`/`missing`；App 不会在没有新鲜机器人快照时本地清
+unknown/protect 标志。
+
 ### 技能动作
 
-仍是 JSON 文本帧，两阶段确认：
+旧的 JSON 文本帧仍保留两阶段确认：
 
 ```json
 {
@@ -301,20 +355,35 @@ broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3
 }
 ```
 
+`Envelope.skill_execute` / `skill_abort` 使用 protobuf 并返回同步
+`SkillCommandResult`；`skill_catalog`、`skill_state`、`skill_command_result` 和
+过滤后的 `skill_event` 由 rp_server 推送。事件来自机器人过滤事件，绝不本地伪造。
+
 ### 软件停止
 
-一次 protobuf `StopRequest` 对一次 `StopAck`。服务端会锁存这次软件停止，
-直到显式清除前拒绝新的 `lease.acquire`：
+`StopRequest.status` 为 `"request"` 或 `"clear"`。请求会同步锁存软件停止，
+直到显式清除前拒绝新的 `lease.acquire`。rp_server 先立即回 `received` 回执，
+受管策略进程退出（或失败）后再回最终回执：
 
 ```
 客户端 -> 服务器: Envelope.stop { status: "request", request_id }
-服务器 -> 客户端: Envelope.stop_ack { status: "stopped" | "failed", request_id }
+服务器 -> 客户端: Envelope.stop_ack {
+  status: "received", request_id, received: true, received_at_ms,
+  confirmed: false, motor_state: "unknown", estop_state: "unknown" }
+
+服务器 -> 客户端: Envelope.stop_ack {
+  status: "stopped" | "failed", request_id, received: true, confirmed,
+  software_stopped, motor_state, estop_state, confirmed_at_ms, reason }
 
 客户端 -> 服务器: Envelope.stop { status: "clear", request_id }
 服务器 -> 客户端: Envelope.stop_ack { status: "cleared", request_id }
 ```
 
-清除后需要重新申请控制权。UI 状态反馈：发送中 -> 等待确认 -> 已确认（或确认失败）。
+`software_stopped` 仅确认软件停止路径；没有可信来源时 `motor_state` 与
+`estop_state` 保持 `unknown`。App 映射四阶段反馈：已发请求 -> 已收到 ->
+已确认停止 / 未收到确认；15s 超时覆盖服务端 5s SIGTERM + SIGKILL 策略停止流程。
+`cleared` 后需要重新申请控制权。确认停止后若后续断连仍保持已确认停止，连接中断
+事实单独展示。
 
 ### 认证流程
 
@@ -330,14 +399,21 @@ broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3
 ### 环境要求
 
 - Android Studio Hedgehog 或更高版本
-- JDK 17
+- JDK 17 或更高版本（JDK 21 可用；离线构建读取 `JAVA_HOME`）
 - Android SDK 34
+- Android NDK `26.1.10909125` 与 CMake `3.22.1`（编译原生 GLES 3.2 `librpstage.so` 渲染器，C++17）
+- `arm64-v8a` 设备/ABI（APK 打包 `lib/arm64-v8a/librpstage.so` 与原生 mesh/gait 资源）
 
 ### 构建
 
 ```bash
-./gradlew assembleDebug
+export JAVA_HOME=/path/to/jdk
+export PATH="$JAVA_HOME/bin:$PATH"
+./gradlew --offline assembleDebug
 ```
+
+`assembleDebug` 用于 adb 广播命令（含 `loadtest`）；`assemblePerf` 构建同包名不可调试性能版。
+两者都会编译 `arm64-v8a` 原生库。
 
 ### 安装
 

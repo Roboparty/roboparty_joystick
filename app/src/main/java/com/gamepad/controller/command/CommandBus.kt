@@ -51,6 +51,15 @@ interface LiveSession {
         speedFault: Boolean
     ): CommandReply
 
+    /** 手柄设置振动提示：与设置页共用 HapticsSettingStore / ViewModel 状态。 */
+    fun hapticsSnapshot(): Boolean
+    fun setHapticsEnabled(enabled: Boolean)
+
+    /** 调试电池 SOC 注入（仅 debug 命令使用，不持久化、不改真实遥测）。 */
+    fun batterySnapshot(): BatteryCommandSnapshot?
+    fun setDebugBatterySoc(percent: Float)
+    fun clearDebugBatterySoc()
+
     /** 首次安全须知：与界面共用 SafetyNoticeState + 按机器人/版本持久化。 */
     fun safetySnapshot(): SafetyCommandSnapshot?
     fun safetyReset(): CommandReply

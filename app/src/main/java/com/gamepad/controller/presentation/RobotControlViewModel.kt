@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gamepad.controller.command.BatteryCommandSnapshot
 import com.gamepad.controller.command.CommandBus
 import com.gamepad.controller.command.CommandReply
 import com.gamepad.controller.command.ConfirmCommandSnapshot
@@ -22,6 +23,7 @@ import com.gamepad.controller.data.auth.RobotAboutClient
 import com.gamepad.controller.data.auth.RobotBindingStore
 import com.gamepad.controller.data.auth.UseCasePairingBackend
 import com.gamepad.controller.data.config.ConnectionConfig
+import com.gamepad.controller.data.haptics.HapticsController
 import com.gamepad.controller.data.model.BatteryData
 import com.gamepad.controller.data.model.DeviceIdentity
 import com.gamepad.controller.data.model.DeviceProfile
@@ -113,6 +115,7 @@ import com.gamepad.controller.domain.model.DiscoveryScreen
 import com.gamepad.controller.domain.model.DiscoveryUiState
 import com.gamepad.controller.domain.model.FieldGroup
 import com.gamepad.controller.domain.model.HomeCtaAction
+import com.gamepad.controller.domain.model.HapticsEvent
 import com.gamepad.controller.domain.model.HomeFocusKey
 import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.InputMerger
@@ -158,6 +161,7 @@ import com.gamepad.controller.domain.model.StickMath
 import com.gamepad.controller.domain.model.TakeoverOutcome
 import com.gamepad.controller.domain.model.TakeoverRequest
 import com.gamepad.controller.domain.model.TelemetryState
+import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.domain.model.UiState
 import com.gamepad.controller.domain.service.ControlChannel
@@ -172,6 +176,7 @@ import com.gamepad.controller.presentation.components.settings.ColorPairingStage
 import com.gamepad.controller.presentation.components.settings.ColorPairingState
 import com.gamepad.controller.presentation.pairing.PairingPageState
 import com.gamepad.controller.presentation.state.StickState
+import com.gamepad.controller.presentation.theme.RpLayout
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -233,7 +238,8 @@ class RobotControlViewModel @Inject constructor(
     private val savedApPasswords: SavedApPasswordStore,
     private val pairingUseCase: PairingUseCase,
     private val pairingSessionCoordinator: PairingSessionCoordinator,
-    private val hapticsSettingStore: HapticsSettingStore
+    private val hapticsSettingStore: HapticsSettingStore,
+    private val hapticsController: HapticsController
 ) : ViewModel() {
 
     companion object {
@@ -315,6 +321,29 @@ class RobotControlViewModel @Inject constructor(
         showUiToast(if (enabled) "已开启振动提示" else "已关闭振动提示")
     }
 
+    private fun currentTerminalType(): TerminalType {
+        val configuration = appContext.resources.configuration
+        return RpLayout.resolveTerminal(
+            configuration.smallestScreenWidthDp,
+            configuration.screenWidthDp
+        )
+    }
+
+    private fun triggerHaptic(event: HapticsEvent) {
+        hapticsController.trigger(
+            event = event,
+            enabled = _hapticsEnabled.value,
+            terminal = currentTerminalType()
+        )
+    }
+
+    private val _debugBatterySoc = MutableStateFlow<Float?>(null)
+    val debugBatterySoc: StateFlow<Float?> = _debugBatterySoc.asStateFlow()
+
+    private fun effectiveBatterySoc(): Float? = _debugBatterySoc.value ?: _telemetry.value.batteryData
+        ?.soc
+        ?.takeIf { it.isFinite() && it >= 0f }
+
     /** 设置中心界面提示复用全局 toast。 */
     fun showSettingsToast(message: String, warning: Boolean = false) {
         showUiToast(message, warning)
@@ -349,6 +378,7 @@ class RobotControlViewModel @Inject constructor(
     private var abComboTickJob: Job? = null
     private var stopSeq = 0L
     private var stopTimeoutJob: Job? = null
+    private var lastProtectionFailed = false
 
     private var resyncSeq = 0L
     private var resyncPending = false
@@ -592,21 +622,19 @@ class RobotControlViewModel @Inject constructor(
         moving: Boolean = _controlMoving.value
     ): ControlWorkspaceInput {
         val state = _uiState.value
-        val stop = _stopFeedback.value
-        return ControlWorkspaceInput(
+        return ControlWorkspacePolicy.workspaceInput(
             connected = state.connectionStatus == ConnectionStatus.CONNECTED,
             skillState = controlChannel.skillState.value,
             leaseState = state.leaseState,
+            stopFeedback = _stopFeedback.value,
+            controlStopLatched = state.controlStopLatched,
             appBlocked = state.appBlocked,
             safetyModalVisible = _safetyNotice.value.visible,
             inSession = _confirmState.value.inSession,
             requestPendingLabel = _controlWorkspacePending.value?.label,
-            stopPending = StopSafetyPolicy.isPending(stop),
-            stopUnconfirmed = StopSafetyPolicy.isUnconfirmed(stop),
             protectFailed = state.protectFailed,
             protectionState = state.protectionState,
             stateUnknown = state.stateUnknown,
-            stoppedLocked = stop.stoppedLocked || state.controlStopLatched,
             skillLocked = skillActiveBlocked,
             skillBusy = skillBusyBlocked || _skillUiState.value.busy,
             movingInput = moving,
@@ -816,11 +844,15 @@ class RobotControlViewModel @Inject constructor(
     }
 
     fun onControlWorkspaceStopMotion() {
+        val current = _stopFeedback.value
         if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
-            showUiToast("连接已中断，停止请求无法送达；请立即使用现场硬件急停或吊绳", warn = true)
+            if (StopSafetyPolicy.isConfirmed(current)) {
+                showUiToast("连接已中断，但此前已确认停止；这不代表已失能，请现场确认安全", warn = true)
+            } else {
+                showUiToast("连接已中断，停止请求无法送达；请立即使用现场硬件急停或吊绳", warn = true)
+            }
             return
         }
-        val current = _stopFeedback.value
         if (StopSafetyPolicy.isPending(current)) {
             showUiToast("正在等待机器人停止确认", warn = true)
             return
@@ -953,6 +985,7 @@ class RobotControlViewModel @Inject constructor(
         val body = currentBodyStatus().state
         when {
             next.stage == StopStage.CONFIRMED && previous.stage != StopStage.CONFIRMED -> {
+                triggerHaptic(HapticsEvent.STOP_CONFIRMED)
                 stopTimeoutJob?.cancel()
                 stopTimeoutJob = null
                 if (_endControlState.value.active &&
@@ -1013,16 +1046,17 @@ class RobotControlViewModel @Inject constructor(
     }
 
     private fun requestStopMotion(source: StopSource): Boolean {
+        val current = _stopFeedback.value
         if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
-            val next = StopSafetyReducer.reduce(
-                _stopFeedback.value,
-                StopEvent.Disconnected(nowUptimeMs())
-            )
+            val next = StopSafetyReducer.reduce(current, StopEvent.Disconnected(nowUptimeMs()))
             applyStopTransition(next)
-            showUiToast("连接已中断，停止请求无法送达；请立即使用现场硬件急停或吊绳", warn = true)
+            if (StopSafetyPolicy.isConfirmed(next)) {
+                showUiToast("连接已中断，但此前已确认停止；这不代表已失能，请现场确认安全", warn = true)
+            } else {
+                showUiToast("连接已中断，停止请求无法送达；请立即使用现场硬件急停或吊绳", warn = true)
+            }
             return false
         }
-        val current = _stopFeedback.value
         if (StopSafetyPolicy.isPending(current)) {
             showUiToast("正在等待机器人停止确认", warn = true)
             return false
@@ -1350,6 +1384,7 @@ class RobotControlViewModel @Inject constructor(
     }
 
     private fun showUiToast(message: String, warn: Boolean = false) {
+        if (warn) triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
         uiToastJob?.cancel()
         _uiToastWarning.value = warn
         _uiToast.value = message
@@ -1401,6 +1436,7 @@ class RobotControlViewModel @Inject constructor(
                     )
                 )
             }
+            if (failure != null) triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
         }
     }
 
@@ -1471,6 +1507,7 @@ class RobotControlViewModel @Inject constructor(
                 )
             )
         }
+        if (failure != null && !reconnecting.get()) triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
         if (navigate) {
             dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
         }
@@ -1484,6 +1521,7 @@ class RobotControlViewModel @Inject constructor(
             ?: bindingStore.load()
         val route = _sessionState.value.route
         val failure = runConnectionValidation(connected = true, navigate = false)
+        if (failure == null) triggerHaptic(HapticsEvent.CONNECT_SUCCESS)
         val shouldRoute = ConfirmSessionFlowPolicy.shouldRouteToConfirmAfterValidation(
             route = route,
             failure = failure,
@@ -1898,7 +1936,10 @@ class RobotControlViewModel @Inject constructor(
                     networks = outcome.networks,
                     savedSsids = savedApPasswords.savedSsids()
                 )
-                is WifiScanOutcome.Failed -> DiscoveryEvent.ScanFailed(outcome.reason, outcome.detail)
+                is WifiScanOutcome.Failed -> {
+                    triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
+                    DiscoveryEvent.ScanFailed(outcome.reason, outcome.detail)
+                }
             }
             applyDiscovery(event)
         }
@@ -1907,6 +1948,7 @@ class RobotControlViewModel @Inject constructor(
     fun onDiscoveryPermissionDenied() {
         discoveryScanJob?.cancel()
         discoveryScanJob = null
+        triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
         applyDiscovery(
             DiscoveryEvent.ScanFailed(
                 WifiFailureReason.PERMISSION_DENIED,
@@ -2032,6 +2074,11 @@ class RobotControlViewModel @Inject constructor(
                 DiscoveryEvent.ApConnectResult(effect.ssid, outcome)
             )
             _discoveryState.value = transition.state
+            if (outcome !is com.gamepad.controller.data.network.WifiConnectOutcome.Connected &&
+                (transition.state.passwordError != null || transition.state.connectError != null)
+            ) {
+                triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
+            }
             transition.effects.forEach { handleDiscoveryEffect(it) }
         }
     }
@@ -2180,6 +2227,9 @@ class RobotControlViewModel @Inject constructor(
             colorPairingFlow.state.value.error
         } else {
             codePairingFlow.state.value.error
+        }
+        if (errorCode != null && !PairingEntryPolicy.fallbackToCode(errorCode)) {
+            triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
         }
         if (PairingEntryPolicy.isOccupiedCode(errorCode)) {
             val occupied = PairingEntryPolicy.occupiedInfo(errorCode, target.displayName)
@@ -2622,6 +2672,26 @@ class RobotControlViewModel @Inject constructor(
         override fun disconnect(): CommandReply {
             disconnectRobot()
             return CommandReply.ok("disconnecting")
+        }
+
+        override fun hapticsSnapshot(): Boolean = _hapticsEnabled.value
+
+        override fun setHapticsEnabled(enabled: Boolean) {
+            this@RobotControlViewModel.setHapticsEnabled(enabled)
+        }
+
+        override fun batterySnapshot(): BatteryCommandSnapshot = BatteryCommandSnapshot(
+            realSoc = _telemetry.value.batteryData?.soc,
+            injectedSoc = _debugBatterySoc.value,
+            effectiveSoc = effectiveBatterySoc()
+        )
+
+        override fun setDebugBatterySoc(percent: Float) {
+            _debugBatterySoc.value = percent
+        }
+
+        override fun clearDebugBatterySoc() {
+            _debugBatterySoc.value = null
         }
 
         override fun discoverState(): DiscoveryUiState = _discoveryState.value
@@ -3633,7 +3703,11 @@ class RobotControlViewModel @Inject constructor(
                     resyncRequestId = null
                     resyncTimeoutJob?.cancel()
                     resyncTimeoutJob = null
+                    lastProtectionFailed = false
                     val unexpected = previous == ConnectionStatus.CONNECTED && !manualDisconnect
+                    if (unexpected) {
+                        triggerHaptic(HapticsEvent.DISCONNECT)
+                    }
                     if (unexpected &&
                         (_confirmState.value.inSession || _sessionState.value.route == AppRoute.CONTROL)
                     ) {
@@ -3851,6 +3925,11 @@ class RobotControlViewModel @Inject constructor(
                     }
                 }
                 val protection = ProtectionStatePolicy.fromSkillState(state)
+                val protectionFailed = ProtectionStatePolicy.protectFailed(protection)
+                if (protectionFailed && !lastProtectionFailed) {
+                    triggerHaptic(HapticsEvent.DISCONNECT)
+                }
+                lastProtectionFailed = protectionFailed
                 val fresh = state != null && !state.stale && !state.missing
                 val resyncRequested = resyncPending
                 var synced = false
@@ -4349,6 +4428,7 @@ class RobotControlViewModel @Inject constructor(
                 StopEvent.SessionReset
             )
             _endControlState.value = EndControlState()
+            lastProtectionFailed = false
             _uiState.update {
                 it.copy(
                     isEstopping = false,
@@ -4401,6 +4481,7 @@ class RobotControlViewModel @Inject constructor(
             throw e
         } catch (e: RobotGateException) {
             trustedConnectBusyGate.clear()
+            if (!preserveSession) triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
             Log.w(TAG, "Connection gate failed: ${e.failure.title}")
             _uiState.value = _uiState.value.copy(
                 connectionStatus = ConnectionStatus.FAILED,
@@ -4417,6 +4498,7 @@ class RobotControlViewModel @Inject constructor(
             dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
         } catch (e: Exception) {
             trustedConnectBusyGate.clear()
+            if (!preserveSession) triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
             Log.e(TAG, "Connect failed: ${e.message}")
             _uiState.value = _uiState.value.copy(
                 connectionStatus = ConnectionStatus.FAILED,

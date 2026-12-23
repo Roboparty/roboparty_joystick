@@ -83,10 +83,15 @@ import com.gamepad.controller.domain.model.ControlMotionKind
 import com.gamepad.controller.domain.model.ControlStep
 import com.gamepad.controller.domain.model.ControlStepperRole
 import com.gamepad.controller.domain.model.ControlWorkspaceInput
+import com.gamepad.controller.domain.model.ConfirmPageMode
 import com.gamepad.controller.domain.model.ControlWorkspacePolicy
 import com.gamepad.controller.domain.model.ControlWorkspaceUi
 import com.gamepad.controller.domain.model.EndControlState
 import com.gamepad.controller.domain.model.EndControlStep
+import com.gamepad.controller.domain.model.GlobalStatusInputFactory
+import com.gamepad.controller.domain.model.GlobalStatusPolicy
+import com.gamepad.controller.domain.model.GlobalStatusTone
+import com.gamepad.controller.domain.model.GlobalStatusUi
 import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.ProtectionState
 import com.gamepad.controller.domain.model.ProtectionUi
@@ -165,6 +170,29 @@ fun ControlWorkspaceRoute(
         StopFeedbackUiFactory.derive(stopFeedback, connected)
     }
     val stopButtonLabel = StopSafetyPolicy.stopButtonLabel(connected, stopFeedback)
+    val validationError = confirmState.failure != null ||
+        confirmState.mode == ConfirmPageMode.VALIDATION_ERROR
+    val globalStatus = remember(
+        uiState,
+        stopFeedback,
+        skillState,
+        confirmState,
+        validationError,
+        home.batteryPercent
+    ) {
+        GlobalStatusPolicy.derive(
+            GlobalStatusInputFactory.from(
+                connected = connected,
+                inSession = confirmState.inSession,
+                uiState = uiState,
+                stopFeedback = stopFeedback,
+                skillState = skillState,
+                validationError = validationError,
+                batterySocPercent = home.batteryPercent?.toFloat(),
+                onControl = true
+            )
+        )
+    }
     var dismissedProtection by remember(uiState.protectionState) { mutableStateOf(false) }
     val protectionVisible = wsUi.protection != null && !dismissedProtection
     val stateUnknownUi = if (wsUi.stateUnknown) {
@@ -220,6 +248,7 @@ fun ControlWorkspaceRoute(
         ).coerceAtLeast(116f).dp
         val horizontalPad = (metrics.contentPaddingDp * 1.4f).dp
         val bottomPad = (metrics.contentPaddingDp * 1.5f).dp
+        val alertMaxWidth = maxWidth * 0.6f
 
         // ---- 3D 控制舞台（全屏背景） ----
         ControlRobotStage(
@@ -292,8 +321,10 @@ fun ControlWorkspaceRoute(
                 }
             }
 
-            // 顶部中央模式/策略显示（掌机横向模式条 / 平板下拉菜单）
-            Box(
+            // 顶部中央模式/策略显示 + 全局告警：同一纵向流式布局，避免互相遮挡。
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.42f).dp),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = (metrics.contentPaddingDp * 0.7f).dp)
@@ -312,6 +343,25 @@ fun ControlWorkspaceRoute(
                         onOptionClick = viewModel::onControlWorkspaceModeClick
                     )
                 }
+                val statusAlert = globalStatus.alert
+                val alertText = statusAlert?.text ?: wsUi.alert
+                if (alertText != null) {
+                    val fallbackTone = if (
+                        wsUi.alert?.contains("失败") == true ||
+                        wsUi.alert?.contains("未知") == true ||
+                        wsUi.alert?.contains("中断") == true
+                    ) {
+                        GlobalStatusTone.DANGER
+                    } else {
+                        GlobalStatusTone.WARN
+                    }
+                    GsbAlertBanner(
+                        text = alertText,
+                        tone = statusAlert?.tone ?: fallbackTone,
+                        metrics = metrics,
+                        modifier = Modifier.widthIn(max = alertMaxWidth)
+                    )
+                }
             }
 
             // 右上角状态示意与运动标签
@@ -325,39 +375,6 @@ fun ControlWorkspaceRoute(
                         end = horizontalPad
                     )
             )
-
-            wsUi.alert?.let { alert ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.35f).dp),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = (metrics.contentPaddingDp * 3.5f).dp)
-                        .clip(RoundedCornerShape((metrics.cornerRadiusDp * 0.85f).dp))
-                        .background(RpColors.WarnSoft.copy(alpha = 0.94f))
-                        .border(
-                            1.dp,
-                            RpColors.Warn.copy(alpha = 0.5f),
-                            RoundedCornerShape((metrics.cornerRadiusDp * 0.85f).dp)
-                        )
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Warning,
-                        contentDescription = null,
-                        tint = RpColors.WarnFg,
-                        modifier = Modifier.size((metrics.smallSp + 2f).dp)
-                    )
-                    Text(
-                        text = alert,
-                        color = RpColors.WarnFg,
-                        fontSize = metrics.smallSp.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
 
             if (wsUi.rejectReason != null && !wsUi.canDrive && !wsUi.stateUnknown &&
                 dialog == null && pending == null && !safetyNotice.visible &&
@@ -384,6 +401,7 @@ fun ControlWorkspaceRoute(
         ControlTopBar(
             wsUi = wsUi,
             home = home,
+            globalStatus = globalStatus,
             pending = pending,
             dialog = dialog,
             safetyVisible = safetyNotice.visible,
@@ -542,6 +560,7 @@ fun ControlWorkspaceRoute(
 private fun ControlTopBar(
     wsUi: ControlWorkspaceUi,
     home: HomeUiModel,
+    globalStatus: GlobalStatusUi,
     pending: com.gamepad.controller.domain.model.ControlPendingRequest?,
     dialog: ControlConfirmRequest?,
     safetyVisible: Boolean,
@@ -574,6 +593,7 @@ private fun ControlTopBar(
             ControlStatusBar(
                 wsUi = wsUi,
                 home = home,
+                globalStatus = globalStatus,
                 metrics = metrics,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -634,13 +654,14 @@ private fun ControlTopBar(
 private fun ControlStatusBar(
     wsUi: ControlWorkspaceUi,
     home: HomeUiModel,
+    globalStatus: GlobalStatusUi,
     metrics: RpLayoutMetrics,
     modifier: Modifier = Modifier
 ) {
     val connected = wsUi.input.connected
     val dotColor = when {
         !connected -> RpColors.DangerHover
-        wsUi.stateUnknown || wsUi.input.protectFailed -> RpColors.DangerHover
+        globalStatus.stateFault || wsUi.stateUnknown || wsUi.input.protectFailed -> RpColors.DangerHover
         wsUi.body.state == com.gamepad.controller.domain.model.RobotBodyState.ENABLED ||
             wsUi.body.state == com.gamepad.controller.domain.model.RobotBodyState.INFERENCE ->
             RpColors.OkFg
@@ -675,18 +696,17 @@ private fun ControlStatusBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(0.9f, fill = false)
             )
-            home.batteryLabel?.let { battery ->
-                Text(
-                    text = battery,
-                    color = RpColors.TextSoft,
-                    fontSize = metrics.smallSp.sp,
-                    maxLines = 1
+            globalStatus.battery?.let { battery ->
+                GsbBatteryPill(
+                    percent = battery.percent,
+                    level = battery.level,
+                    metrics = metrics
                 )
             }
         }
         Text(
-            text = wsUi.body.label,
-            color = if (wsUi.stateUnknown) RpColors.DangerFg else RpColors.TextSoft,
+            text = globalStatus.stateLabelOverride ?: wsUi.body.label,
+            color = if (globalStatus.stateFault || wsUi.stateUnknown) RpColors.DangerFg else RpColors.TextSoft,
             fontSize = metrics.smallSp.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
