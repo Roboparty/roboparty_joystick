@@ -61,6 +61,8 @@ import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.HomeUiModelFactory
 import com.gamepad.controller.domain.model.ProtectionState
 import com.gamepad.controller.domain.model.RobotBodyStateMapper
+import com.gamepad.controller.domain.model.SettingsCenterPolicy
+import com.gamepad.controller.domain.model.SpeedUiAvailability
 import com.gamepad.controller.domain.model.StopSafetyPolicy
 import com.gamepad.controller.domain.model.TakeoverOutcome
 import com.gamepad.controller.domain.model.TakeoverRequest
@@ -106,7 +108,6 @@ fun MainScreen(
     val telemetry by viewModel.telemetry.collectAsState()
     val skillState by viewModel.skillState.collectAsState()
     val aboutState by viewModel.aboutState.collectAsState()
-    val otaState by viewModel.otaState.collectAsState()
     val loadTestState by loadTest.state.collectAsState()
     val confirmState by viewModel.confirmState.collectAsState()
     val robotIdentity by viewModel.robotIdentity.collectAsState()
@@ -116,6 +117,7 @@ fun MainScreen(
     val uiToast by viewModel.uiToast.collectAsState()
     val uiToastWarning by viewModel.uiToastWarning.collectAsState()
     val stopFeedback by viewModel.stopFeedback.collectAsState()
+    val hapticsEnabled by viewModel.hapticsEnabled.collectAsState()
 
     // 隐藏负载测试页：默认不展示，广播 loadtest start 后才覆盖正常壳层。
     if (loadTestState.visible) {
@@ -450,47 +452,38 @@ fun MainScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
-            AppRoute.SETTINGS -> SettingsPanel(
+            AppRoute.SETTINGS -> SettingsCenter(
+                terminal = terminal,
+                metrics = metrics,
+                initialTab = session.settingsTab,
+                speedAvailability = SpeedUiAvailability(
+                    connected = uiState.isConnected,
+                    disconnectedInSession = confirmState.inSession && !uiState.isConnected,
+                    validationError = confirmState.failure != null ||
+                        confirmState.mode == ConfirmPageMode.VALIDATION_ERROR
+                ),
+                appVersion = appVersion,
+                showRobotInfoEntry = SettingsCenterPolicy.hasRobotInfo(
+                    connected = uiState.isConnected,
+                    hasPublicAbout = aboutState.publicAbout != null,
+                    hasFullAbout = aboutState.fullAbout != null
+                ),
+                hapticsEnabled = hapticsEnabled,
+                onHapticsChanged = { viewModel.setHapticsEnabled(it) },
                 onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) },
-                isEstopping = uiState.isEstopping,
-                estopStatus = uiState.estopStatus,
-                onEstopChanged = { enabled ->
-                    if (enabled) viewModel.sendIntent(UiIntent.Estop)
-                    else viewModel.sendIntent(UiIntent.EstopRelease)
-                },
-                serverHost = uiState.serverHost,
-                serverPort = uiState.serverPort,
-                onServerConfigChanged = { host, port ->
-                    viewModel.sendIntent(UiIntent.ServerConfigChanged(host, port))
-                },
-                connectionStatus = uiState.connectionStatus,
-                leaseState = uiState.leaseState,
-                onReleaseControl = { viewModel.sendIntent(UiIntent.ReleaseControl) },
-                onRequestControl = { viewModel.sendIntent(UiIntent.RequestControl) },
-                aboutState = aboutState,
-                onRefreshAbout = { viewModel.refreshAbout() },
-                initialNavIndex = if (session.settingsTab == "about") 6 else 0,
                 onOpenSafety = {
                     viewModel.dispatchSession(
                         AppSessionEvent.OpenGuide(GuideTopic.SAFETY, GuideReturnTarget.SETTINGS),
                         homeUi
                     )
                 },
-                otaState = otaState,
-                onCheckOtaUpdate = { viewModel.checkOtaUpdate() },
-                onDownloadOta = { viewModel.downloadOtaApk() },
-                onInstallOta = { viewModel.installOtaApk() },
-                screenOffTimeoutMs = uiState.screenOffTimeoutMs,
-                screenTimeoutWritable = uiState.screenTimeoutWritable,
-                onScreenOffTimeoutChanged = { timeoutMs ->
-                    viewModel.sendIntent(UiIntent.ScreenTimeoutChanged(timeoutMs))
-                },
+                onOpenRobotInfo = { showDeviceDetail = true },
+                onToast = { message, warning -> viewModel.showSettingsToast(message, warning) },
                 settingsInputEvents = viewModel.settingsInputEvents,
-                onSettingsModalActiveChanged = { /* 壳层统一保持 UI 输入模式 */ },
                 onEstop = { viewModel.sendIntent(UiIntent.Estop) },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 19.dp)
+                externalOverlayOpen = showDeviceDetail,
+                onOverlayDismiss = { showDeviceDetail = false },
+                modifier = Modifier.fillMaxSize()
             )
             AppRoute.MY_DEVICES -> StubRoute(
                 title = "我的设备",
@@ -526,13 +519,6 @@ fun MainScreen(
                     )
                 },
                 modifier = Modifier.fillMaxSize()
-            )
-            AppRoute.ABOUT -> StubRoute(
-                title = "关于应用",
-                description = "应用与机器人详细信息将在后续版本完善。",
-                detail = if (appVersion.isNotBlank()) "当前应用版本 v$appVersion" else null,
-                metrics = metrics,
-                onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) }
             )
             AppRoute.DISCOVER -> DeviceDiscoveryRoute(
                 viewModel = viewModel,

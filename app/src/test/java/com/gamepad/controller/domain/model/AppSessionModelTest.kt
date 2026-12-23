@@ -181,7 +181,7 @@ class AppSessionModelTest {
             HomeFeatureId.GUIDE to AppRoute.GUIDE,
             HomeFeatureId.SAFETY to AppRoute.SAFETY,
             HomeFeatureId.SETTINGS to AppRoute.SETTINGS,
-            HomeFeatureId.ABOUT to AppRoute.ABOUT
+            HomeFeatureId.ABOUT to AppRoute.SETTINGS
         )) {
             val next = AppSessionReducer.reduce(
                 AppSessionState(),
@@ -195,6 +195,13 @@ class AppSessionModelTest {
                 AppSessionReducer.reduce(next, AppSessionEvent.Back, disconnected).route
             )
         }
+        val about = AppSessionReducer.reduce(
+            AppSessionState(),
+            AppSessionEvent.FeatureClick(HomeFeatureId.ABOUT),
+            disconnected
+        )
+        assertEquals(AppRoute.SETTINGS, about.route)
+        assertEquals("about", about.settingsTab)
 
         val connected = home(status = ConnectionStatus.CONNECTED, robotName = "robot")
         val control = AppSessionReducer.reduce(

@@ -159,6 +159,48 @@ class SettingsNavControllerTest {
     }
 
     @Test
+    fun `direct adjust slider changes value on left right without entering adjust mode and A confirms`() {
+        val nav = SettingsNavController()
+        nav.navItemCount = 1
+        nav.setViewport(Rect(0f, 0f, 500f, 200f))
+        var value = 8
+        var confirms = 0
+        nav.addItem(
+            "speed-slider",
+            0f,
+            80f,
+            confirm = { confirms++ },
+            adjustLeft = { value-- },
+            adjustRight = { value++ }
+        )
+        nav.registerItem("speed-slider")
+        // directAdjust 项在普通焦点态下左右直接改值，不离开右侧也不进入调整态
+        nav.updateItem(
+            id = "speed-slider",
+            enabled = true,
+            confirm = { confirms++ },
+            adjustLeft = { value-- },
+            adjustRight = { value++ },
+            editStart = null,
+            editEnd = null,
+            focusable = true,
+            directAdjust = true
+        )
+        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        assertEquals("speed-slider", nav.focusedContentId)
+        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        nav.handle(NavGestureEvent.Direction(NavDirection.LEFT))
+        assertEquals(8, value)
+        assertEquals(SettingsPane.CONTENT, nav.pane)
+        assertNull(nav.adjustingId)
+
+        nav.handle(NavGestureEvent.Confirm)
+        assertEquals(1, confirms)
+        assertNull(nav.adjustingId)
+        assertEquals(SettingsPane.CONTENT, nav.pane)
+    }
+
+    @Test
     fun `text field edit mode consumes directions and B exits edit`() {
         val nav = SettingsNavController()
         nav.navItemCount = 2

@@ -17,7 +17,6 @@ enum class AppRoute {
     MY_DEVICES,
     GUIDE,
     SAFETY,
-    ABOUT,
     DISCOVER,
     CONFIRM,
     CONTROL
@@ -656,7 +655,7 @@ object AppSessionReducer {
             HomeFeatureId.GUIDE -> AppRoute.GUIDE
             HomeFeatureId.SAFETY -> AppRoute.SAFETY
             HomeFeatureId.SETTINGS -> AppRoute.SETTINGS
-            HomeFeatureId.ABOUT -> AppRoute.ABOUT
+            HomeFeatureId.ABOUT -> AppRoute.SETTINGS
         }
         return when (feature) {
             HomeFeatureId.GUIDE -> openGuide(state, null, GuideReturnTarget.HOME)
@@ -668,6 +667,14 @@ object AppSessionReducer {
                 guideReturnTo = GuideReturnTarget.HOME,
                 guideFocus = null,
                 settingsTab = null,
+                overlay = AppOverlay.NONE
+            )
+            HomeFeatureId.ABOUT -> state.copy(
+                route = AppRoute.SETTINGS,
+                guideTopic = null,
+                guideReturnTo = GuideReturnTarget.HOME,
+                guideFocus = null,
+                settingsTab = "about",
                 overlay = AppOverlay.NONE
             )
             else -> state.copy(
@@ -695,7 +702,14 @@ object AppSessionReducer {
         HomeCalloutAction.OPEN_GUIDE_CONTROL ->
             openGuide(state, GuideTopic.HANDHELD, GuideReturnTarget.HOME_SHORTCUT)
         HomeCalloutAction.OPEN_SETTINGS -> state.copy(route = AppRoute.SETTINGS, overlay = AppOverlay.NONE)
-        HomeCalloutAction.OPEN_ABOUT -> state.copy(route = AppRoute.ABOUT, overlay = AppOverlay.NONE)
+        HomeCalloutAction.OPEN_ABOUT -> state.copy(
+            route = AppRoute.SETTINGS,
+            guideTopic = null,
+            guideReturnTo = GuideReturnTarget.HOME,
+            guideFocus = null,
+            settingsTab = "about",
+            overlay = AppOverlay.NONE
+        )
     }
 
     private fun toolClick(state: AppSessionState, id: HomeToolId): AppSessionState = when (id) {

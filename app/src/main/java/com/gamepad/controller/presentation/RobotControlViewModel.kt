@@ -44,6 +44,7 @@ import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.data.service.WssControlChannel
 import com.gamepad.controller.data.settings.EndpointStore
+import com.gamepad.controller.data.settings.HapticsSettingStore
 import com.gamepad.controller.data.settings.SafetyAcknowledgementStore
 import com.gamepad.controller.data.settings.SavedApPasswordStore
 import com.gamepad.controller.data.settings.SystemScreenTimeout
@@ -223,7 +224,8 @@ class RobotControlViewModel @Inject constructor(
     private val wifiConnector: WifiConnector,
     private val savedApPasswords: SavedApPasswordStore,
     private val pairingUseCase: PairingUseCase,
-    private val pairingSessionCoordinator: PairingSessionCoordinator
+    private val pairingSessionCoordinator: PairingSessionCoordinator,
+    private val hapticsSettingStore: HapticsSettingStore
 ) : ViewModel() {
 
     companion object {
@@ -280,6 +282,22 @@ class RobotControlViewModel @Inject constructor(
     private val _uiToastWarning = MutableStateFlow(false)
     val uiToastWarning: StateFlow<Boolean> = _uiToastWarning.asStateFlow()
     private var uiToastJob: Job? = null
+
+    // ==================== 手柄设置（振动提示开关偏好） ====================
+
+    private val _hapticsEnabled = MutableStateFlow(hapticsSettingStore.enabled)
+    val hapticsEnabled: StateFlow<Boolean> = _hapticsEnabled.asStateFlow()
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        hapticsSettingStore.enabled = enabled
+        _hapticsEnabled.value = enabled
+        showUiToast(if (enabled) "已开启振动提示" else "已关闭振动提示")
+    }
+
+    /** 设置中心界面提示复用全局 toast。 */
+    fun showSettingsToast(message: String, warning: Boolean = false) {
+        showUiToast(message, warning)
+    }
 
     // ==================== 控制工作台状态 ====================
 
