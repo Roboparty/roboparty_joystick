@@ -101,6 +101,13 @@ message Query {
   What what = 1;
 }
 
+// Ask rp_server to re-send current truth snapshots (RobotStatus/SkillState)
+// immediately. Used by the pad's "resync" action; server snapshots remain
+// stale/missing when the robot status is actually unavailable.
+message StateSyncRequest {
+  string request_id = 1;
+}
+
 // Emergency stop (replaces AT+RESET): zero joystick, clear errors, stop policy.
 message ResetCommand {
   string token = 1;

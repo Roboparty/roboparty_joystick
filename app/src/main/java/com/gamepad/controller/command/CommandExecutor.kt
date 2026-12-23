@@ -4,6 +4,7 @@
 package com.gamepad.controller.command
 
 import android.content.Context
+import android.media.AudioManager
 import android.os.Process
 import android.util.Log
 import com.gamepad.controller.BuildConfig
@@ -22,8 +23,11 @@ import com.gamepad.controller.data.network.WifiStatusSnapshot
 import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.data.settings.SystemScreenTimeout
+import com.gamepad.controller.domain.model.DiscoveryUiState
+import com.gamepad.controller.domain.model.OtaState
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.presentation.MainActivity
+import com.gamepad.controller.presentation.loadtest.LoadTestController
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +52,7 @@ class CommandExecutor @Inject constructor(
     private val pairing: PairingUseCase,
     private val pairingCoordinator: PairingSessionCoordinator,
     private val wifiConnector: WifiConnector,
+    private val loadTest: LoadTestController,
     private val appScope: CoroutineScope
 ) {
 
@@ -118,9 +123,214 @@ class CommandExecutor @Inject constructor(
         }
     )
 
+    private val discoveryCommands = DiscoveryCommandHandler(
+        backend = object : DiscoveryCommandBackend {
+            override fun state(): DiscoveryUiState? = bus.session()?.discoverState()
+            override fun scan(): CommandReply = requireSession().discoverScan()
+            override fun select(ssid: String): CommandReply = requireSession().discoverSelect(ssid)
+            override fun connect(
+                ssid: String,
+                password: String?,
+                remember: Boolean?
+            ): CommandReply = requireSession().discoverConnect(ssid, password, remember)
+            override fun password(password: String, remember: Boolean?): CommandReply =
+                requireSession().discoverPassword(password, remember)
+            override fun cancelPassword(): CommandReply =
+                requireSession().discoverCancelPassword()
+        }
+    )
+
+    private val confirmCommands = ConfirmCommandHandler(
+        backend = object : ConfirmCommandBackend {
+            override fun snapshot(): ConfirmCommandSnapshot? = bus.session()?.confirmSnapshot()
+            override fun startControl(): CommandReply = requireSession().confirmStart()
+            override fun retryValidation(): CommandReply = requireSession().confirmRetry()
+            override fun openCurrentDevice(): CommandReply = requireSession().confirmOpenCurrent()
+            override fun endControlSession(): CommandReply = requireSession().confirmEnd()
+            override fun checkConnectionGate(
+                minProtocolVersion: Int?,
+                additionalRequiredFeature: String?,
+                speedFault: Boolean
+            ): CommandReply = requireSession().confirmCheck(
+                minProtocolVersion,
+                additionalRequiredFeature,
+                speedFault
+            )
+        }
+    )
+
+    private val hapticsCommands = HapticsCommandHandler(
+        backend = object : HapticsCommandBackend {
+            override fun snapshot(): Boolean? = bus.session()?.hapticsSnapshot()
+            override fun setEnabled(enabled: Boolean) {
+                val session = bus.session()
+                    ?: throw CommandNotReady("App 未运行；haptics 状态与设置页共享，先启动 App")
+                session.setHapticsEnabled(enabled)
+            }
+        }
+    )
+
+    private val batteryCommands = BatteryCommandHandler(
+        backend = object : BatteryCommandBackend {
+            override fun snapshot(): BatteryCommandSnapshot? = bus.session()?.batterySnapshot()
+
+            override fun setInjected(percent: Float) {
+                val session = bus.session()
+                    ?: throw CommandNotReady("App 未运行；battery 状态与界面共享，先启动 App")
+                session.setDebugBatterySoc(percent)
+            }
+
+            override fun clearInjected() {
+                val session = bus.session()
+                    ?: throw CommandNotReady("App 未运行；battery 状态与界面共享，先启动 App")
+                session.clearDebugBatterySoc()
+            }
+        }
+    )
+
+    private val safetyCommands = SafetyCommandHandler(
+        backend = object : SafetyCommandBackend {
+            override fun snapshot(): SafetyCommandSnapshot? = bus.session()?.safetySnapshot()
+            override fun resetAcknowledgements(): CommandReply = requireSession().safetyReset()
+        }
+    )
+
+    private val stopCommands = StopCommandHandler(
+        backend = object : StopCommandBackend {
+            override fun snapshot(): StopCommandSnapshot? = bus.session()?.stopSnapshot()
+            override fun requestStop(): CommandReply = requireSession().stopRequest()
+            override fun resync(): CommandReply = requireSession().stopResync()
+            override fun clearStop(): CommandReply = requireSession().stopClear()
+            override fun endControl(): CommandReply = requireSession().stopEnd()
+            override fun confirmHoist(): CommandReply = requireSession().stopEndConfirm()
+            override fun abHold(holdMs: Long): CommandReply = requireSession().stopAbHold(holdMs)
+        }
+    )
+
+    private val diagnosticCommands = DiagnosticCommandHandler(
+        backend = object : DiagnosticCommandBackend {
+            override fun snapshot(): DiagnosticCommandSnapshot? =
+                bus.session()?.diagnosticSnapshot()
+        }
+    )
+
+    private val otaCommands = OtaCommandHandler(
+        backend = object : OtaCommandBackend {
+            override fun snapshot(): OtaState? = bus.session()?.otaSnapshot()
+
+            override fun startCheck() {
+                requireSession().otaCheck()
+            }
+
+            override fun startDownload() {
+                requireSession().otaDownload()
+            }
+
+            override fun startInstall() {
+                requireSession().otaInstall()
+            }
+        }
+    )
+
+    private val voiceCommands = VoiceCommandHandler(
+        backend = object : VoiceCommandBackend {
+            override fun snapshot(): VoiceSettingsSnapshot = VoiceSettingsSnapshot(
+                disabled = settings.voiceDisabled,
+                language = settings.voiceLanguage,
+                timbre = settings.voiceTimbre,
+                listenSeconds = settings.voiceListenSeconds
+            )
+
+            override fun setDisabled(disabled: Boolean) {
+                settings.voiceDisabled = disabled
+            }
+
+            override fun setLanguage(language: String) {
+                settings.voiceLanguage = language
+            }
+
+            override fun setTimbre(timbre: String) {
+                settings.voiceTimbre = timbre
+            }
+
+            override fun setListenSeconds(seconds: Int) {
+                settings.voiceListenSeconds = seconds
+            }
+        }
+    )
+
+    private val audioManager: AudioManager? by lazy {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
+    private val volumeCommands = VolumeCommandHandler(
+        backend = object : VolumeCommandBackend {
+            private fun requireAudio(): AudioManager =
+                audioManager ?: throw CommandNotReady("系统音频服务不可用")
+
+            override fun snapshot(): VolumeSnapshot {
+                val audio = requireAudio()
+                return VolumeSnapshot(
+                    current = audio.getStreamVolume(AudioManager.STREAM_MUSIC),
+                    max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                )
+            }
+
+            override fun setVolume(level: Int) {
+                val audio = requireAudio()
+                val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                audio.setStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    level.coerceIn(0, max),
+                    0
+                )
+            }
+        }
+    )
+
+    private val screenCommands = ScreenCommandHandler(
+        backend = object : ScreenCommandBackend {
+            override fun snapshot(): ScreenCommandSnapshot = ScreenCommandSnapshot(
+                timeoutMs = systemScreenTimeout.currentMs(),
+                alwaysOn = systemScreenTimeout.isAlwaysOn(),
+                writable = systemScreenTimeout.canWrite()
+            )
+
+            override fun applyMs(ms: Long): Boolean {
+                val ok = systemScreenTimeout.applyMs(ms)
+                if (ok) notifySession()
+                return ok
+            }
+
+            override fun grantCommand(): String =
+                SystemScreenTimeout.grantCommand(context.packageName)
+        }
+    )
+
+    private val authCommands = AuthCommandHandler(
+        backend = object : AuthCommandBackend {
+            override fun snapshot(): AuthCommandSnapshot = AuthCommandSnapshot(
+                appKeyId = appKeyStore.appKeyId(),
+                bindingCount = pairing.bindings().size,
+                activeBinding = pairing.activeBinding()?.let {
+                    it.serial.ifBlank { it.host }
+                }
+            )
+
+            override fun clearKey() {
+                appKeyStore.clear()
+            }
+        }
+    )
+
     private val router = CommandRouter(entry, specs())
 
-    fun dispatch(line: String): CommandReply = router.dispatch(Argv.split(line))
+    fun dispatch(line: String): CommandReply =
+        if (!CommandExposure.isExposed(BuildConfig.DEBUG)) {
+            CommandExposure.rejection()
+        } else {
+            router.dispatch(Argv.split(line))
+        }
 
     /** 蓝牙/WiFi 等会等待系统回调的命令放到 IO 线程，避免阻塞广播主线程。 */
     fun dispatchAsync(line: String, onResult: (CommandReply) -> Unit) {
@@ -132,7 +342,11 @@ class CommandExecutor @Inject constructor(
     // ==================== 命令表 ====================
 
     private fun specs(): List<CommandSpec> =
-        pairingCommands.specs() + wifiCommands.specs() + listOf(
+        pairingCommands.specs() + wifiCommands.specs() + discoveryCommands.specs() +
+            confirmCommands.specs() + hapticsCommands.specs() + batteryCommands.specs() +
+            safetyCommands.specs() + stopCommands.specs() + diagnosticCommands.specs() +
+            otaCommands.specs() + voiceCommands.specs() + volumeCommands.specs() +
+            screenCommands.specs() + authCommands.specs() + listOf(
         CommandSpec(listOf("app", "info"), "app info", "版本、进程、配对概况", acceptsArgs = false) { appInfo() },
         CommandSpec(listOf("status"), "status", "连接 / 租约 / 配对 / 熄屏", acceptsArgs = false) { status() },
         CommandSpec(listOf("about"), "about [refresh]", "机器人关于信息（about refresh 触发刷新）") { about(it) },
@@ -147,7 +361,13 @@ class CommandExecutor @Inject constructor(
         CommandSpec(listOf("takeover", "reject"), "takeover reject [requestId]", "拒绝下一台掌机的接管请求") { takeover(false, it) },
         CommandSpec(listOf("inference", "start"), "inference start [--policy P]", "人工重启推理（等同界面按钮）") { inferenceStart(it) },
         CommandSpec(listOf("input"), "input key|stick|trigger|reset", "注入虚拟输入（需已连接）") { input(it) },
-        CommandSpec(listOf("screen", "timeout"), "screen timeout <sec|off>", "系统熄屏超时，off = 常亮") { screenTimeout(it) },
+        CommandSpec(listOf("loadtest", "start"), "loadtest start [key=value ...]", "调起隐藏渲染负载测试页并开始采样") { loadTest.start(it) },
+        CommandSpec(listOf("loadtest", "stop"), "loadtest stop", "停止并隐藏负载测试", acceptsArgs = false) { loadTest.stop() },
+        CommandSpec(listOf("loadtest", "config"), "loadtest config key=value ...", "配置场景/画质/帧率/HUD/模拟负载/线程") { loadTest.configure(it) },
+        CommandSpec(listOf("loadtest", "pause"), "loadtest pause", "暂停 3D 渲染（保留 2D 与模拟负载）", acceptsArgs = false) { loadTest.pause() },
+        CommandSpec(listOf("loadtest", "resume"), "loadtest resume", "恢复 3D 渲染", acceptsArgs = false) { loadTest.resume() },
+        CommandSpec(listOf("loadtest", "sample"), "loadtest sample", "输出当前 HUD/负载指标并触发原生窗口采样", acceptsArgs = false) { loadTest.sample() },
+        CommandSpec(listOf("loadtest", "status"), "loadtest status", "当前负载测试配置与状态", acceptsArgs = false) { loadTest.status() },
         CommandSpec(listOf("help"), "help [path]", "命令列表或某组用法") { help(it) }
     )
 
@@ -261,23 +481,6 @@ class CommandExecutor @Inject constructor(
         val port = raw.toIntOrNull() ?: throw CommandBadArgs("端口需要整数: $raw")
         if (port !in 1..65535) throw CommandBadArgs("端口范围是 1..65535: $port")
         return port
-    }
-
-    private fun screenTimeout(rest: List<String>): CommandReply {
-        val arg = rest.singleOrNull() ?: throw CommandBadArgs("用法: screen timeout <sec|off>")
-        val ms = if (arg == "off") 0L else {
-            val sec = arg.toLongOrNull() ?: throw CommandBadArgs("需要秒数或 off: $arg")
-            if (sec !in 0..86_400) throw CommandBadArgs("秒数范围是 0..86400")
-            sec * 1000L
-        }
-        if (!systemScreenTimeout.applyMs(ms)) {
-            return CommandReply.failed(
-                "无法写入系统熄屏时间：缺少 WRITE_SETTINGS；先 " +
-                    SystemScreenTimeout.grantCommand(context.packageName)
-            )
-        }
-        notifySession()
-        return CommandReply.ok(if (ms == 0L) "screen_off=off" else "screen_off=${ms / 1000}s")
     }
 
     private fun help(rest: List<String>): CommandReply = router.help(rest)

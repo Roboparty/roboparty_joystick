@@ -182,4 +182,78 @@ class RobotBindingStoreTest {
         assertEquals(listOf("SN-LEGACY"), store.loadAll().map { it.serial })
         assertNull(storage.getString("serial", null))
     }
+
+    @Test
+    fun `updateAbout caches real metadata without changing binding identity or active selection`() {
+        val store = store()
+        store.savePairing("SN-1", "m1", "d1", "tls-1", "192.168.60.1", 9000, "SW-1")
+        store.savePairing("SN-2", "m2", "d2", "tls-2", "192.168.60.2", 9001, "SW-2")
+        store.select("SN-1")
+
+        val updated = store.updateAbout(
+            ref = "SN-1",
+            hostname = "rdk-x5",
+            model = "D-Robotics RDK X5 V1.0",
+            firmwareVersion = null
+        )
+        assertEquals("rdk-x5", updated?.hostname)
+        assertEquals("D-Robotics RDK X5 V1.0", updated?.model)
+        assertEquals("", updated?.firmwareVersion)
+        assertEquals("SN-1", store.load()?.serial)
+        assertEquals("rdk-x5", store.find("SN-1")?.hostname)
+        assertEquals("tls-1", store.find("SN-1")?.tlsSpkiSha256)
+
+        store.updateAbout(ref = "SN-1", hostname = null, model = "Updated Model", firmwareVersion = "2.0")
+        val reloaded = store.find("SN-1")!!
+        assertEquals("rdk-x5", reloaded.hostname)
+        assertEquals("Updated Model", reloaded.model)
+        assertEquals("2.0", reloaded.firmwareVersion)
+        assertNull(store.updateAbout(ref = "missing", hostname = "x"))
+    }
+
+    @Test
+    fun `markUsedForConnection matches verified serial and never marks active on unmatched target`() {
+        val store = store()
+        store.savePairing("SN-1", "m1", "d1", "tls-1", "192.168.60.1", 9000, "SW-1")
+        store.savePairing("SN-2", "m2", "d2", "tls-2", "192.168.60.2", 9001, "SW-2")
+        store.select("SN-1")
+
+        val marked = store.markUsedForConnection(
+            host = "10.0.0.9",
+            port = 9000,
+            serial = "SN-2",
+            atMs = 555L
+        )
+        assertEquals("SN-2", marked?.serial)
+        assertEquals(555L, store.find("SN-2")?.lastUsedAt)
+        assertEquals(0L, store.find("SN-1")?.lastUsedAt)
+        assertEquals("SN-1", store.load()?.serial)
+
+        assertNull(store.markUsedForConnection("10.0.0.9", 9000, serial = "", atMs = 777L))
+        assertNull(store.markUsedForConnection("10.0.0.9", 9000, serial = "SN-X", atMs = 778L))
+        assertEquals(0L, store.find("SN-1")?.lastUsedAt)
+        assertEquals(555L, store.find("SN-2")?.lastUsedAt)
+
+        val exact = store.markUsedForConnection("192.168.60.1", 9000, serial = "", atMs = 999L)
+        assertEquals("SN-1", exact?.serial)
+        assertEquals(999L, store.find("SN-1")?.lastUsedAt)
+    }
+
+    @Test
+    fun `markUsed records real last connection time without changing active selection`() {
+        val store = store()
+        store.savePairing("SN-1", "m1", "d1", "tls-1", "192.168.60.1", 9000, "SW-1")
+        store.savePairing("SN-2", "m2", "d2", "tls-2", "192.168.60.2", 9001, "SW-2")
+        store.select("SN-1")
+
+        val marked = store.markUsed("SN-1", atMs = 12345L)
+        assertEquals(12345L, marked?.lastUsedAt)
+        assertEquals(0L, store.find("SN-2")?.lastUsedAt)
+        assertEquals("SN-1", store.load()?.serial)
+        assertEquals(12345L, store.find("SN-1")?.lastUsedAt)
+        assertNull(store.markUsed("missing", atMs = 99L))
+
+        store.updateAbout("SN-1", hostname = "rdk-x5")
+        assertEquals(12345L, store.find("SN-1")?.lastUsedAt)
+    }
 }

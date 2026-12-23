@@ -3,102 +3,371 @@
 
 package com.gamepad.controller.presentation.components
 
-import androidx.compose.foundation.Image
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.gamepad.controller.R
+import androidx.compose.ui.zIndex
+import com.gamepad.controller.BuildConfig
 import com.gamepad.controller.data.model.enums.ConnectionStatus
-import com.gamepad.controller.domain.model.ControlLeaseBanner
-import com.gamepad.controller.domain.model.ControlLeaseUiPolicy
-import com.gamepad.controller.domain.model.SkillCatalogMapper
+import com.gamepad.controller.domain.model.AppRoute
+import com.gamepad.controller.domain.model.AppSessionEvent
+import com.gamepad.controller.domain.model.AppSessionState
+import com.gamepad.controller.domain.model.ConfirmPageMode
+import com.gamepad.controller.domain.model.DeviceDetailModelFactory
+import com.gamepad.controller.domain.model.DeviceInfoInput
+import com.gamepad.controller.domain.model.DeviceSummaryFactory
+import com.gamepad.controller.domain.model.GlobalStatusInputFactory
+import com.gamepad.controller.domain.model.GlobalStatusPolicy
+import com.gamepad.controller.domain.model.GuideReturnTarget
+import com.gamepad.controller.domain.model.GuideTopic
+import com.gamepad.controller.domain.model.HomeCalloutAction
+import com.gamepad.controller.domain.model.HomeConfirmStatus
+import com.gamepad.controller.domain.model.HomeInput
+import com.gamepad.controller.domain.model.HomeUiModel
+import com.gamepad.controller.domain.model.HomeUiModelFactory
+import com.gamepad.controller.domain.model.MyDevicesPolicy
+import com.gamepad.controller.domain.model.ProtectionState
+import com.gamepad.controller.domain.model.RobotBodyStateMapper
+import com.gamepad.controller.domain.model.SettingsCenterPolicy
+import com.gamepad.controller.domain.model.SpeedUiAvailability
+import com.gamepad.controller.domain.model.StopSafetyPolicy
+import com.gamepad.controller.domain.model.TakeoverOutcome
 import com.gamepad.controller.domain.model.TakeoverRequest
 import com.gamepad.controller.domain.model.TakeoverStatus
+import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.presentation.RobotControlViewModel
-import roboparty.v1.Status.NoticeSeverity
+import com.gamepad.controller.presentation.components.ControlWorkspaceRoute
+import com.gamepad.controller.presentation.components.rp.DeviceDetailDialog
+import com.gamepad.controller.presentation.components.rp.RpActionDialog
+import com.gamepad.controller.presentation.components.rp.RpBanner
+import com.gamepad.controller.presentation.components.rp.RpBannerLevel
+import com.gamepad.controller.presentation.components.rp.RpToast
+import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
+import com.gamepad.controller.presentation.components.settings.navigation.NavGestureEvent
+import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavGesture
+import com.gamepad.controller.presentation.loadtest.LoadTestController
+import com.gamepad.controller.presentation.loadtest.LoadTestScreen
+import com.gamepad.controller.presentation.theme.RpColors
+import com.gamepad.controller.presentation.theme.RpLayout
+import com.gamepad.controller.presentation.stage.NativeRobotStage
+import com.gamepad.controller.presentation.stage.RobotStage
+import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
- * 主屏幕 — 1920×1080 布局
+ * RP UX/UI V0.1 单一自适应壳层。
  *
- * ┌──────────────────────────────────────────────┐
- * │              StatusBar (40px)                │
- * │           TopNavBar (紧贴状态栏)              │
- * │                                              │
- * │ ┌──────────┐                ┌──────────────┐ │
- * │ │ 姿态切换  │   Robot Lottie │ SideControl  │ │
- * │ │ 站/坐/待 │                │  全部技能     │ │
- * │ └──────────┘                └──────────────┘ │
- * │                                              │
- * │ ┌────────────┐                               │
- * │ │ JoystickDisc│                              │
- * │ │  (400px)   │                               │
- * │ └────────────┘                               │
- * └──────────────────────────────────────────────┘
+ * 首页/路由/覆盖层由纯状态模型 [com.gamepad.controller.domain.model.AppSessionReducer]
+ * 驱动；HOME-01/HOME-02、发现/配对/确认/安全须知/控制工作台/我的设备/设置/引导
+ * 共用同一套壳层，机器人舞台使用原生 3D [RobotStage]（可注入 fake）。旧调试入口
+ * （悬浮球/诊断卡、旧设置子页、输入调试浮层）不再渲染，能力保留在 adb 广播命令。
  */
 @Composable
-fun MainScreen(viewModel: RobotControlViewModel) {
+fun MainScreen(
+    viewModel: RobotControlViewModel,
+    loadTest: LoadTestController,
+    stageFactory: () -> RobotStage = { NativeRobotStage() }
+) {
     val uiState by viewModel.uiState.collectAsState()
-    val skillUiState by viewModel.skillUiState.collectAsState()
+    val session by viewModel.sessionState.collectAsState()
+    val telemetry by viewModel.telemetry.collectAsState()
     val skillState by viewModel.skillState.collectAsState()
-    val motorsEnabled by viewModel.motorsEnabled.collectAsState()
-    // 未持有控制权、手柄占用、技能活动/等待期间锁定普通操控；急停/停止入口不受影响。
-    val controlsEnabled = ControlLeaseUiPolicy.controlsEnabled(
-        leaseState = uiState.leaseState,
+    val aboutState by viewModel.aboutState.collectAsState()
+    val loadTestState by loadTest.state.collectAsState()
+    val confirmState by viewModel.confirmState.collectAsState()
+    val robotIdentity by viewModel.robotIdentity.collectAsState()
+    val robotBinding by viewModel.robotBinding.collectAsState()
+    val bindings by viewModel.bindings.collectAsState()
+    val myDevicesTrust by viewModel.myDevicesTrust.collectAsState()
+    val myDevicesDialog by viewModel.myDevicesDialog.collectAsState()
+    val safetyNotice by viewModel.safetyNotice.collectAsState()
+    val controlIntroToken by viewModel.controlIntroToken.collectAsState()
+    val uiToast by viewModel.uiToast.collectAsState()
+    val uiToastWarning by viewModel.uiToastWarning.collectAsState()
+    val stopFeedback by viewModel.stopFeedback.collectAsState()
+    val hapticsEnabled by viewModel.hapticsEnabled.collectAsState()
+    val debugBatterySoc by viewModel.debugBatterySoc.collectAsState()
+
+    // 隐藏负载测试页：默认不展示，广播 loadtest start 后才覆盖正常壳层。
+    if (loadTestState.visible) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(RpColors.Canvas)
+        ) {
+            LoadTestScreen(
+                controller = loadTest,
+                state = loadTestState,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        return
+    }
+
+    val robotStage = remember { stageFactory() }
+    DisposableEffect(robotStage) {
+        onDispose { robotStage.release() }
+    }
+
+    val configuration = LocalConfiguration.current
+    val terminal = remember(
+        configuration.smallestScreenWidthDp,
+        configuration.screenWidthDp
+    ) {
+        RpLayout.resolveTerminal(
+            configuration.smallestScreenWidthDp,
+            configuration.screenWidthDp
+        )
+    }
+    val metrics = remember(
+        configuration.screenWidthDp,
+        configuration.screenHeightDp,
+        terminal
+    ) {
+        RpLayout.resolve(
+            configuration.screenWidthDp.toFloat(),
+            configuration.screenHeightDp.toFloat(),
+            terminal
+        )
+    }
+
+    val fullAbout = aboutState.fullAbout
+    val publicAbout = aboutState.publicAbout
+    val robotName = fullAbout?.identity?.hostname?.takeIf { it.isNotBlank() }
+        ?: fullAbout?.identity?.model?.takeIf { it.isNotBlank() }
+        ?: publicAbout?.model?.takeIf { it.isNotBlank() }
+    val firmwareVersion = fullAbout?.firmwareVersion?.takeIf { it.isNotBlank() }
+    val connectionMode = if (uiState.isConnected) {
+        aboutState.connectionMode.takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
+    val batterySoc = debugBatterySoc
+        ?: telemetry.batteryData?.soc?.takeIf { it.isFinite() && it >= 0f }
+    val appVersion = aboutState.appVersion.ifBlank { BuildConfig.VERSION_NAME }
+    val bodyStatus = remember(skillState) { RobotBodyStateMapper.map(skillState) }
+    val homeConfirmStatus = if (uiState.isConnected) {
+        when {
+            confirmState.failure != null ||
+                confirmState.mode == ConfirmPageMode.VALIDATION_ERROR ->
+                HomeConfirmStatus.VALIDATION_ERROR
+            confirmState.inSession || confirmState.confirmedInCurrentConnection ->
+                HomeConfirmStatus.CONFIRMED
+            else -> HomeConfirmStatus.NOT_CONFIRMED
+        }
+    } else {
+        null
+    }
+
+    val deviceSummary = remember(
+        aboutState.fullAbout,
+        aboutState.publicAbout,
+        aboutState.connectionMode,
+        aboutState.appVersion,
+        robotIdentity,
+        robotBinding,
+        uiState.serverHost,
+        uiState.serverPort,
+        uiState.connectionStatus,
+        bodyStatus,
+        batterySoc,
+        appVersion
+    ) {
+        DeviceSummaryFactory.from(
+            DeviceInfoInput(
+                fullAbout = aboutState.fullAbout,
+                publicAbout = aboutState.publicAbout,
+                identity = robotIdentity,
+                binding = robotBinding,
+                host = uiState.serverHost,
+                port = uiState.serverPort,
+                connectionMode = if (uiState.isConnected) aboutState.connectionMode else "",
+                connected = uiState.isConnected,
+                appVersion = appVersion,
+                body = bodyStatus,
+                batterySocPercent = batterySoc
+            )
+        )
+    }
+    val deviceDetailModel = remember(deviceSummary) {
+        DeviceDetailModelFactory.from(deviceSummary)
+    }
+
+    val validationError = confirmState.failure != null ||
+        confirmState.mode == ConfirmPageMode.VALIDATION_ERROR
+    val disconnectedInSession = confirmState.inSession && !uiState.isConnected
+    val speedAvailability = SpeedUiAvailability(
         connected = uiState.isConnected,
-        appBlocked = uiState.appBlocked,
-        skillLocked = skillUiState.locked,
-        skillBusy = skillUiState.busy
+        disconnectedInSession = disconnectedInSession,
+        validationError = validationError
     )
-    val leaseBanner = ControlLeaseUiPolicy.mainBanner(
-        leaseState = uiState.leaseState,
+    val speedLabel = SettingsCenterPolicy.effectiveSpeedLabel(speedAvailability)
+    val myDevicesState = remember(
+        uiState.isConnected,
+        deviceSummary,
+        robotBinding,
+        bindings,
+        disconnectedInSession
+    ) {
+        MyDevicesPolicy.buildState(
+            connected = uiState.isConnected,
+            currentSummary = deviceSummary,
+            currentBinding = robotBinding,
+            bindings = bindings,
+            disconnectedInSession = disconnectedInSession
+        )
+    }
+    val globalStatus = remember(
+        uiState,
+        stopFeedback,
+        skillState,
+        confirmState,
+        validationError,
+        batterySoc,
+        session.route
+    ) {
+        GlobalStatusPolicy.derive(
+            GlobalStatusInputFactory.from(
+                connected = uiState.isConnected,
+                inSession = confirmState.inSession,
+                uiState = uiState,
+                stopFeedback = stopFeedback,
+                skillState = skillState,
+                validationError = validationError,
+                batterySocPercent = batterySoc,
+                onControl = session.route == AppRoute.CONTROL
+            )
+        )
+    }
+    val myDevicesPrimary = MyDevicesPolicy.currentPrimary(
         connected = uiState.isConnected,
-        appBlocked = uiState.appBlocked
+        validationError = validationError,
+        inSession = confirmState.inSession,
+        confirmedInCurrentConnection = confirmState.confirmedInCurrentConnection,
+        disconnectedInSession = disconnectedInSession
     )
-    var showCard by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
-    var showNotification by remember { mutableStateOf(false) }
-    var showSkillLibrary by remember { mutableStateOf(false) }
-    var showConnectionDialog by remember { mutableStateOf(false) }
-    var showPadBlockedDialog by remember { mutableStateOf(false) }
+
+    var showDeviceDetail by remember { mutableStateOf(false) }
+
+    val homeUi = remember(
+        uiState.connectionStatus,
+        uiState.serverHost,
+        uiState.serverPort,
+        uiState.connectionError,
+        robotName,
+        firmwareVersion,
+        connectionMode,
+        batterySoc,
+        skillState,
+        uiState.leaseState,
+        uiState.appBlocked,
+        appVersion,
+        terminal,
+        session.detailMode,
+        homeConfirmStatus,
+        confirmState.inSession,
+        myDevicesState.history
+    ) {
+        HomeUiModelFactory.derive(
+            HomeInput(
+                connectionStatus = uiState.connectionStatus,
+                serverHost = uiState.serverHost,
+                serverPort = uiState.serverPort,
+                connectionError = uiState.connectionError,
+                robotName = robotName,
+                firmwareVersion = firmwareVersion,
+                connectionMode = connectionMode,
+                batterySoc = batterySoc,
+                skillState = skillState,
+                leaseState = uiState.leaseState,
+                appBlocked = uiState.appBlocked,
+                appVersion = appVersion,
+                terminalType = terminal,
+                detailMode = session.detailMode,
+                confirmStatus = homeConfirmStatus,
+                confirmInSession = confirmState.inSession,
+                historyDevices = myDevicesState.history
+            )
+        )
+    }
+
+    val controlSafetyMaskVisible = session.route == AppRoute.CONTROL && (
+        !uiState.isConnected ||
+            stopFeedback.unreachable ||
+            StopSafetyPolicy.isPending(stopFeedback) ||
+            StopSafetyPolicy.isUnconfirmed(stopFeedback) ||
+            stopFeedback.stoppedLocked ||
+            uiState.controlStopLatched ||
+            uiState.protectionState != ProtectionState.NONE ||
+            uiState.stateUnknown ||
+            bodyStatus.state == com.gamepad.controller.domain.model.RobotBodyState.UNKNOWN ||
+            bodyStatus.state == com.gamepad.controller.domain.model.RobotBodyState.STALE
+        )
+
+    // 控制工作台激活时物理输入进入控制链路（仍在安全门禁下），其他页面/安全须知期间只用于 UI 导航。
+    val controlInputActive = session.route == AppRoute.CONTROL && !safetyNotice.visible
+    DisposableEffect(controlInputActive) {
+        viewModel.setSettingsModalActive(!controlInputActive)
+        onDispose { }
+    }
+    DisposableEffect(Unit) {
+        onDispose { viewModel.setSettingsModalActive(false) }
+    }
+
+    // 连接建立后读取真实关于信息（固件/型号/连接方式）；失败时首页只隐藏无数据项。
+    LaunchedEffect(uiState.connectionStatus, uiState.serverHost, uiState.serverPort) {
+        if (uiState.connectionStatus == ConnectionStatus.CONNECTED) {
+            viewModel.refreshAbout()
+        }
+    }
+
+    BackHandler {
+        if (showDeviceDetail) {
+            showDeviceDetail = false
+        } else {
+            viewModel.handleBack(homeUi)
+        }
+    }
 
     // 手柄插上时自动提示；条件解除就收起。用户关掉后不再自己弹回来，
     // 除非再去碰摇杆（appBlockHintCount 变化）。
+    var showPadBlockedDialog by remember { mutableStateOf(false) }
     LaunchedEffect(uiState.appBlocked) {
         showPadBlockedDialog = uiState.appBlocked
     }
@@ -106,305 +375,300 @@ fun MainScreen(viewModel: RobotControlViewModel) {
         if (uiState.appBlocked) showPadBlockedDialog = true
     }
 
+    val currentSession by rememberUpdatedState(session)
+    val currentHome by rememberUpdatedState(homeUi)
+    val currentTerminal by rememberUpdatedState(terminal)
+    val currentShowDeviceDetail by rememberUpdatedState(showDeviceDetail)
+
+    // 首页/确认 → 控制转场（HTML camera intro 的 Compose 状态层对应）；仅在进入控制时播放一次。
+    val controlIntro = remember { Animatable(1f) }
+    LaunchedEffect(controlIntroToken, session.route) {
+        if (controlIntroToken > 0 && session.route == AppRoute.CONTROL) {
+            controlIntro.snapTo(0f)
+            controlIntro.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+
+    // 手柄方向/A/B 导航复用设置页手势解析（方向 + A 确认/B 返回），并复用同一 reducer。
+    // A+B 需同时按住满 1s，周期 tick 检查；停止事件优先于弹窗/页面导航。
+    LaunchedEffect(Unit) {
+        val gesture = SettingsNavGesture()
+        suspend fun handleEvents(events: List<NavGestureEvent>) {
+            events.forEach { event ->
+                if (event == NavGestureEvent.Estop) {
+                    viewModel.sendIntent(UiIntent.Estop)
+                    return@forEach
+                }
+                if (viewModel.safetyNotice.value.visible) {
+                    when (event) {
+                        is NavGestureEvent.Direction ->
+                            viewModel.onSafetyMoveFocus(event.direction.toSessionDirection())
+                        NavGestureEvent.Confirm -> viewModel.onSafetyActivateFocused()
+                        NavGestureEvent.Back -> viewModel.onSafetyCancel()
+                        NavGestureEvent.Estop -> Unit
+                    }
+                    return@forEach
+                }
+                val sessionEvent: AppSessionEvent? = when (event) {
+                    is NavGestureEvent.Direction -> AppSessionEvent.MoveFocus(
+                        event.direction.toSessionDirection()
+                    )
+                    NavGestureEvent.Confirm -> AppSessionEvent.Confirm
+                    NavGestureEvent.Back -> AppSessionEvent.Back
+                    NavGestureEvent.Estop -> null
+                }
+                if (sessionEvent != null) {
+                    if (sessionEvent == AppSessionEvent.Back) {
+                        if (currentShowDeviceDetail) {
+                            showDeviceDetail = false
+                        } else {
+                            viewModel.handleBack(currentHome)
+                        }
+                    } else {
+                        viewModel.dispatchSession(sessionEvent, currentHome)
+                    }
+                }
+            }
+        }
+        coroutineScope {
+            launch {
+                viewModel.settingsInputEvents.collect { input ->
+                    if (currentSession.route == AppRoute.SETTINGS) return@collect
+                    val now = SystemClock.uptimeMillis()
+                    val events = when {
+                        input.isButtonEvent && input.button != null ->
+                            gesture.onButton(input.button, input.isActionDown, now)
+                        input.isAxisEvent -> gesture.onAxes(input.axes, now)
+                        else -> emptyList()
+                    }
+                    if (currentTerminal != TerminalType.HANDHELD) {
+                        if (NavGestureEvent.Estop in events) viewModel.sendIntent(UiIntent.Estop)
+                        return@collect
+                    }
+                    handleEvents(events)
+                }
+            }
+            launch {
+                while (true) {
+                    delay(25L)
+                    if (currentSession.route == AppRoute.SETTINGS) continue
+                    val events = gesture.tick(SystemClock.uptimeMillis())
+                    if (currentTerminal != TerminalType.HANDHELD) {
+                        if (NavGestureEvent.Estop in events) viewModel.sendIntent(UiIntent.Estop)
+                        continue
+                    }
+                    handleEvents(events)
+                }
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFFFFFFF))
+            .background(RpColors.Canvas)
     ) {
-        // 背景图片 — 铺满全屏含状态栏区域
-        Image(
-            painter = painterResource(id = R.drawable.background),
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize().graphicsLayer(),
-            contentScale = ContentScale.Crop
-        )
-
-        // ---- 主内容（卡片弹出时才挂模糊层，平时不建离屏图层） ----
         Box(
-            modifier = if (showCard) {
-                Modifier.fillMaxSize().blur(20.dp)
-            } else {
-                Modifier.fillMaxSize()
-            }
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (session.route == AppRoute.CONTROL) {
+                        Modifier.graphicsLayer {
+                            alpha = controlIntro.value
+                            val scale = 0.96f + 0.04f * controlIntro.value
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
-            // 设置页打开时主界面被面板遮住，直接不绘制，减少 GPU 叠层开销
-            if (!showSettings) {
-                // 主内容列
-                Column(
-                    modifier = Modifier.fillMaxSize().graphicsLayer(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    // 顶部信号栏
-                    StatusBar()
-
-                    // 顶部导航栏 — 紧贴状态栏
-                    TopNavBar(
-                        selectedIndex = when {
-                            showSkillLibrary -> 0
-                            showSettings -> 3
-                            showNotification -> 2
-                            else -> 1
-                        },
-                        onNavClick = { index ->
-                            // 互斥：打开一个面板时关闭另一个
-                            showSkillLibrary = index == 0
-                            showSettings = index == 3
-                            showNotification = index == 2
-                        }
-                    )
-
-                    // 连接状态指示器 / 连接按钮（已连接时只展示状态，不响应点击断开）
-                    ConnectionStatusButton(
-                        status = uiState.connectionStatus,
-                        onClick = { showConnectionDialog = true }
-                    )
-
-                    // 机器人通知 / 控制权提示
-                    val activeNotice = uiState.activeNotice
-                    val takeoverOutcome = uiState.takeoverOutcome
+        when (session.route) {
+            AppRoute.HOME -> HomePage(
+                session = session,
+                home = homeUi,
+                globalStatus = globalStatus,
+                metrics = metrics,
+                stage = robotStage,
+                onEvent = { event ->
                     when {
-                        takeoverOutcome != null -> {
-                            val retryable = takeoverOutcome.status in setOf(
-                                TakeoverStatus.WAITING,
-                                TakeoverStatus.REJECTED,
-                                TakeoverStatus.EXPIRED,
-                                TakeoverStatus.SUPERSEDED,
-                                TakeoverStatus.CANCELLED
-                            )
-                            StatusBanner(
-                                text = takeoverOutcome.displayMessage,
-                                severity = if (takeoverOutcome.status in setOf(
-                                        TakeoverStatus.ACCEPTED,
-                                        TakeoverStatus.RELEASED
-                                    )
-                                ) NoticeSeverity.NOTICE_SEVERITY_INFO
-                                else NoticeSeverity.NOTICE_SEVERITY_WARNING,
-                                actionLabel = if (retryable) "重试" else null,
-                                onAction = if (retryable) {
-                                    { viewModel.sendIntent(UiIntent.RequestControl) }
-                                } else null
+                        event is AppSessionEvent.CalloutClick &&
+                            event.action == HomeCalloutAction.OPEN_ABOUT &&
+                            homeUi.connected -> showDeviceDetail = true
+                        event is AppSessionEvent.CalloutClick &&
+                            event.action == HomeCalloutAction.OPEN_GUIDE_CONTROL &&
+                            terminal == TerminalType.TABLET -> {
+                            viewModel.dispatchSession(
+                                AppSessionEvent.OpenGuide(
+                                    GuideTopic.JOYSTICK,
+                                    GuideReturnTarget.HOME_SHORTCUT
+                                ),
+                                homeUi
                             )
                         }
-                        activeNotice != null -> NoticeBanner(
-                            notice = activeNotice,
-                            onDismiss = { id -> viewModel.sendIntent(UiIntent.DismissNotice(id)) }
-                        )
-                        leaseBanner == ControlLeaseBanner.BUSY_BY_OTHER -> StatusBanner(
-                            text = ControlLeaseUiPolicy.BUSY_BY_OTHER_MESSAGE,
-                            severity = NoticeSeverity.NOTICE_SEVERITY_WARNING,
-                            actionLabel = "重试",
-                            onAction = { viewModel.sendIntent(UiIntent.RequestControl) }
-                        )
-                        leaseBanner == ControlLeaseBanner.NO_LEASE -> StatusBanner(
-                            text = ControlLeaseUiPolicy.NO_LEASE_MESSAGE,
-                            severity = NoticeSeverity.NOTICE_SEVERITY_WARNING
-                        )
+                        else -> viewModel.dispatchSession(event, homeUi)
                     }
-
-                    // 接管确认请求：紧凑小提示条（非模态，不遮挡/不阻断当前操控）
-                    uiState.takeoverRequest?.let { request ->
-                        TakeoverRequestBanner(
-                            request = request,
-                            onReject = {
-                                viewModel.sendIntent(
-                                    UiIntent.RespondTakeover(request.requestId, accept = false)
-                                )
-                            },
-                            onAccept = {
-                                viewModel.sendIntent(
-                                    UiIntent.RespondTakeover(request.requestId, accept = true)
-                                )
-                            }
-                        )
-                    }
-
-                    // 推理进程状态卡与机器人本体状态独立展示，可同时出现（如推理运行中 + 机器人失能）
-                    Row(
-                        modifier = Modifier.padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        InferenceCard(
-                            inference = uiState.inference,
-                            restartState = uiState.inferenceRestartState,
-                            motorsEnabled = motorsEnabled,
-                            inferenceReady = uiState.inferenceReady,
-                            onRestart = { viewModel.sendIntent(UiIntent.RestartInference) }
-                        )
-                        RobotBodyStatusCard(state = skillState)
-                    }
-
-                    // 机器人 Lottie — 填满剩余空间；设置面板打开时暂停动画，避免和滚动动画抢帧
-                    RobotViewer(
-                        modifier = Modifier.weight(1f),
-                        playing = !showSettings
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            AppRoute.SETTINGS -> SettingsCenter(
+                terminal = terminal,
+                metrics = metrics,
+                initialTab = session.settingsTab,
+                speedAvailability = speedAvailability,
+                appVersion = appVersion,
+                showRobotInfoEntry = SettingsCenterPolicy.hasRobotInfo(
+                    connected = uiState.isConnected,
+                    hasPublicAbout = aboutState.publicAbout != null,
+                    hasFullAbout = aboutState.fullAbout != null
+                ),
+                hapticsEnabled = hapticsEnabled,
+                onHapticsChanged = { viewModel.setHapticsEnabled(it) },
+                onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) },
+                onOpenSafety = {
+                    viewModel.dispatchSession(
+                        AppSessionEvent.OpenGuide(GuideTopic.SAFETY, GuideReturnTarget.SETTINGS),
+                        homeUi
                     )
-                }
-
-                // ---- 左侧上部：姿态切换 ----
-                PostureSwitcher(
-                    currentPosture = uiState.posture,
-                    onPostureChanged = { posture ->
-                        viewModel.sendIntent(UiIntent.PostureChanged(posture))
-                    },
-                    enabled = controlsEnabled,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 24.dp, top = 120.dp)
-                )
-
-                // ---- 左下角：左摇杆圆盘（触屏 + 手柄双向） ----
-                JoystickDisc(
-                    stickX = { viewModel.sticks.leftX },
-                    stickY = { viewModel.sticks.leftY },
-                    onMove = { x, y -> viewModel.onJoystickTouchMove(x, y) },
-                    onRelease = { viewModel.onJoystickTouchRelease() },
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 24.dp, bottom = 24.dp)
-                        .size(200.dp),
-                    label = "L",
-                    enabled = controlsEnabled,
-                    onBlockedInteraction = { viewModel.onAppBlockedInteraction() }
-                )
-
-                // ---- 右侧上部：全部技能 ----
-                SideControlBar(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(end = 16.dp, top = 120.dp),
-                    enabled = controlsEnabled
-                )
-
-                // ---- 右下角：右摇杆圆盘 ----
-                JoystickDisc(
-                    stickX = { viewModel.sticks.rightX },
-                    stickY = { viewModel.sticks.rightY },
-                    onMove = { x, y -> viewModel.onRightJoystickTouchMove(x, y) },
-                    onRelease = { viewModel.onRightJoystickTouchRelease() },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 24.dp, bottom = 24.dp)
-                        .size(120.dp),
-                    label = "R",
-                    enabled = controlsEnabled,
-                    onBlockedInteraction = { viewModel.onAppBlockedInteraction() }
-                )
-
-                // ---- 右下角：悬浮球 ----
-                FloatingBall(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 156.dp, bottom = 60.dp),
-                    onClick = { showCard = !showCard }
-                )
-            }
-
-            // ---- 设置面板（屏幕下半部分） ----
-            if (showSettings) {
-                val otaState by viewModel.otaState.collectAsState()
-                val aboutState by viewModel.aboutState.collectAsState()
-                SettingsPanel(
-                    onBack = { showSettings = false },
-                    isEstopping = uiState.isEstopping,
-                    estopStatus = uiState.estopStatus,
-                    onEstopChanged = { enabled ->
-                        if (enabled) viewModel.sendIntent(UiIntent.Estop)
-                        else viewModel.sendIntent(UiIntent.EstopRelease)
-                    },
-                    serverHost = uiState.serverHost,
-                    serverPort = uiState.serverPort,
-                    onServerConfigChanged = { host, port ->
-                        viewModel.sendIntent(UiIntent.ServerConfigChanged(host, port))
-                    },
-                    connectionStatus = uiState.connectionStatus,
-                    leaseState = uiState.leaseState,
-                    onReleaseControl = { viewModel.sendIntent(UiIntent.ReleaseControl) },
-                    onRequestControl = { viewModel.sendIntent(UiIntent.RequestControl) },
-                    aboutState = aboutState,
-                    onRefreshAbout = { viewModel.refreshAbout() },
-                    otaState = otaState,
-                    onCheckOtaUpdate = { viewModel.checkOtaUpdate() },
-                    onDownloadOta = { viewModel.downloadOtaApk() },
-                    onInstallOta = { viewModel.installOtaApk() },
-                    screenOffTimeoutMs = uiState.screenOffTimeoutMs,
-                    screenTimeoutWritable = uiState.screenTimeoutWritable,
-                    onScreenOffTimeoutChanged = { timeoutMs ->
-                        viewModel.sendIntent(UiIntent.ScreenTimeoutChanged(timeoutMs))
-                    },
-                    settingsInputEvents = viewModel.settingsInputEvents,
-                    onSettingsModalActiveChanged = { active ->
-                        viewModel.setSettingsModalActive(active)
-                    },
-                    onEstop = { viewModel.sendIntent(UiIntent.Estop) },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 19.dp)
-                )
-            }
-
-            // ---- 通知面板（屏幕下半部分） ----
-            if (showNotification) {
-                val telemetry by viewModel.telemetry.collectAsState()
-                NotificationPanel(
-                    onBack = { showNotification = false },
-                    onRefresh = { /* TODO: 请求最新的电池数据 */ },
-                    batteryData = telemetry.batteryData,
-                    imuData = telemetry.imuData,
-                    motors = telemetry.motors,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 19.dp)
-                )
-            }
-
-            // ---- 技能库面板（屏幕下半部分） ----
-            if (showSkillLibrary) {
-                val features by viewModel.serverFeatures.collectAsState()
-                val catalog by viewModel.skillCatalog.collectAsState()
-
-                SkillLibraryPanel(
-                    catalog = catalog,
-                    state = skillState,
-                    skillUi = skillUiState,
-                    supported = SkillCatalogMapper.supportsSkillDirect(features),
-                    onBack = { showSkillLibrary = false },
-                    onSkillClick = { item -> viewModel.requestSkillExecute(item) },
-                    onConfirmSkill = { viewModel.confirmSkillExecute() },
-                    onCancelConfirm = { viewModel.cancelSkillConfirm() },
-                    onAbortSkill = { viewModel.requestSkillAbort() },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 19.dp)
-                )
-            }
-
-            // ---- 输入调试浮层（不遮挡设置/技能等面板） ----
-            if (!showSettings && !showNotification && !showSkillLibrary && !showCard && !showConnectionDialog) {
-                DebugInputOverlay(
-                    uiState = uiState,
-                    sticks = viewModel.sticks,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 16.dp)
-                )
-            }
+                },
+                onOpenRobotInfo = { showDeviceDetail = true },
+                onToast = { message, warning -> viewModel.showSettingsToast(message, warning) },
+                settingsInputEvents = viewModel.settingsInputEvents,
+                onEstop = { viewModel.sendIntent(UiIntent.Estop) },
+                externalOverlayOpen = showDeviceDetail,
+                onOverlayDismiss = { showDeviceDetail = false },
+                modifier = Modifier.fillMaxSize()
+            )
+            AppRoute.MY_DEVICES -> MyDevicesRoute(
+                state = myDevicesState,
+                trust = myDevicesTrust,
+                primaryAction = myDevicesPrimary,
+                currentSummary = deviceSummary.takeIf { myDevicesState.current != null },
+                appVersion = appVersion,
+                globalStatus = globalStatus,
+                home = homeUi,
+                speedLabel = speedLabel,
+                metrics = metrics,
+                onBack = { viewModel.handleBack(homeUi) },
+                onSearchNew = {
+                    viewModel.dispatchSession(AppSessionEvent.OpenRoute(AppRoute.DISCOVER), homeUi)
+                },
+                onPrimaryAction = { viewModel.onMyDevicesPrimaryAction(myDevicesPrimary.action) },
+                onRequestDisconnect = viewModel::onMyDevicesRequestDisconnect,
+                onConnectBinding = viewModel::onMyDevicesConnectBinding,
+                onRefreshBindings = viewModel::refreshBindings,
+                onRefreshTrust = viewModel::refreshTrustDevices,
+                onRevokeTrust = viewModel::revokeTrustedDevice,
+                modifier = Modifier.fillMaxSize()
+            )
+            AppRoute.GUIDE -> GuideRoute(
+                session = session,
+                metrics = metrics,
+                onBack = { viewModel.handleBack(homeUi) },
+                onTopicClick = { topic ->
+                    viewModel.dispatchSession(
+                        AppSessionEvent.GuideTopicClick(topic),
+                        homeUi
+                    )
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            AppRoute.SAFETY -> GuideRoute(
+                session = session,
+                metrics = metrics,
+                onBack = { viewModel.handleBack(homeUi) },
+                onTopicClick = { topic ->
+                    viewModel.dispatchSession(
+                        AppSessionEvent.GuideTopicClick(topic),
+                        homeUi
+                    )
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            AppRoute.DISCOVER -> DeviceDiscoveryRoute(
+                viewModel = viewModel,
+                metrics = metrics,
+                stage = robotStage,
+                modifier = Modifier.fillMaxSize()
+            )
+            AppRoute.CONFIRM -> ConfirmRoute(
+                viewModel = viewModel,
+                confirmState = confirmState,
+                bodyStatus = bodyStatus,
+                device = deviceSummary,
+                stopBusy = uiState.isEstopping,
+                metrics = metrics,
+                stage = robotStage,
+                onOpenDeviceDetail = { showDeviceDetail = true },
+                modifier = Modifier.fillMaxSize()
+            )
+            AppRoute.CONTROL -> ControlWorkspaceRoute(
+                viewModel = viewModel,
+                home = homeUi,
+                metrics = metrics,
+                stage = robotStage,
+                safetyNotice = safetyNotice,
+                onSafetyToggle = viewModel::onSafetyToggle,
+                onSafetyConfirm = viewModel::onSafetyConfirm,
+                onSafetyCancel = viewModel::onSafetyCancel,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         }
 
-        // ---- 弹出卡片（全屏遮罩 + 模糊背景） ----
-        if (showCard) {
-            val telemetry by viewModel.telemetry.collectAsState()
-            FloatingCard(
-                onDismiss = { showCard = false },
-                isEstopping = uiState.isEstopping,
-                estopStatus = uiState.estopStatus,
-                onEstopChanged = { enabled ->
-                    if (enabled) viewModel.sendIntent(UiIntent.Estop)
-                    else viewModel.sendIntent(UiIntent.EstopRelease)
-                },
-                motors = telemetry.motors,
-                imuData = telemetry.imuData
-            )
+        // ---- 机器人通知 / 接管提示（沿用既有业务能力） ----
+        val activeNotice = if (session.route == AppRoute.CONTROL && controlSafetyMaskVisible) {
+            null
+        } else {
+            uiState.activeNotice
+        }
+        val takeoverOutcome = uiState.takeoverOutcome
+        val takeoverRequest = uiState.takeoverRequest
+        if (takeoverRequest != null || takeoverOutcome != null || activeNotice != null) {
+            val onControl = session.route == AppRoute.CONTROL
+            val controlOpHeightDp = (configuration.screenHeightDp *
+                if (terminal == TerminalType.HANDHELD) 0.17f else 0.13f)
+                .coerceIn(66f, 112f)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = if (onControl) Alignment.Start else Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(if (onControl) Alignment.TopStart else Alignment.TopCenter)
+                    .padding(
+                        start = if (onControl) (metrics.contentPaddingDp * 1.4f).dp else 0.dp,
+                        top = if (onControl) (controlOpHeightDp + 8f).dp else 10.dp
+                    )
+                    .widthIn(max = if (onControl) 300.dp else 520.dp)
+                    .zIndex(6f)
+            ) {
+                when {
+                    takeoverRequest != null -> TakeoverRequestBanner(
+                        request = takeoverRequest,
+                        onReject = {
+                            viewModel.sendIntent(
+                                UiIntent.RespondTakeover(takeoverRequest.requestId, accept = false)
+                            )
+                        },
+                        onAccept = {
+                            viewModel.sendIntent(
+                                UiIntent.RespondTakeover(takeoverRequest.requestId, accept = true)
+                            )
+                        }
+                    )
+                    takeoverOutcome != null -> TakeoverOutcomeBanner(
+                        outcome = takeoverOutcome,
+                        onRetry = { viewModel.sendIntent(UiIntent.RequestControl) }
+                    )
+                    activeNotice != null -> NoticeBanner(
+                        notice = activeNotice,
+                        onDismiss = { id -> viewModel.sendIntent(UiIntent.DismissNotice(id)) }
+                    )
+                }
+            }
         }
 
         // ---- 手柄占用：掌机输入被接管 ----
@@ -412,9 +676,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
             AlertDialog(
                 onDismissRequest = { showPadBlockedDialog = false },
                 title = { Text("掌机控制已暂停") },
-                text = {
-                    Text("手柄已接入，掌机暂不能控制，请先拔掉手柄")
-                },
+                text = { Text("手柄已接入，掌机暂不能控制，请先拔掉手柄") },
                 confirmButton = {
                     TextButton(onClick = { showPadBlockedDialog = false }) {
                         Text("知道了")
@@ -423,7 +685,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
             )
         }
 
-        // ---- 首次绑定确认 ----
+        // ---- 首次绑定确认（既有配对业务能力保留） ----
         uiState.pendingPairing?.let { identity ->
             AlertDialog(
                 onDismissRequest = { viewModel.rejectPairing() },
@@ -431,8 +693,8 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                 text = {
                     Text(
                         "SN: ${identity.serial}\n" +
-                        "型号: ${identity.model.ifBlank { "未知" }}\n" +
-                        "设备密钥: ${identity.spkiSha256?.take(16) ?: "未提供"}"
+                            "型号: ${identity.model.ifBlank { "未知" }}\n" +
+                            "设备密钥: ${identity.spkiSha256?.take(16) ?: "未提供"}"
                     )
                 },
                 confirmButton = {
@@ -448,29 +710,78 @@ fun MainScreen(viewModel: RobotControlViewModel) {
             )
         }
 
-        // ---- 连接对话框 ----
-        if (showConnectionDialog) {
-            ConnectionDialog(
-                serverHost = uiState.serverHost,
-                serverPort = uiState.serverPort,
-                connectionStatus = uiState.connectionStatus,
-                connectionError = uiState.connectionError,
-                controlNotice = uiState.takeoverOutcome?.displayMessage
-                    ?: if (leaseBanner == ControlLeaseBanner.BUSY_BY_OTHER) {
-                        ControlLeaseUiPolicy.BUSY_BY_OTHER_MESSAGE
-                    } else null,
-                onDismiss = { showConnectionDialog = false },
-                onConnect = { host, port ->
-                    viewModel.sendIntent(UiIntent.ServerConfigChanged(host, port))
-                    viewModel.connectRobot()
-                }
+        // ---- 设备详情模态：只展示真实 App/机器人/绑定信息（确认页与首页入口共用） ----
+        if (showDeviceDetail) {
+            DeviceDetailDialog(
+                model = deviceDetailModel,
+                metrics = metrics,
+                onClose = { showDeviceDetail = false }
+            )
+        }
+
+        // ---- 我的设备/历史设备切换与断开确认弹窗（首页下拉与我的设备页共用） ----
+        myDevicesDialog?.let { dialog ->
+            RpActionDialog(
+                title = dialog.title,
+                message = dialog.message,
+                primaryLabel = dialog.primaryLabel,
+                secondaryLabel = dialog.secondaryLabel,
+                primaryDanger = dialog.primaryDanger,
+                onPrimary = viewModel::onMyDevicesDialogPrimary,
+                onSecondary = viewModel::onMyDevicesDialogSecondary,
+                onDismiss = viewModel::dismissMyDevicesDialog,
+                metrics = metrics,
+                modifier = Modifier.fillMaxSize().zIndex(20f)
+            )
+        }
+
+        // ---- T-01 首次控制安全须知模态：控制页内绘制在操作栏下方以保持停止按钮可点 ----
+        if (session.route != AppRoute.CONTROL) {
+            SafetyNoticeModal(
+                state = safetyNotice,
+                metrics = metrics,
+                onToggle = viewModel::onSafetyToggle,
+                onConfirm = viewModel::onSafetyConfirm,
+                onCancel = viewModel::onSafetyCancel,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // ---- 全局轻提示 ----
+        // 控制页安全遮罩已说明当前状态时不再叠一层 toast，避免遮住遮罩按钮。
+        if (uiToast != null && !controlSafetyMaskVisible) {
+            val message = uiToast!!
+            val toastModifier = if (session.route == AppRoute.CONTROL) {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = (metrics.buttonHeightDp * 2.2f).dp)
+                    .zIndex(12f)
+            } else {
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+                    .zIndex(12f)
+            }
+            RpToast(
+                text = message,
+                metrics = metrics,
+                warning = uiToastWarning,
+                modifier = toastModifier
             )
         }
     }
 }
 
+private fun NavDirection.toSessionDirection(): com.gamepad.controller.domain.model.SessionDirection =
+    when (this) {
+        NavDirection.UP -> com.gamepad.controller.domain.model.SessionDirection.UP
+        NavDirection.DOWN -> com.gamepad.controller.domain.model.SessionDirection.DOWN
+        NavDirection.LEFT -> com.gamepad.controller.domain.model.SessionDirection.LEFT
+        NavDirection.RIGHT -> com.gamepad.controller.domain.model.SessionDirection.RIGHT
+    }
+
 /**
- * 接管确认紧凑提示条：非模态，不遮罩主界面，摇杆/控制帧照常工作。
+ * 接管确认紧凑提示条：非模态，不遮罩主界面。
  */
 @Composable
 private fun TakeoverRequestBanner(
@@ -483,124 +794,67 @@ private fun TakeoverRequestBanner(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
-            .padding(top = 8.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFFFFF8E1))
-            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .background(RpColors.Raise)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
         Column(modifier = Modifier.weight(1f, fill = false)) {
             Text(
                 text = "接管控制权请求",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFFB45309)
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = RpColors.WarnFg
             )
             Text(
                 text = "${request.displayName} 请求接管；确认后释放当前控制权，拒绝则继续操控",
                 fontSize = 12.sp,
-                color = Color(0xFFB45309)
+                color = RpColors.TextSecondary
             )
         }
         TextButton(onClick = onReject) {
-            Text("拒绝", fontSize = 13.sp, color = Color(0xFFB45309))
+            Text("拒绝", fontSize = 13.sp, color = RpColors.TextSecondary)
         }
         TextButton(onClick = onAccept) {
-            Text("确认让出", fontSize = 13.sp, color = Color(0xFF2D7FF9))
+            Text("确认让出", fontSize = 13.sp, color = RpColors.BrandText)
         }
     }
 }
 
-/**
- * 连接状态按钮
- *
- * - 未连接/失败：显示"连接"按钮，点击打开连接对话框
- * - 连接中：显示加载状态
- * - 已连接：只显示绿色状态点，不响应点击（不在主界面断开连接）
- */
 @Composable
-private fun ConnectionStatusButton(
-    status: ConnectionStatus,
-    onClick: () -> Unit
+private fun TakeoverOutcomeBanner(
+    outcome: TakeoverOutcome,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    when (status) {
-        ConnectionStatus.CONNECTED -> {
-            // 已连接：只展示状态，点击不触发断开
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .padding(top = 8.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFFE8F5E9))
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF3FB950))
-                )
-                Text(
-                    text = "已连接",
-                    fontSize = 12.sp,
-                    color = Color(0xFF3FB950)
-                )
-            }
-        }
-
-        ConnectionStatus.CONNECTING -> {
-            // 连接中：显示加载状态
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .padding(top = 8.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFFFFF8E1))
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    color = Color(0xFFF59E0B),
-                    strokeWidth = 2.dp
-                )
-                Text(
-                    text = "连接中...",
-                    fontSize = 12.sp,
-                    color = Color(0xFFF59E0B)
-                )
-            }
-        }
-
-        else -> {
-            // 未连接/失败：显示连接按钮
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .padding(top = 8.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(
-                        if (status == ConnectionStatus.FAILED)
-                            Color(0xFFFFEBEE) else Color(0xFFF0F4FF)
-                    )
-                    .clickable { onClick() }
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.WifiOff,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = if (status == ConnectionStatus.FAILED)
-                        Color(0xFFEF4444) else Color(0xFF2D7FF9)
-                )
-                Text(
-                    text = if (status == ConnectionStatus.FAILED) "重试连接" else "连接",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (status == ConnectionStatus.FAILED)
-                        Color(0xFFEF4444) else Color(0xFF2D7FF9)
-                )
+    val retryable = outcome.status in setOf(
+        TakeoverStatus.WAITING,
+        TakeoverStatus.REJECTED,
+        TakeoverStatus.EXPIRED,
+        TakeoverStatus.SUPERSEDED,
+        TakeoverStatus.CANCELLED
+    )
+    val level = if (outcome.status in setOf(
+            TakeoverStatus.ACCEPTED,
+            TakeoverStatus.RELEASED
+        )
+    ) {
+        RpBannerLevel.INFO
+    } else {
+        RpBannerLevel.WARN
+    }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+    ) {
+        RpBanner(
+            text = outcome.displayMessage,
+            level = level,
+            fontSizeSp = 13f
+        )
+        if (retryable) {
+            TextButton(onClick = onRetry) {
+                Text("重试", color = RpColors.BrandText, fontSize = 13.sp)
             }
         }
     }

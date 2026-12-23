@@ -84,6 +84,15 @@ data class UiState(
     val inferenceRestartState: InferenceRestartState = InferenceRestartState.IDLE,
     // 推理进程活着但就绪服务没应答（服务端 fields 里 inference_ready=false）
     val inferenceReady: Boolean = true,
+    // 机器人报错保护失败状态（由真实 SkillState.protect_state 映射，禁止本地伪造）。
+    val protectFailed: Boolean = false,
+    // 报错保护四态（来自真实 proto 字段 protect_state/stale/missing）。
+    val protectionState: ProtectionState = ProtectionState.NONE,
+    // 请求超时未确认后的显式状态未知；只有收到真实新鲜状态快照（重同步后）才清除。
+    val stateUnknown: Boolean = false,
+    // 服务端上报的真实软件停止锁存状态（RobotStatus.fields control_stop_latched），
+    // 重连/重启 App 后也据此提供解除停止入口，不靠本地标志清锁存。
+    val controlStopLatched: Boolean = false,
     // 租约：被服务端回收 / 被别的控制端占用。都不是连接故障。
     val leaseState: LeaseState = LeaseState.IDLE,
     // 接管确认：上一台收到别台请求；本机作为请求方的占用/等待/确认/拒绝状态。

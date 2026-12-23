@@ -67,6 +67,28 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         get() = prefs.getInt(KEY_OTA_PORT, 0).takeIf { it > 0 }
         set(value) = putInt(KEY_OTA_PORT, value)
 
+    /** 旧语音设置页的隐藏配置项（当前无语音服务接入，只保存本机配置）。 */
+    var voiceDisabled: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_DISABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_VOICE_DISABLED, value).apply()
+        }
+
+    var voiceLanguage: String
+        get() = prefs.getString(KEY_VOICE_LANGUAGE, null)?.takeIf { it.isNotBlank() } ?: "zh"
+        set(value) = putString(KEY_VOICE_LANGUAGE, value)
+
+    var voiceTimbre: String
+        get() = prefs.getString(KEY_VOICE_TIMBRE, null)?.takeIf { it.isNotBlank() }
+            ?: "default_female"
+        set(value) = putString(KEY_VOICE_TIMBRE, value)
+
+    var voiceListenSeconds: Int
+        get() = prefs.getInt(KEY_VOICE_LISTEN_SECONDS, 0).takeIf { it in 1..60 } ?: 5
+        set(value) {
+            prefs.edit().putInt(KEY_VOICE_LISTEN_SECONDS, value.coerceIn(1, 60)).apply()
+        }
+
     private fun putString(key: String, value: String?) {
         prefs.edit().apply {
             if (value.isNullOrBlank()) remove(key) else putString(key, value)
@@ -89,5 +111,9 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         private const val KEY_OTA_HOST = "ota_host"
         private const val KEY_OTA_HOST_EXPLICIT = "ota_host_explicit"
         private const val KEY_OTA_PORT = "ota_port"
+        private const val KEY_VOICE_DISABLED = "voice_disabled"
+        private const val KEY_VOICE_LANGUAGE = "voice_language"
+        private const val KEY_VOICE_TIMBRE = "voice_timbre"
+        private const val KEY_VOICE_LISTEN_SECONDS = "voice_listen_seconds"
     }
 }

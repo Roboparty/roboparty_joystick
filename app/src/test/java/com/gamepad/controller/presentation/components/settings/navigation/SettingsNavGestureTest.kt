@@ -81,22 +81,38 @@ class SettingsNavGestureTest {
     }
 
     @Test
-    fun `simultaneous A plus B triggers estop and swallows single key actions`() {
+    fun `simultaneous A plus B held full second triggers estop and swallows single key actions`() {
         val gesture = SettingsNavGesture()
         assertTrue(gesture.onButton(GamepadButton.A, isDown = true, nowMs = 0L).isEmpty())
-        assertEquals(
-            listOf(NavGestureEvent.Estop),
-            gesture.onButton(GamepadButton.B, isDown = true, nowMs = 50L)
-        )
-        assertTrue(gesture.onButton(GamepadButton.A, isDown = false, nowMs = 100L).isEmpty())
-        assertTrue(gesture.onButton(GamepadButton.B, isDown = false, nowMs = 150L).isEmpty())
+        assertTrue(gesture.onButton(GamepadButton.B, isDown = true, nowMs = 50L).isEmpty())
+        assertTrue(gesture.tick(1_049L).isEmpty())
+        assertEquals(listOf(NavGestureEvent.Estop), gesture.tick(1_050L))
+        assertTrue(gesture.tick(1_500L).isEmpty())
+        assertTrue(gesture.onButton(GamepadButton.A, isDown = false, nowMs = 1_600L).isEmpty())
+        assertTrue(gesture.onButton(GamepadButton.B, isDown = false, nowMs = 1_650L).isEmpty())
 
         // 两个键都松开后恢复正常
-        assertTrue(gesture.onButton(GamepadButton.A, isDown = true, nowMs = 200L).isEmpty())
+        assertTrue(gesture.onButton(GamepadButton.A, isDown = true, nowMs = 2_000L).isEmpty())
         assertEquals(
             listOf(NavGestureEvent.Confirm),
-            gesture.onButton(GamepadButton.A, isDown = false, nowMs = 250L)
+            gesture.onButton(GamepadButton.A, isDown = false, nowMs = 2_050L)
         )
+    }
+
+    @Test
+    fun `A plus B released before one second executes normal single keys`() {
+        val gesture = SettingsNavGesture()
+        assertTrue(gesture.onButton(GamepadButton.A, isDown = true, nowMs = 0L).isEmpty())
+        assertTrue(gesture.onButton(GamepadButton.B, isDown = true, nowMs = 100L).isEmpty())
+        assertEquals(
+            listOf(NavGestureEvent.Confirm),
+            gesture.onButton(GamepadButton.A, isDown = false, nowMs = 500L)
+        )
+        assertEquals(
+            listOf(NavGestureEvent.Back),
+            gesture.onButton(GamepadButton.B, isDown = false, nowMs = 900L)
+        )
+        assertTrue(gesture.tick(2_000L).isEmpty())
     }
 
     @Test

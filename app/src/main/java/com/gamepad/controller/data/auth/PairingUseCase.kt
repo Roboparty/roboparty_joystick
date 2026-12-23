@@ -93,7 +93,8 @@ class PairingUseCase internal constructor(
     private val client: PairingClient,
     private val aboutClient: RobotAboutClient,
     private val trustClient: RobotTrustClient,
-    private val deviceName: String
+    private val deviceName: String,
+    private val identityProbe: suspend (String, Int, String) -> Boolean
 ) {
     @Inject
     constructor(
@@ -107,7 +108,17 @@ class PairingUseCase internal constructor(
         client = PairingClient(config.auth.timeoutMs.toInt()),
         aboutClient = RobotAboutClient(config.auth.timeoutMs.toInt()),
         trustClient = RobotTrustClient(config.auth.timeoutMs.toInt()),
-        deviceName = Build.MODEL
+        deviceName = Build.MODEL,
+        identityProbe = { host, port, pin ->
+            try {
+                IdentityClient(config.auth.timeoutMs.toInt()).fetch(host, port, pin)
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+        }
     )
 
     internal constructor(
@@ -115,7 +126,17 @@ class PairingUseCase internal constructor(
         bindingStore: RobotBindingStore,
         endpoints: PairingEndpointAccess,
         client: PairingClient,
-        deviceName: String
+        deviceName: String,
+        identityProbe: suspend (String, Int, String) -> Boolean = { host, port, pin ->
+            try {
+                IdentityClient().fetch(host, port, pin)
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+        }
     ) : this(
         keys = keys,
         bindingStore = bindingStore,
@@ -123,7 +144,8 @@ class PairingUseCase internal constructor(
         client = client,
         aboutClient = RobotAboutClient(),
         trustClient = RobotTrustClient(),
-        deviceName = deviceName
+        deviceName = deviceName,
+        identityProbe = identityProbe
     )
 
     data class Session(
@@ -144,6 +166,9 @@ class PairingUseCase internal constructor(
         val port: Int
     )
 
+    /** 当前本机 App 密钥标识（用于信任列表区分“本机”）。 */
+    fun appKeyId(): String = keys.appKeyId()
+
     /** 本机已配对机器人列表；每台各自保存 host/port/TLS pin。 */
     fun bindings(): List<RobotBindingStore.Binding> = bindingStore.loadAll()
 
@@ -157,6 +182,43 @@ class PairingUseCase internal constructor(
         endpoints.setServerHost(binding.host)
         endpoints.setServerPort(binding.port)
         return binding
+    }
+
+    /**
+     * 检查当前（或指定）地址上的机器人是否已有本机信任绑定。
+     *
+     * 用每条绑定保存的 TLS SPKI pin 读取 `/identity`，成功即证明该机器人
+     * 就是绑定过的设备；优先匹配当前 host:port，其次最新绑定。用于 AP 连接
+     * 后决定直接连接还是进入 T-03c 配对。
+     */
+    suspend fun probeTrustedBinding(
+        host: String,
+        port: Int
+    ): RobotBindingStore.Binding? {
+        if (host.isBlank() || port <= 0) return null
+        val ordered = bindingStore.loadAll()
+            .filter { it.tlsSpkiSha256.isNotBlank() }
+            .sortedWith(
+                compareByDescending<RobotBindingStore.Binding> {
+                    it.host == host && it.port == port
+                }.thenByDescending { it.boundAt }
+            )
+        for (binding in ordered) {
+            if (identityProbe(host, port, binding.tlsSpkiSha256)) return binding
+        }
+        return null
+    }
+
+    /** 选用已探测到的信任绑定，并让配对/控制地址指向当前实际可达地址。 */
+    fun activateBinding(
+        binding: RobotBindingStore.Binding,
+        host: String = binding.host,
+        port: Int = binding.port
+    ): RobotBindingStore.Binding? {
+        val selected = bindingStore.select(RobotBindingStore.bindingKey(binding)) ?: return null
+        endpoints.setServerHost(host.takeIf { it.isNotBlank() } ?: selected.host)
+        endpoints.setServerPort(port.takeIf { it > 0 } ?: selected.port)
+        return selected
     }
 
     /** 仅解除本机某台机器人的绑定，不清除 App 密钥，不影响其他机器人。 */
@@ -228,11 +290,15 @@ class PairingUseCase internal constructor(
     }
 
     /** 探测机器人是否声明灯色配对能力（无灯板/旧固件回退 6 位码）。 */
-    suspend fun supportsColorPairing(): Boolean {
-        val host = endpoints.serverHost
-        val port = endpoints.serverPort
+    suspend fun supportsColorPairing(): Boolean =
+        supportsColorPairing(endpoints.serverHost, endpoints.serverPort)
+
+    suspend fun supportsColorPairing(host: String, port: Int): Boolean {
+        if (host.isBlank() || port <= 0) return false
         return try {
             aboutClient.fetchPublic(host, port).features.contains("pair-color-v1")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             false
         }

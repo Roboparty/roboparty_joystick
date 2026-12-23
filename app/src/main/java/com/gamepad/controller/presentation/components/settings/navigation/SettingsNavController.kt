@@ -39,6 +39,7 @@ private class SettingsNavItem(val id: String) {
     var confirm: (() -> Unit)? = null
     var adjustLeft: (() -> Unit)? = null
     var adjustRight: (() -> Unit)? = null
+    var directAdjust: Boolean = false
     var editStart: (() -> Unit)? = null
     var editEnd: (() -> Unit)? = null
 }
@@ -137,7 +138,8 @@ class SettingsNavController {
         adjustRight: (() -> Unit)?,
         editStart: (() -> Unit)?,
         editEnd: (() -> Unit)?,
-        focusable: Boolean = enabled
+        focusable: Boolean = enabled,
+        directAdjust: Boolean = false
     ) {
         val item = items[id] ?: SettingsNavItem(id).also { items[id] = it }
         val changed = item.enabled != enabled || item.focusable != focusable
@@ -146,6 +148,7 @@ class SettingsNavController {
         item.confirm = confirm
         item.adjustLeft = adjustLeft
         item.adjustRight = adjustRight
+        item.directAdjust = directAdjust
         item.editStart = editStart
         item.editEnd = editEnd
         if (changed) registryVersion++
@@ -360,6 +363,15 @@ class SettingsNavController {
     }
 
     private fun handleHorizontal(direction: NavDirection) {
+        val focused = focusedContentId?.let { items[it] }
+        if (focused != null && focused.directAdjust && focused.enabled) {
+            when (direction) {
+                NavDirection.LEFT -> focused.adjustLeft?.invoke()
+                NavDirection.RIGHT -> focused.adjustRight?.invoke()
+                else -> Unit
+            }
+            return
+        }
         // 普通焦点态下左右不再直接改值；可调控件要按 A 进入调整态。
         if (direction == NavDirection.LEFT) {
             finishEditingIfNeeded()
@@ -421,6 +433,9 @@ class SettingsNavController {
         val item = focusedContentId?.let { items[it] }?.takeIf { it.enabled } ?: return
         val editStart = item.editStart
         when {
+            item.directAdjust -> {
+                item.confirm?.invoke()
+            }
             item.adjustLeft != null || item.adjustRight != null -> {
                 adjustingId = item.id
             }
@@ -486,7 +501,8 @@ fun Modifier.settingsNavItem(
     onAdjustRight: (() -> Unit)? = null,
     onEditStart: (() -> Unit)? = null,
     onEditEnd: (() -> Unit)? = null,
-    inDialog: Boolean = false
+    inDialog: Boolean = false,
+    directAdjust: Boolean = false
 ): Modifier {
     val controller = LocalSettingsNavController.current ?: return this
 
@@ -497,6 +513,7 @@ fun Modifier.settingsNavItem(
     val currentAdjustRight by rememberUpdatedState(onAdjustRight)
     val currentEditStart by rememberUpdatedState(onEditStart)
     val currentEditEnd by rememberUpdatedState(onEditEnd)
+    val currentDirectAdjust by rememberUpdatedState(directAdjust)
 
     DisposableEffect(controller, id, inDialog) {
         if (inDialog) controller.registerDialogItem(id) else controller.registerItem(id)
@@ -525,7 +542,8 @@ fun Modifier.settingsNavItem(
                 adjustRight = currentAdjustRight,
                 editStart = currentEditStart,
                 editEnd = currentEditEnd,
-                focusable = currentFocusable
+                focusable = currentFocusable,
+                directAdjust = currentDirectAdjust
             )
         }
     }

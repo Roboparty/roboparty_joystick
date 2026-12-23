@@ -52,7 +52,9 @@ message StopAck {
     STATE_STOPPED = 1;
     STATE_FAILED = 2;
   }
-  // "stopped", "failed" or "cleared"; the final receipt is authoritative.
+  // "received", "stopped", "failed" or "cleared"; "received" acknowledges
+  // that rp_server got the request and started the stop flow; the final
+  // receipt ("stopped"/"failed"/"cleared") is authoritative.
   string status = 1;
   string request_id = 2;
   State state = 3;
@@ -68,4 +70,9 @@ message StopAck {
   // "asserted", "released" or "unknown". Use "unknown" when no E-stop input
   // is available.
   string estop_state = 9;
+  // True on the immediate "received" ack (status="received") and also on the
+  // final ack when the request was received. Lets clients map the four stop
+  // stages without relying only on the free-form status string.
+  bool received = 10;
+  int64 received_at_ms = 11;
 }

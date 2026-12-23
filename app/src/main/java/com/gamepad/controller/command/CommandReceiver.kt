@@ -23,11 +23,8 @@ class CommandReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val line = intent.getStringExtra(EXTRA_CMD).orEmpty()
-        if (!BuildConfig.DEBUG) {
-            deliver(
-                CommandReply.notExposed("release 构建不开放命令入口；v1 只对 .debug 包生效"),
-                line
-            )
+        if (!CommandExposure.isExposed(BuildConfig.DEBUG)) {
+            deliver(CommandExposure.rejection(), line)
             return
         }
         if (isSlowCommand(line)) {
