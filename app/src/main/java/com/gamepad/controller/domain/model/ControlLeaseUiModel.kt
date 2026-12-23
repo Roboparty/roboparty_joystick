@@ -50,26 +50,38 @@ object ControlLeaseUiPolicy {
 
     /**
      * 主界面控制权提示：
+     * - 未连接：不显示控制权提示（连接状态本身已表达）；
      * - 物理手柄占用：由既有的手柄提示/弹窗单独表达，不叠加控制权横幅；
      * - HELD：保持安静，不常驻操控/释放提示；
      * - BUSY：显示“被其他控制端占用”，不再叠加一条未获取控制权；
-     * - IDLE/LOST（未持有控制权）：显示“未获取到控制权，不允许控制”。
+     * - 已连接但 IDLE/LOST（未持有控制权）：显示“未获取到控制权，不允许控制”。
      */
-    fun mainBanner(leaseState: LeaseState, appBlocked: Boolean): ControlLeaseBanner = when {
+    fun mainBanner(
+        leaseState: LeaseState,
+        connected: Boolean,
+        appBlocked: Boolean
+    ): ControlLeaseBanner = when {
+        !connected -> ControlLeaseBanner.NONE
         appBlocked -> ControlLeaseBanner.NONE
         leaseState == LeaseState.HELD -> ControlLeaseBanner.NONE
         leaseState == LeaseState.BUSY -> ControlLeaseBanner.BUSY_BY_OTHER
         else -> ControlLeaseBanner.NO_LEASE
     }
 
-    /** 主界面普通操控控件（摇杆/姿态/技能栏）是否可用：未持有控制权时一律禁用。 */
+    /**
+     * 主界面普通操控控件（摇杆/姿态/技能栏）是否可用：
+     * 已连接时未持有控制权一律禁用；未连接保持既有手势/技能门禁行为（不因租约状态误置灰）。
+     */
     fun controlsEnabled(
         leaseState: LeaseState,
+        connected: Boolean,
         appBlocked: Boolean,
         skillLocked: Boolean,
         skillBusy: Boolean
-    ): Boolean = leaseState == LeaseState.HELD &&
-        !appBlocked && !skillLocked && !skillBusy
+    ): Boolean {
+        if (appBlocked || skillLocked || skillBusy) return false
+        return !connected || leaseState == LeaseState.HELD
+    }
 
     /**
      * 设置页控制权按钮：当前持有控制权时可释放；未持有（包括刚释放后的

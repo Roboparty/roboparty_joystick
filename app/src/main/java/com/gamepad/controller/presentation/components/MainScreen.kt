@@ -80,11 +80,16 @@ fun MainScreen(viewModel: RobotControlViewModel) {
     // 未持有控制权、手柄占用、技能活动/等待期间锁定普通操控；急停/停止入口不受影响。
     val controlsEnabled = ControlLeaseUiPolicy.controlsEnabled(
         leaseState = uiState.leaseState,
+        connected = uiState.isConnected,
         appBlocked = uiState.appBlocked,
         skillLocked = skillUiState.locked,
         skillBusy = skillUiState.busy
     )
-    val leaseBanner = ControlLeaseUiPolicy.mainBanner(uiState.leaseState, uiState.appBlocked)
+    val leaseBanner = ControlLeaseUiPolicy.mainBanner(
+        leaseState = uiState.leaseState,
+        connected = uiState.isConnected,
+        appBlocked = uiState.appBlocked
+    )
     var showCard by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showNotification by remember { mutableStateOf(false) }
