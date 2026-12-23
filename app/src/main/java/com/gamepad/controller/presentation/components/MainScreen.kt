@@ -62,6 +62,8 @@ import com.gamepad.controller.presentation.components.settings.navigation.NavGes
 import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavGesture
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayout
+import com.gamepad.controller.presentation.stage.NativeRobotStage
+import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 
 /**
@@ -69,16 +71,24 @@ import com.gamepad.controller.presentation.theme.RpLayoutMetrics
  *
  * 首页/路由/覆盖层由纯状态模型 [com.gamepad.controller.domain.model.AppSessionReducer]
  * 驱动；当前票覆盖 HOME-01/HOME-02、左侧导航、主 CTA、设备下拉与快捷入口，
- * 机器人舞台先用静态首帧占位，其余页面保留已确认的占位路由或既有设置能力。
+ * 机器人舞台使用原生 3D [RobotStage]（可注入 fake），其余页面保留已确认的占位路由或既有设置能力。
  */
 @Composable
-fun MainScreen(viewModel: RobotControlViewModel) {
+fun MainScreen(
+    viewModel: RobotControlViewModel,
+    stageFactory: () -> RobotStage = { NativeRobotStage() }
+) {
     val uiState by viewModel.uiState.collectAsState()
     val session by viewModel.sessionState.collectAsState()
     val telemetry by viewModel.telemetry.collectAsState()
     val skillState by viewModel.skillState.collectAsState()
     val aboutState by viewModel.aboutState.collectAsState()
     val otaState by viewModel.otaState.collectAsState()
+
+    val robotStage = remember { stageFactory() }
+    DisposableEffect(robotStage) {
+        onDispose { robotStage.release() }
+    }
 
     val configuration = LocalConfiguration.current
     val terminal = remember(
@@ -222,6 +232,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                 session = session,
                 home = homeUi,
                 metrics = metrics,
+                stage = robotStage,
                 onEvent = { event -> viewModel.dispatchSession(event, homeUi) },
                 modifier = Modifier.fillMaxSize()
             )

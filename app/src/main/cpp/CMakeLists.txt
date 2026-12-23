@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.18)
+project(rpstage LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_library(rpstage SHARED renderer.cpp)
+target_compile_options(rpstage PRIVATE -O3 -DNDEBUG -fno-exceptions -fno-rtti -Wall -Wno-unused-parameter)
+target_link_libraries(rpstage log EGL GLESv3 android)

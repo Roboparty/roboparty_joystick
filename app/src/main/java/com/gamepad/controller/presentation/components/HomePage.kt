@@ -75,15 +75,18 @@ import com.gamepad.controller.presentation.components.rp.RpKeycap
 import com.gamepad.controller.presentation.components.rp.RpStatusDot
 import com.gamepad.controller.presentation.components.rp.accentColor
 import com.gamepad.controller.presentation.components.rp.rpFocusRing
+import com.gamepad.controller.presentation.stage.HomeRobotStage
+import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 
-/** 首页 HOME-01 / HOME-02：左列导航 + 右侧机器人静态舞台，单一自适应布局。 */
+/** 首页 HOME-01 / HOME-02：左列导航 + 右侧原生 3D 舞台，单一自适应布局。 */
 @Composable
 fun HomePage(
     session: AppSessionState,
     home: HomeUiModel,
     metrics: RpLayoutMetrics,
+    stage: RobotStage,
     onEvent: (AppSessionEvent) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -114,7 +117,8 @@ fun HomePage(
                         )
                     )
             )
-            RobotStagePlaceholder(
+            HomeRobotStage(
+                stage = stage,
                 detailMode = session.detailMode,
                 metrics = metrics,
                 modifier = Modifier.fillMaxSize()

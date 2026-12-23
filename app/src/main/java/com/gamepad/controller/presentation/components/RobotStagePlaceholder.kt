@@ -26,10 +26,10 @@ import com.gamepad.controller.R
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 
 /**
- * 首页机器人舞台的静态首帧占位（来自原型 RP1_FRONT）。
+ * 首页机器人舞台的静态首帧兜底（来自原型 RP1_FRONT）。
  *
- * 仅做等比缩放与“查看配对灯”放大；原生 GLES 3D 舞台将在后续票替换本组件，
- * 上层首页布局不依赖具体渲染实现。
+ * 正常由原生 GLES 3D 舞台（[com.gamepad.controller.presentation.stage.HomeRobotStage]）渲染；
+ * 首帧就绪前/无 GL/原生失败时回退到本静态首帧，上层布局不依赖具体渲染实现。
  */
 @Composable
 fun RobotStagePlaceholder(
