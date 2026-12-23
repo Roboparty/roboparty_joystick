@@ -11,6 +11,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gamepad.controller.command.CommandBus
 import com.gamepad.controller.command.CommandReply
+import com.gamepad.controller.command.ConfirmCommandSnapshot
 import com.gamepad.controller.command.InjectedInput
 import com.gamepad.controller.command.LiveSession
 import com.gamepad.controller.data.auth.PairingSessionCoordinator
@@ -20,6 +21,7 @@ import com.gamepad.controller.data.auth.RobotBindingStore
 import com.gamepad.controller.data.auth.UseCasePairingBackend
 import com.gamepad.controller.data.config.ConnectionConfig
 import com.gamepad.controller.data.model.BatteryData
+import com.gamepad.controller.data.model.DeviceIdentity
 import com.gamepad.controller.data.model.DeviceProfile
 import com.gamepad.controller.data.model.FullAbout
 import com.gamepad.controller.data.model.ImuData
@@ -34,6 +36,7 @@ import com.gamepad.controller.data.network.WifiConnectRequest
 import com.gamepad.controller.data.network.WifiConnector
 import com.gamepad.controller.data.network.WifiFailureReason
 import com.gamepad.controller.data.network.WifiScanOutcome
+import com.gamepad.controller.data.network.WifiStatusFormatter
 import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.StickLatencyProbe
@@ -46,8 +49,26 @@ import com.gamepad.controller.domain.model.AppRoute
 import com.gamepad.controller.domain.model.AppSessionEvent
 import com.gamepad.controller.domain.model.AppSessionReducer
 import com.gamepad.controller.domain.model.AppSessionState
+import com.gamepad.controller.domain.model.CONFIRM_MIN_PROTOCOL_VERSION
+import com.gamepad.controller.domain.model.CONFIRM_REQUIRED_CONTROL_FEATURES
+import com.gamepad.controller.domain.model.ConfirmFlowEvent
+import com.gamepad.controller.domain.model.ConfirmFlowReducer
+import com.gamepad.controller.domain.model.ConfirmFlowState
+import com.gamepad.controller.domain.model.ConfirmGateFailure
+import com.gamepad.controller.domain.model.ConfirmGateInput
+import com.gamepad.controller.domain.model.ConfirmPageMode
+import com.gamepad.controller.domain.model.ConfirmUiModelFactory
 import com.gamepad.controller.domain.model.ControlSnapshot
 import com.gamepad.controller.domain.model.DeviceDiscoveryReducer
+import com.gamepad.controller.domain.model.DeviceDropdownKind
+import com.gamepad.controller.domain.model.DeviceInfoInput
+import com.gamepad.controller.domain.model.DeviceSummary
+import com.gamepad.controller.domain.model.DeviceSummaryFactory
+import com.gamepad.controller.domain.model.RobotBodyStateMapper
+import com.gamepad.controller.domain.model.RobotBodyStatusUi
+import com.gamepad.controller.domain.model.RobotGateException
+import com.gamepad.controller.domain.model.RobotValidationGate
+import com.gamepad.controller.domain.model.SpeedSyncState
 import com.gamepad.controller.domain.model.DiscoveryEffect
 import com.gamepad.controller.domain.model.DiscoveryEvent
 import com.gamepad.controller.domain.model.DiscoveryLink
@@ -179,17 +200,213 @@ class RobotControlViewModel @Inject constructor(
     private val _sessionState = MutableStateFlow(AppSessionState())
     val sessionState: StateFlow<AppSessionState> = _sessionState.asStateFlow()
 
+    // ==================== T-03/T-03x/T-03s/T-23 确认页 / 门禁 ====================
+
+    private val bindingStore = RobotBindingStore(appContext)
+    private val _robotBinding = MutableStateFlow<RobotBindingStore.Binding?>(bindingStore.load())
+    val robotBinding: StateFlow<RobotBindingStore.Binding?> = _robotBinding.asStateFlow()
+    val robotIdentity: StateFlow<DeviceIdentity?> = controlChannel.identity
+
+    private val _confirmState = MutableStateFlow(ConfirmFlowState())
+    val confirmState: StateFlow<ConfirmFlowState> = _confirmState.asStateFlow()
+    private var confirmRetryJob: Job? = null
+
+    private data class ConfirmGateOverrides(
+        val minProtocolVersion: Int? = null,
+        val additionalFeatures: Set<String> = emptySet(),
+        val speedFault: Boolean = false
+    )
+
     fun dispatchSession(event: AppSessionEvent, homeUi: HomeUiModel? = null) {
+        // 首页下拉「当前连接」按 HTML 规则进入确认族对应状态（T-03x/T-03s/T-23/T-03）；
+        // 未连接时代码不拦截，保持纯 reducer 的默认路由。
+        if (event is AppSessionEvent.DropdownItemClick &&
+            event.kind == DeviceDropdownKind.CURRENT &&
+            openConfirmCurrentDevice()
+        ) {
+            return
+        }
         _sessionState.update { AppSessionReducer.reduce(it, event, homeUi) }
     }
 
-    /** 统一返回：T-02 搜索页先处理配对/占用/AP 密码页返回，再退回会话路由。 */
+    /** 统一返回：确认页 / T-02 搜索页先处理各自子状态，再退回会话路由。 */
     fun handleBack(homeUi: HomeUiModel? = null) {
+        if (_sessionState.value.route == AppRoute.CONFIRM) {
+            onConfirmBack()
+            return
+        }
         if (_sessionState.value.route == AppRoute.DISCOVER) {
             if (handlePairingBack()) return
             if (handleDiscoveryBack()) return
         }
         dispatchSession(AppSessionEvent.Back, homeUi)
+    }
+
+    fun onConfirmBack() {
+        val route = if (_confirmState.value.mode == ConfirmPageMode.CURRENT_DEVICE) {
+            AppRoute.CONTROL
+        } else {
+            AppRoute.HOME
+        }
+        dispatchSession(AppSessionEvent.OpenRoute(route))
+    }
+
+    fun onConfirmPrimary() {
+        val state = _confirmState.value
+        when (state.mode) {
+            ConfirmPageMode.FIRST_CONFIRM, ConfirmPageMode.SESSION_ENDED -> {
+                if (!state.canStartControl) return
+                _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.StartControl) }
+                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONTROL))
+            }
+            ConfirmPageMode.CURRENT_DEVICE -> {
+                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONTROL))
+            }
+            ConfirmPageMode.VALIDATION_ERROR -> Unit
+        }
+    }
+
+    fun onConfirmRetry() = retryConnectionValidation()
+
+    fun onConfirmDisconnect() {
+        disconnectRobot()
+    }
+
+    fun openConfirmCurrentDevice(): Boolean {
+        val connected = _uiState.value.connectionStatus == ConnectionStatus.CONNECTED
+        val state = _confirmState.value
+        if (!connected && state.failure == null) return false
+        if (connected && !state.validated && state.failure == null) {
+            runConnectionValidation(connected = true, navigate = false)
+        }
+        _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.OpenCurrentDevice) }
+        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
+        return true
+    }
+
+    private fun retryConnectionValidation() {
+        val state = _confirmState.value
+        if (state.mode != ConfirmPageMode.VALIDATION_ERROR ||
+            state.failure?.recoverable != true ||
+            state.retrying
+        ) {
+            return
+        }
+        _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.RetryStarted) }
+        confirmRetryJob?.cancel()
+        confirmRetryJob = viewModelScope.launch {
+            delay(320L)
+            val connected = _uiState.value.connectionStatus == ConnectionStatus.CONNECTED
+            val (failure, speed) = evaluateConnectionGate(ConfirmGateOverrides())
+            _confirmState.update { current ->
+                ConfirmFlowReducer.reduce(
+                    current,
+                    ConfirmFlowEvent.ValidationCompleted(
+                        connected = connected,
+                        failure = failure,
+                        speedSync = speed
+                    )
+                )
+            }
+        }
+    }
+
+    /** 结束控制会话但保持连接（T-23）。完整停止/吊绳/失能流程由后续票实现。 */
+    fun endControlSession(): Boolean {
+        val before = _confirmState.value
+        val next = ConfirmFlowReducer.reduce(before, ConfirmFlowEvent.SessionEnded)
+        if (next == before) return false
+        _confirmState.value = next
+        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
+        return true
+    }
+
+    private fun evaluateConnectionGate(
+        overrides: ConfirmGateOverrides
+    ): Pair<ConfirmGateFailure?, SpeedSyncState> {
+        val ui = _uiState.value
+        val binding = bindingStore.bindingFor(ui.serverHost, ui.serverPort) ?: bindingStore.load()
+        val identity = controlChannel.identity.value
+        val negotiated = controlChannel.negotiatedProtocolVersion.value
+        val features = controlChannel.features.value + identity?.features.orEmpty()
+        val speedSync = if (overrides.speedFault) {
+            SpeedSyncState.Failed("受控检查：速度同步失败", recoverable = true)
+        } else {
+            SpeedSyncState.Unavailable
+        }
+        val input = ConfirmGateInput(
+            bindingPresent = binding != null,
+            bindingTlsPin = binding?.tlsSpkiSha256,
+            bindingDeviceSpki = binding?.spkiSha256,
+            identity = identity,
+            protocolVersion = negotiated ?: identity?.protocolVersion,
+            features = features,
+            minProtocolVersion = overrides.minProtocolVersion ?: CONFIRM_MIN_PROTOCOL_VERSION,
+            requiredFeatures = CONFIRM_REQUIRED_CONTROL_FEATURES + overrides.additionalFeatures,
+            speedSync = speedSync
+        )
+        return RobotValidationGate.validate(input) to speedSync
+    }
+
+    private fun runConnectionValidation(
+        connected: Boolean,
+        overrides: ConfirmGateOverrides = ConfirmGateOverrides(),
+        navigate: Boolean = true
+    ): ConfirmGateFailure? {
+        val (failure, speed) = evaluateConnectionGate(overrides)
+        _confirmState.update { current ->
+            ConfirmFlowReducer.reduce(
+                current,
+                ConfirmFlowEvent.ValidationCompleted(
+                    connected = connected,
+                    failure = failure,
+                    speedSync = speed
+                )
+            )
+        }
+        if (navigate) {
+            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
+        }
+        return failure
+    }
+
+    private fun onConnectionEstablished() {
+        val ui = _uiState.value
+        _robotBinding.value = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
+            ?: bindingStore.load()
+        val route = _sessionState.value.route
+        val navigate = route in setOf(
+            AppRoute.HOME,
+            AppRoute.CONFIRM,
+            AppRoute.DISCOVER,
+            AppRoute.CONTROL
+        )
+        runConnectionValidation(connected = true, navigate = navigate)
+        refreshAbout()
+    }
+
+    private fun currentBodyStatus(): RobotBodyStatusUi =
+        RobotBodyStateMapper.map(controlChannel.skillState.value)
+
+    private fun currentDeviceSummary(): DeviceSummary {
+        val ui = _uiState.value
+        val about = _aboutState.value
+        return DeviceSummaryFactory.from(
+            DeviceInfoInput(
+                fullAbout = about.fullAbout,
+                publicAbout = about.publicAbout,
+                identity = controlChannel.identity.value,
+                binding = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
+                    ?: bindingStore.load(),
+                host = ui.serverHost,
+                port = ui.serverPort,
+                connectionMode = about.connectionMode,
+                connected = ui.connectionStatus == ConnectionStatus.CONNECTED,
+                appVersion = about.appVersion.ifBlank { currentAppVersion() },
+                body = currentBodyStatus(),
+                batterySocPercent = _telemetry.value.batteryData?.soc
+            )
+        )
     }
 
     // ==================== T-02 设备搜索 / T-03a AP 密码 / T-03c 配对 / T-04 占用 ====================
@@ -1007,6 +1224,232 @@ class RobotControlViewModel @Inject constructor(
             return CommandReply.ok("disconnecting")
         }
 
+        override fun discoverState(): DiscoveryUiState = _discoveryState.value
+
+        override fun discoverScan(): CommandReply {
+            val current = _discoveryState.value
+            if (current.busyConnecting) {
+                return CommandReply.busy("discovery connect in progress; poll: discover status")
+            }
+            if (current.screen != DiscoveryScreen.LIST) {
+                return CommandReply.busy("AP password step active; run: discover cancel")
+            }
+            if (current.scanPhase == DiscoveryScanPhase.SCANNING) {
+                return CommandReply.busy("discover scan already running; poll: discover status")
+            }
+            prepareDiscovery()
+            startDiscoveryScan()
+            val next = _discoveryState.value
+            return when {
+                next.apSupported && next.scanPhase == DiscoveryScanPhase.SCANNING ->
+                    CommandReply.ok("scanning; poll: discover status")
+                else -> CommandReply.failed(
+                    "discover scan failed: ${next.scanMessage ?: "unavailable"}"
+                )
+            }
+        }
+
+        override fun discoverSelect(ssid: String): CommandReply {
+            val current = _discoveryState.value
+            if (current.busyConnecting) {
+                return CommandReply.busy("discovery connect in progress; poll: discover status")
+            }
+            if (current.screen != DiscoveryScreen.LIST) {
+                return CommandReply.busy("AP password step active; run: discover cancel")
+            }
+            if (current.devices.none { it.ssid == ssid }) {
+                return CommandReply.badArgs("候选热点不存在: $ssid；先 discover scan")
+            }
+            onDiscoverCardClick(ssid)
+            val next = _discoveryState.value
+            return CommandReply.ok(
+                "expanded=${WifiStatusFormatter.quote(next.expandedSsid.orEmpty())}"
+            )
+        }
+
+        override fun discoverConnect(
+            ssid: String,
+            password: String?,
+            remember: Boolean?
+        ): CommandReply {
+            val current = _discoveryState.value
+            if (current.busyConnecting) {
+                return CommandReply.busy("discovery connect in progress; poll: discover status")
+            }
+            if (current.screen != DiscoveryScreen.LIST) {
+                return CommandReply.busy("AP password step active; use discover password or cancel")
+            }
+            if (_uiState.value.connectionStatus == ConnectionStatus.CONNECTED) {
+                val state = _uiState.value
+                return CommandReply.busy(
+                    "already connected host=${state.serverHost} port=${state.serverPort}; disconnect first"
+                )
+            }
+            if (current.devices.none { it.ssid == ssid }) {
+                return CommandReply.badArgs("候选热点不存在: $ssid；先 discover scan")
+            }
+            if (password != null) {
+                // 与界面无保存密码路径共用同一 reducer：打开 T-03a → 写入密码/记住选项 → 提交。
+                applyDiscovery(
+                    DiscoveryEvent.ConnectClick(
+                        ssid = ssid,
+                        savedPassword = null,
+                        robotConnected = false
+                    )
+                )
+                val opened = _discoveryState.value
+                if (opened.screen != DiscoveryScreen.AP_PASSWORD) {
+                    return CommandReply.failed(
+                        "failed to open AP password step: ${opened.connectError ?: "unknown"}"
+                    )
+                }
+                onApPasswordChanged(password)
+                if (remember != null) onApRememberChanged(remember)
+                onApPasswordSubmit()
+                val next = _discoveryState.value
+                return if (next.passwordError != null) {
+                    CommandReply.failed("password rejected: ${next.passwordError}")
+                } else {
+                    CommandReply.ok(
+                        "connecting ssid=${WifiStatusFormatter.quote(ssid)} remember=${if (next.rememberPassword) 1 else 0}; poll: discover status"
+                    )
+                }
+            }
+            onDiscoverCardClick(ssid)
+            onDiscoverConnect(ssid)
+            val next = _discoveryState.value
+            return when {
+                next.screen == DiscoveryScreen.AP_PASSWORD -> CommandReply.ok(
+                    "screen=ap_password target=${WifiStatusFormatter.quote(ssid)}; next: discover password --password <pw>"
+                )
+                next.connectingSsid == ssid -> CommandReply.ok(
+                    "connecting ssid=${WifiStatusFormatter.quote(ssid)} saved_password=1; poll: discover status"
+                )
+                next.connectError != null ->
+                    CommandReply.failed("connect rejected: ${next.connectError}")
+                else -> CommandReply.failed("connect did not start")
+            }
+        }
+
+        override fun discoverPassword(password: String, remember: Boolean?): CommandReply {
+            val current = _discoveryState.value
+            if (current.passwordConnecting || current.connectingSsid != null) {
+                return CommandReply.busy("connect in progress; poll: discover status")
+            }
+            if (current.screen != DiscoveryScreen.AP_PASSWORD) {
+                return CommandReply.badArgs("没有进行中的 AP 密码步骤；先 discover connect <ssid>")
+            }
+            onApPasswordChanged(password)
+            if (remember != null) onApRememberChanged(remember)
+            onApPasswordSubmit()
+            val next = _discoveryState.value
+            return if (next.passwordError != null) {
+                CommandReply.failed("password rejected: ${next.passwordError}")
+            } else {
+                CommandReply.ok(
+                    "connecting ssid=${WifiStatusFormatter.quote(next.passwordTargetSsid.orEmpty())} " +
+                        "remember=${if (next.rememberPassword) 1 else 0}; poll: discover status"
+                )
+            }
+        }
+
+        override fun discoverCancelPassword(): CommandReply {
+            val current = _discoveryState.value
+            if (current.busyConnecting) {
+                return CommandReply.busy("connect in progress; poll: discover status")
+            }
+            if (current.screen != DiscoveryScreen.AP_PASSWORD) {
+                return CommandReply.ok("already at list")
+            }
+            onApPasswordCancel()
+            return CommandReply.ok("screen=list")
+        }
+
+        override fun confirmSnapshot(): ConfirmCommandSnapshot? {
+            val flow = _confirmState.value
+            val body = currentBodyStatus()
+            return ConfirmCommandSnapshot(
+                flow = flow,
+                ui = ConfirmUiModelFactory.derive(flow, body),
+                device = currentDeviceSummary(),
+                host = _uiState.value.serverHost,
+                port = _uiState.value.serverPort,
+                connectionStatus = _uiState.value.connectionStatus
+            )
+        }
+
+        override fun confirmStart(): CommandReply {
+            val state = _confirmState.value
+            if (!state.canStartControl) {
+                return CommandReply.notReady(
+                    "当前不可开始控制" +
+                        (state.failure?.let { "：${it.title}" } ?: "")
+                )
+            }
+            if (state.inSession) {
+                return CommandReply.ok("already in control session; poll: confirm status")
+            }
+            _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.StartControl) }
+            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONTROL))
+            return CommandReply.ok("control session started; poll: confirm status")
+        }
+
+        override fun confirmRetry(): CommandReply {
+            val state = _confirmState.value
+            if (state.mode != ConfirmPageMode.VALIDATION_ERROR ||
+                state.failure?.recoverable != true
+            ) {
+                return CommandReply.notReady("当前没有可恢复的校验异常")
+            }
+            retryConnectionValidation()
+            return CommandReply.ok("retrying validation; poll: confirm status")
+        }
+
+        override fun confirmOpenCurrent(): CommandReply {
+            if (!openConfirmCurrentDevice()) {
+                return CommandReply.notReady("当前未连接机器人，无法打开确认页")
+            }
+            return CommandReply.ok("screen=confirm mode=${_confirmState.value.mode.name.lowercase()}")
+        }
+
+        override fun confirmEnd(): CommandReply {
+            if (!endControlSession()) {
+                return CommandReply.notReady("当前没有进行中的控制会话")
+            }
+            return CommandReply.ok("session ended; poll: confirm status")
+        }
+
+        override fun confirmCheck(
+            minProtocolVersion: Int?,
+            additionalRequiredFeature: String?,
+            speedFault: Boolean
+        ): CommandReply {
+            if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                return CommandReply.notReady("not connected; run: connect")
+            }
+            val failure = runConnectionValidation(
+                connected = true,
+                overrides = ConfirmGateOverrides(
+                    minProtocolVersion = minProtocolVersion,
+                    additionalFeatures = listOfNotNull(additionalRequiredFeature).toSet(),
+                    speedFault = speedFault
+                ),
+                navigate = true
+            )
+            val state = _confirmState.value
+            return CommandReply.ok(
+                buildString {
+                    append("checked mode=").append(state.mode.name.lowercase())
+                    append(" failure=").append(
+                        failure?.kind?.name?.lowercase() ?: "none"
+                    )
+                    append(" recoverable=").append(
+                        if (failure?.recoverable == true) 1 else 0
+                    )
+                }
+            )
+        }
+
         override fun inferenceStart(policy: String): CommandReply {
             if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
                 return CommandReply.notReady("not connected; run: connect")
@@ -1299,7 +1742,6 @@ class RobotControlViewModel @Inject constructor(
     // ==================== 关于设备 ====================
 
     private val aboutClient = RobotAboutClient()
-    private val bindingStore = RobotBindingStore(appContext)
     private val _aboutState = MutableStateFlow(AboutState(appVersion = currentAppVersion()))
     val aboutState: StateFlow<AboutState> = _aboutState.asStateFlow()
     private var aboutJob: Job? = null
@@ -1332,7 +1774,9 @@ class RobotControlViewModel @Inject constructor(
                 state.connectionStatus.displayName
             }
             val token = controlChannel.token.value
-            val pin = bindingStore.bindingFor(host, port)?.tlsSpkiSha256.orEmpty()
+            val binding = bindingStore.bindingFor(host, port)
+            _robotBinding.value = binding ?: bindingStore.load()
+            val pin = binding?.tlsSpkiSha256.orEmpty()
             var full: FullAbout? = null
             var publicInfo: PublicAbout? = null
             var warning: String? = null
@@ -1525,6 +1969,12 @@ class RobotControlViewModel @Inject constructor(
                         _uiState.value.connectionError
                     }
                 )
+                if (status == ConnectionStatus.CONNECTED) {
+                    val ui = _uiState.value
+                    _robotBinding.value = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
+                        ?: bindingStore.load()
+                    refreshAbout()
+                }
             }
         }
     }
@@ -2035,6 +2485,9 @@ class RobotControlViewModel @Inject constructor(
         // 每次连接都从持久化配置重读：界面和 adb 改的是同一份。
         val configuredHost = endpoints.serverHost
         val port = endpoints.serverPort
+        confirmRetryJob?.cancel()
+        confirmRetryJob = null
+        _confirmState.value = ConfirmFlowState()
         // 先置 CONNECTING：探测可能挂起，期间不能再放第二个 connect 进来。
         _uiState.value = _uiState.value.copy(
             serverHost = configuredHost,
@@ -2047,6 +2500,8 @@ class RobotControlViewModel @Inject constructor(
             try {
                 controlChannel.connect(host, port)
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: RobotGateException) {
                 throw e
             } catch (e: Exception) {
                 // /identity 通了但 /ws 不通时，也回退一次网关。
@@ -2065,6 +2520,7 @@ class RobotControlViewModel @Inject constructor(
                 _uiState.value = _uiState.value.copy(serverHost = host)
             }
             Log.i(TAG, "Connected to robot at $host:$port")
+            onConnectionEstablished()
         } catch (e: CancellationException) {
             // 只有仍是当前连接时才收尾：旧任务不能把新连接断掉。
             if (connectJob === thisJob) {
@@ -2072,6 +2528,21 @@ class RobotControlViewModel @Inject constructor(
                 _uiState.value = _uiState.value.copy(connectionStatus = ConnectionStatus.DISCONNECTED)
             }
             throw e
+        } catch (e: RobotGateException) {
+            Log.w(TAG, "Connection gate failed: ${e.failure.title}")
+            _uiState.value = _uiState.value.copy(
+                connectionStatus = ConnectionStatus.FAILED,
+                connectionError = "${e.failure.title}: ${e.failure.description}"
+            )
+            _confirmState.value = ConfirmFlowReducer.reduce(
+                ConfirmFlowState(),
+                ConfirmFlowEvent.ValidationCompleted(
+                    connected = false,
+                    failure = e.failure,
+                    speedSync = SpeedSyncState.Unavailable
+                )
+            )
+            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
         } catch (e: Exception) {
             Log.e(TAG, "Connect failed: ${e.message}")
             _uiState.value = _uiState.value.copy(
@@ -2099,6 +2570,15 @@ class RobotControlViewModel @Inject constructor(
         reconnectJob = null
         connectJob?.cancel()
         connectJob = null
+        confirmRetryJob?.cancel()
+        confirmRetryJob = null
+        _confirmState.value = ConfirmFlowReducer.reduce(
+            _confirmState.value,
+            ConfirmFlowEvent.ConnectionBoundary
+        )
+        if (_sessionState.value.route == AppRoute.CONFIRM) {
+            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
+        }
         // 探测阶段被取消时通道状态可能还是 DISCONNECTED，同值不会触发订阅。
         _uiState.value = _uiState.value.copy(connectionStatus = ConnectionStatus.DISCONNECTED)
         viewModelScope.launch {
@@ -2214,6 +2694,7 @@ class RobotControlViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        confirmRetryJob?.cancel()
         commandBus.unregister(liveSession)
         clearInjectedInput()
         controlSendJob?.cancel()

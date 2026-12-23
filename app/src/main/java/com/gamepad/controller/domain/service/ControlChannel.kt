@@ -40,6 +40,18 @@ interface ControlChannel {
     val connectionStatus: StateFlow<ConnectionStatus>
 
     /**
+     * 本次连接在固定 TLS pin 下读取并校验通过的机器人身份（/identity）。
+     * 断线/重置后为 null；仅身份校验通过后才会有值。
+     */
+    val identity: StateFlow<DeviceIdentity?>
+
+    /**
+     * 连接协商到的协议版本（/identity、auth_result 与 ConnResponse 一致时取服务端值）。
+     * 用于确认页协议门禁和异常原因展示；断线后为 null。
+     */
+    val negotiatedProtocolVersion: StateFlow<Int?>
+
+    /**
      * 认证 Token（挑战-响应通过后获取）
      */
     val token: StateFlow<String?>

@@ -42,17 +42,25 @@ import com.gamepad.controller.domain.model.AppOverlay
 import com.gamepad.controller.domain.model.AppRoute
 import com.gamepad.controller.domain.model.AppSessionEvent
 import com.gamepad.controller.domain.model.AppSessionState
+import com.gamepad.controller.domain.model.ConfirmPageMode
 import com.gamepad.controller.domain.model.ControlLeaseBanner
 import com.gamepad.controller.domain.model.ControlLeaseUiPolicy
+import com.gamepad.controller.domain.model.DeviceDetailModelFactory
+import com.gamepad.controller.domain.model.DeviceInfoInput
+import com.gamepad.controller.domain.model.DeviceSummaryFactory
+import com.gamepad.controller.domain.model.HomeCalloutAction
+import com.gamepad.controller.domain.model.HomeConfirmStatus
 import com.gamepad.controller.domain.model.HomeInput
 import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.HomeUiModelFactory
+import com.gamepad.controller.domain.model.RobotBodyStateMapper
 import com.gamepad.controller.domain.model.TakeoverOutcome
 import com.gamepad.controller.domain.model.TakeoverRequest
 import com.gamepad.controller.domain.model.TakeoverStatus
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.presentation.RobotControlViewModel
+import com.gamepad.controller.presentation.components.rp.DeviceDetailDialog
 import com.gamepad.controller.presentation.components.rp.RpBanner
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
 import com.gamepad.controller.presentation.components.rp.RpStubPage
@@ -87,6 +95,9 @@ fun MainScreen(
     val aboutState by viewModel.aboutState.collectAsState()
     val otaState by viewModel.otaState.collectAsState()
     val loadTestState by loadTest.state.collectAsState()
+    val confirmState by viewModel.confirmState.collectAsState()
+    val robotIdentity by viewModel.robotIdentity.collectAsState()
+    val robotBinding by viewModel.robotBinding.collectAsState()
 
     // 隐藏负载测试页：默认不展示，广播 loadtest start 后才覆盖正常壳层。
     if (loadTestState.visible) {
@@ -144,6 +155,55 @@ fun MainScreen(
     }
     val batterySoc = telemetry.batteryData?.soc?.takeIf { it >= 0f }
     val appVersion = aboutState.appVersion.ifBlank { BuildConfig.VERSION_NAME }
+    val bodyStatus = remember(skillState) { RobotBodyStateMapper.map(skillState) }
+    val homeConfirmStatus = if (uiState.isConnected) {
+        when {
+            confirmState.failure != null ||
+                confirmState.mode == ConfirmPageMode.VALIDATION_ERROR ->
+                HomeConfirmStatus.VALIDATION_ERROR
+            confirmState.inSession || confirmState.confirmedInCurrentConnection ->
+                HomeConfirmStatus.CONFIRMED
+            else -> HomeConfirmStatus.NOT_CONFIRMED
+        }
+    } else {
+        null
+    }
+
+    val deviceSummary = remember(
+        aboutState.fullAbout,
+        aboutState.publicAbout,
+        aboutState.connectionMode,
+        aboutState.appVersion,
+        robotIdentity,
+        robotBinding,
+        uiState.serverHost,
+        uiState.serverPort,
+        uiState.connectionStatus,
+        bodyStatus,
+        batterySoc,
+        appVersion
+    ) {
+        DeviceSummaryFactory.from(
+            DeviceInfoInput(
+                fullAbout = aboutState.fullAbout,
+                publicAbout = aboutState.publicAbout,
+                identity = robotIdentity,
+                binding = robotBinding,
+                host = uiState.serverHost,
+                port = uiState.serverPort,
+                connectionMode = if (uiState.isConnected) aboutState.connectionMode else "",
+                connected = uiState.isConnected,
+                appVersion = appVersion,
+                body = bodyStatus,
+                batterySocPercent = batterySoc
+            )
+        )
+    }
+    val deviceDetailModel = remember(deviceSummary) {
+        DeviceDetailModelFactory.from(deviceSummary)
+    }
+
+    var showDeviceDetail by remember { mutableStateOf(false) }
 
     val homeUi = remember(
         uiState.connectionStatus,
@@ -159,7 +219,9 @@ fun MainScreen(
         uiState.appBlocked,
         appVersion,
         terminal,
-        session.detailMode
+        session.detailMode,
+        homeConfirmStatus,
+        confirmState.inSession
     ) {
         HomeUiModelFactory.derive(
             HomeInput(
@@ -176,7 +238,9 @@ fun MainScreen(
                 appBlocked = uiState.appBlocked,
                 appVersion = appVersion,
                 terminalType = terminal,
-                detailMode = session.detailMode
+                detailMode = session.detailMode,
+                confirmStatus = homeConfirmStatus,
+                confirmInSession = confirmState.inSession
             )
         )
     }
@@ -195,7 +259,11 @@ fun MainScreen(
     }
 
     BackHandler {
-        viewModel.handleBack(homeUi)
+        if (showDeviceDetail) {
+            showDeviceDetail = false
+        } else {
+            viewModel.handleBack(homeUi)
+        }
     }
 
     // 手柄插上时自动提示；条件解除就收起。用户关掉后不再自己弹回来，
@@ -211,6 +279,7 @@ fun MainScreen(
     val currentSession by rememberUpdatedState(session)
     val currentHome by rememberUpdatedState(homeUi)
     val currentTerminal by rememberUpdatedState(terminal)
+    val currentShowDeviceDetail by rememberUpdatedState(showDeviceDetail)
 
     // 手柄方向/A/B 导航复用设置页手势解析（方向 + A 确认/B 返回），并复用同一 reducer。
     LaunchedEffect(Unit) {
@@ -236,7 +305,11 @@ fun MainScreen(
                 }
                 if (sessionEvent != null) {
                     if (sessionEvent == AppSessionEvent.Back) {
-                        viewModel.handleBack(currentHome)
+                        if (currentShowDeviceDetail) {
+                            showDeviceDetail = false
+                        } else {
+                            viewModel.handleBack(currentHome)
+                        }
                     } else {
                         viewModel.dispatchSession(sessionEvent, currentHome)
                     }
@@ -256,7 +329,16 @@ fun MainScreen(
                 home = homeUi,
                 metrics = metrics,
                 stage = robotStage,
-                onEvent = { event -> viewModel.dispatchSession(event, homeUi) },
+                onEvent = { event ->
+                    if (event is AppSessionEvent.CalloutClick &&
+                        event.action == HomeCalloutAction.OPEN_ABOUT &&
+                        homeUi.connected
+                    ) {
+                        showDeviceDetail = true
+                    } else {
+                        viewModel.dispatchSession(event, homeUi)
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
             AppRoute.SETTINGS -> SettingsPanel(
@@ -329,6 +411,17 @@ fun MainScreen(
                 viewModel = viewModel,
                 metrics = metrics,
                 stage = robotStage,
+                modifier = Modifier.fillMaxSize()
+            )
+            AppRoute.CONFIRM -> ConfirmRoute(
+                viewModel = viewModel,
+                confirmState = confirmState,
+                bodyStatus = bodyStatus,
+                device = deviceSummary,
+                stopBusy = uiState.isEstopping,
+                metrics = metrics,
+                stage = robotStage,
+                onOpenDeviceDetail = { showDeviceDetail = true },
                 modifier = Modifier.fillMaxSize()
             )
             AppRoute.CONTROL -> StubRoute(
@@ -449,6 +542,15 @@ fun MainScreen(
                         Text("取消")
                     }
                 }
+            )
+        }
+
+        // ---- 设备详情模态：只展示真实 App/机器人/绑定信息（确认页与首页入口共用） ----
+        if (showDeviceDetail) {
+            DeviceDetailDialog(
+                model = deviceDetailModel,
+                metrics = metrics,
+                onClose = { showDeviceDetail = false }
             )
         }
     }

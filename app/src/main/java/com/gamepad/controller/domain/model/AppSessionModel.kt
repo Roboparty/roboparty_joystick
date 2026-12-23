@@ -19,6 +19,7 @@ enum class AppRoute {
     SAFETY,
     ABOUT,
     DISCOVER,
+    CONFIRM,
     CONTROL
 }
 
@@ -47,7 +48,7 @@ enum class HomeFocusKey {
     TOOL_FAQ
 }
 
-enum class HomeCtaAction { OPEN_DISCOVER, OPEN_CONNECTION, OPEN_CONTROL, NONE }
+enum class HomeCtaAction { OPEN_DISCOVER, OPEN_CONNECTION, OPEN_CONFIRM, OPEN_CONTROL, NONE }
 enum class HomeCtaIcon { LINK, WARNING, SHIELD, CONTROL }
 
 enum class HomeCalloutId { CONNECT, CONTROL, FIRMWARE, SPEED, ADDRESS }
@@ -141,7 +142,9 @@ data class HomeInput(
     val appBlocked: Boolean = false,
     val appVersion: String = "",
     val terminalType: TerminalType = TerminalType.HANDHELD,
-    val detailMode: Boolean = false
+    val detailMode: Boolean = false,
+    val confirmStatus: HomeConfirmStatus? = null,
+    val confirmInSession: Boolean = false
 )
 
 object HomeUiModelFactory {
@@ -213,9 +216,29 @@ object HomeUiModelFactory {
                 icon = HomeCtaIcon.LINK,
                 action = HomeCtaAction.OPEN_DISCOVER
             )
+            input.confirmStatus == HomeConfirmStatus.VALIDATION_ERROR -> HomeCta(
+                label = "查看异常",
+                subtitle = "设备校验未通过，无法开始控制",
+                icon = HomeCtaIcon.WARNING,
+                action = HomeCtaAction.OPEN_CONFIRM
+            )
+            input.confirmStatus == HomeConfirmStatus.NOT_CONFIRMED -> HomeCta(
+                label = "确认机器人",
+                subtitle = "核对设备信息后开始控制",
+                icon = HomeCtaIcon.SHIELD,
+                action = HomeCtaAction.OPEN_CONFIRM
+            )
             else -> HomeCta(
-                label = "进入控制",
-                subtitle = "设备已连接",
+                label = if (input.confirmStatus == HomeConfirmStatus.CONFIRMED && input.confirmInSession) {
+                    "返回控制"
+                } else {
+                    "进入控制"
+                },
+                subtitle = if (input.confirmStatus == HomeConfirmStatus.CONFIRMED && input.confirmInSession) {
+                    "控制会话进行中"
+                } else {
+                    "设备已连接"
+                },
                 icon = HomeCtaIcon.CONTROL,
                 action = HomeCtaAction.OPEN_CONTROL
             )
@@ -542,6 +565,7 @@ object AppSessionReducer {
     private fun ctaClick(state: AppSessionState, action: HomeCtaAction): AppSessionState = when (action) {
         HomeCtaAction.OPEN_DISCOVER -> state.copy(route = AppRoute.DISCOVER, overlay = AppOverlay.NONE)
         HomeCtaAction.OPEN_CONNECTION -> state.copy(overlay = AppOverlay.CONNECTION_DIALOG)
+        HomeCtaAction.OPEN_CONFIRM -> state.copy(route = AppRoute.CONFIRM, overlay = AppOverlay.NONE)
         HomeCtaAction.OPEN_CONTROL -> state.copy(route = AppRoute.CONTROL, overlay = AppOverlay.NONE)
         HomeCtaAction.NONE -> state
     }

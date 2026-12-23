@@ -23,6 +23,8 @@ import com.gamepad.controller.data.model.packet.ControlPacket
 import com.gamepad.controller.data.proto.EnvelopeMapping
 import com.gamepad.controller.data.proto.ServerEnvelopeDispatcher
 import com.gamepad.controller.domain.model.LeaseState
+import com.gamepad.controller.domain.model.RobotGateException
+import com.gamepad.controller.domain.model.RobotGateFailures
 import com.gamepad.controller.domain.model.TakeoverOutcome
 import com.gamepad.controller.domain.model.TakeoverRequest
 import com.gamepad.controller.domain.model.TakeoverStatus
@@ -123,6 +125,10 @@ class WssControlChannel(
     override val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
     private val _connectionStatus = MutableStateFlow(ConnectionStatus.DISCONNECTED)
     override val connectionStatus: StateFlow<ConnectionStatus> = _connectionStatus.asStateFlow()
+    private val _identity = MutableStateFlow<DeviceIdentity?>(null)
+    override val identity: StateFlow<DeviceIdentity?> = _identity.asStateFlow()
+    private val _negotiatedProtocolVersion = MutableStateFlow<Int?>(null)
+    override val negotiatedProtocolVersion: StateFlow<Int?> = _negotiatedProtocolVersion.asStateFlow()
     private val _token = MutableStateFlow<String?>(null)
     override val token: StateFlow<String?> = _token.asStateFlow()
     private val _isTokenValid = MutableStateFlow(false)
@@ -207,7 +213,9 @@ class WssControlChannel(
         targetPort = port
         _connectionStatus.value = ConnectionStatus.CONNECTING
         try {
-            verifyRobotIdentity(host, port)
+            val verifiedIdentity = verifyRobotIdentity(host, port)
+            _identity.value = verifiedIdentity
+            _negotiatedProtocolVersion.value = verifiedIdentity.protocolVersion
             val appKeyId = appKeyStore.appKeyId()
             if (appKeyId.isBlank()) {
                 throw IllegalStateException("尚未配对：请在设置→授权与绑定中发起配对")
@@ -280,6 +288,8 @@ class WssControlChannel(
         _leaseState.value = LeaseState.IDLE
         // 断线后机器人状态、连接能力与技能目录都不再可信；重连时服务端会整份重推。
         _status.value = null
+        _identity.value = null
+        _negotiatedProtocolVersion.value = null
         _features.value = emptySet()
         _skillCatalog.value = null
         _skillState.value = null
@@ -553,31 +563,64 @@ class WssControlChannel(
 
     private suspend fun verifyRobotIdentity(host: String, port: Int): DeviceIdentity {
         val binding = bindingStore.bindingFor(host, port)
-            ?: throw IllegalStateException("未完成安全配对：请在设置→授权与绑定中发起配对")
+            ?: throw RobotGateException(RobotGateFailures.identityNotBound())
         if (binding.tlsSpkiSha256.isBlank()) {
-            throw IllegalStateException("绑定缺少 TLS SPKI pin：请重新配对")
+            throw RobotGateException(RobotGateFailures.identityNotBound())
         }
         targetTlsPin = binding.tlsSpkiSha256
         val identity = try {
             identityClient.fetch(host, port, targetTlsPin)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            if (isPinMismatch(e)) {
+                throw RobotGateException(RobotGateFailures.identityTlsMismatch())
+            }
             throw IllegalStateException("无法在 pin 下读取机器人身份: ${e.message}")
         }
-        if (identity.protocolVersion < MIN_PROTOCOL_VERSION || "pair-pin-v2" !in identity.features) {
-            throw IllegalStateException("机器人协议版本过旧，需要 v2 配对协议")
+        if (identity.protocolVersion < MIN_PROTOCOL_VERSION) {
+            throw RobotGateException(
+                RobotGateFailures.protocolIncompatible(
+                    actual = identity.protocolVersion,
+                    required = MIN_PROTOCOL_VERSION
+                )
+            )
+        }
+        if ("pair-pin-v2" !in identity.features) {
+            throw RobotGateException(
+                RobotGateFailures.protocolIncompatible(
+                    actual = identity.protocolVersion,
+                    required = MIN_PROTOCOL_VERSION,
+                    missingFeatures = listOf("pair-pin-v2")
+                )
+            )
         }
         if (identity.tlsEnabled != true) {
-            throw IllegalStateException("机器人未启用 TLS，拒绝非认证连接")
+            throw RobotGateException(RobotGateFailures.identityTlsDisabled())
         }
         if (identity.tlsSpkiSha256.orEmpty() != binding.tlsSpkiSha256) {
-            throw IllegalStateException("机器人 TLS 证书已变化；请重新配对")
+            throw RobotGateException(RobotGateFailures.identityTlsMismatch())
         }
         // SN 只作为展示信息，身份判定以 TLS pin + 设备公钥 SPKI 为准。
         val spki = identity.spkiSha256.orEmpty()
         if (binding.spkiSha256.isNotEmpty() && spki.isNotEmpty() && binding.spkiSha256 != spki) {
-            throw IllegalStateException("机器人设备密钥已变化；请重新配对")
+            throw RobotGateException(RobotGateFailures.identitySpkiMismatch())
         }
         return identity
+    }
+
+    private fun isPinMismatch(error: Throwable): Boolean {
+        var current: Throwable? = error
+        while (current != null) {
+            val message = current.message.orEmpty()
+            if (message.contains("SPKI pin mismatch", ignoreCase = true) ||
+                message.contains("pin mismatch", ignoreCase = true)
+            ) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
     }
 
     // ==================== TLS ====================
@@ -739,6 +782,7 @@ class WssControlChannel(
             return
         }
         _features.value = conn.featuresList.toSet()
+        _negotiatedProtocolVersion.value = conn.protocolVersion
         Log.i(TAG, "Server conn: v${conn.protocolVersion} hw_ok=${conn.hardwareOk} " +
             "features=${conn.featuresList}")
     }
@@ -875,6 +919,8 @@ class WssControlChannel(
                     }.getOrNull()
                     renewalSupported = announcedFeatures?.contains("token-renew-v2") ?: false
                     if (announcedFeatures != null) _features.value = announcedFeatures
+                    val announcedProtocol = obj["protocol_version"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                    if (announcedProtocol != null) _negotiatedProtocolVersion.value = announcedProtocol
                     _isTokenValid.value = true
                     heartbeatClock.mark(SystemClock.elapsedRealtime())
                     val waiting = renewalCompletable

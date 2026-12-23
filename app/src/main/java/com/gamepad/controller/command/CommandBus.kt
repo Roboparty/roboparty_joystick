@@ -3,6 +3,7 @@
 
 package com.gamepad.controller.command
 
+import com.gamepad.controller.domain.model.DiscoveryUiState
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -29,6 +30,26 @@ interface LiveSession {
     /** 关于设备：触发读取 / 返回最近一次读取结果（adb 联调用）。 */
     fun refreshAbout()
     fun aboutSummary(): CommandReply
+
+    /** T-02/T-03a 发现流程：与界面共用同一 ViewModel/DiscoveryUiState。 */
+    fun discoverState(): DiscoveryUiState?
+    fun discoverScan(): CommandReply
+    fun discoverSelect(ssid: String): CommandReply
+    fun discoverConnect(ssid: String, password: String?, remember: Boolean?): CommandReply
+    fun discoverPassword(password: String, remember: Boolean?): CommandReply
+    fun discoverCancelPassword(): CommandReply
+
+    /** T-03/T-03x/T-03s/T-23 确认页：与界面共用同一 ConfirmFlowState/门禁/连接管理。 */
+    fun confirmSnapshot(): ConfirmCommandSnapshot?
+    fun confirmStart(): CommandReply
+    fun confirmRetry(): CommandReply
+    fun confirmOpenCurrent(): CommandReply
+    fun confirmEnd(): CommandReply
+    fun confirmCheck(
+        minProtocolVersion: Int?,
+        additionalRequiredFeature: String?,
+        speedFault: Boolean
+    ): CommandReply
 }
 
 /**

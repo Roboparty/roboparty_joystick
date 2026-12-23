@@ -22,6 +22,7 @@ import com.gamepad.controller.data.network.WifiStatusSnapshot
 import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.data.settings.SystemScreenTimeout
+import com.gamepad.controller.domain.model.DiscoveryUiState
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.presentation.MainActivity
 import com.gamepad.controller.presentation.loadtest.LoadTestController
@@ -120,6 +121,42 @@ class CommandExecutor @Inject constructor(
         }
     )
 
+    private val discoveryCommands = DiscoveryCommandHandler(
+        backend = object : DiscoveryCommandBackend {
+            override fun state(): DiscoveryUiState? = bus.session()?.discoverState()
+            override fun scan(): CommandReply = requireSession().discoverScan()
+            override fun select(ssid: String): CommandReply = requireSession().discoverSelect(ssid)
+            override fun connect(
+                ssid: String,
+                password: String?,
+                remember: Boolean?
+            ): CommandReply = requireSession().discoverConnect(ssid, password, remember)
+            override fun password(password: String, remember: Boolean?): CommandReply =
+                requireSession().discoverPassword(password, remember)
+            override fun cancelPassword(): CommandReply =
+                requireSession().discoverCancelPassword()
+        }
+    )
+
+    private val confirmCommands = ConfirmCommandHandler(
+        backend = object : ConfirmCommandBackend {
+            override fun snapshot(): ConfirmCommandSnapshot? = bus.session()?.confirmSnapshot()
+            override fun startControl(): CommandReply = requireSession().confirmStart()
+            override fun retryValidation(): CommandReply = requireSession().confirmRetry()
+            override fun openCurrentDevice(): CommandReply = requireSession().confirmOpenCurrent()
+            override fun endControlSession(): CommandReply = requireSession().confirmEnd()
+            override fun checkConnectionGate(
+                minProtocolVersion: Int?,
+                additionalRequiredFeature: String?,
+                speedFault: Boolean
+            ): CommandReply = requireSession().confirmCheck(
+                minProtocolVersion,
+                additionalRequiredFeature,
+                speedFault
+            )
+        }
+    )
+
     private val router = CommandRouter(entry, specs())
 
     fun dispatch(line: String): CommandReply = router.dispatch(Argv.split(line))
@@ -134,7 +171,8 @@ class CommandExecutor @Inject constructor(
     // ==================== 命令表 ====================
 
     private fun specs(): List<CommandSpec> =
-        pairingCommands.specs() + wifiCommands.specs() + listOf(
+        pairingCommands.specs() + wifiCommands.specs() + discoveryCommands.specs() +
+            confirmCommands.specs() + listOf(
         CommandSpec(listOf("app", "info"), "app info", "版本、进程、配对概况", acceptsArgs = false) { appInfo() },
         CommandSpec(listOf("status"), "status", "连接 / 租约 / 配对 / 熄屏", acceptsArgs = false) { status() },
         CommandSpec(listOf("about"), "about [refresh]", "机器人关于信息（about refresh 触发刷新）") { about(it) },
