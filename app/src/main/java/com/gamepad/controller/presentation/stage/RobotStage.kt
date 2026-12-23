@@ -44,7 +44,24 @@ data class StageQuality(
     val homeMsaa: Int = 4,
     val renderScale: Float? = null,
     val shadow: String = "blob",
-    val background: String = "simple"
+    val background: String = "simple",
+    /** 显式 MSAA（0/2/4）；为空时沿用场景默认（首页 homeMsaa / 控制页按分辨率）。 */
+    val renderMsaa: Int? = null
+)
+
+/** 隐藏负载测试附加的原生模拟负载/线程参数；默认全部关闭，不影响普通页面。 */
+data class StageLoadOptions(
+    val enabled: Boolean = false,
+    val controlEnabled: Boolean = true,
+    val controlHz: Int = 50,
+    val inputEnabled: Boolean = true,
+    val inputHz: Int = 200,
+    val comm: Boolean = true,
+    val jointHz: Int = 50,
+    val jointDropEvery: Int = 0,
+    val renderCpuMask: Long = 0L,
+    val autodrag: Boolean = false,
+    val benchLabel: String = ""
 )
 
 /**
@@ -56,7 +73,10 @@ data class StageConfig(
     val quality: StageQuality = StageQuality(),
     val renderNice: Int = 5,
     val label: String = "home",
-    val displayRefreshHz: Double = 60.0
+    val displayRefreshHz: Double = 60.0,
+    val load: StageLoadOptions = StageLoadOptions(),
+    /** 上层配置版本号（仅用于等待新配置真正 attach 完成，不传给原生）。 */
+    val configRevision: Int = 0
 ) {
     init {
         require(targetFps == 60 || targetFps == 30) {
@@ -67,7 +87,7 @@ data class StageConfig(
     /** 生成传给原生 Config::parse 的配置串。 */
     fun nativeConfigString(surfaceMaxDimension: Int = 0): String {
         val scale = when (scene) {
-            StageScene.HOME -> 1.0f
+            StageScene.HOME -> quality.renderScale ?: 1.0f
             StageScene.CONTROL -> quality.renderScale ?: when {
                 surfaceMaxDimension >= 2400 -> 0.50f
                 surfaceMaxDimension >= 1800 -> 0.75f
@@ -75,27 +95,44 @@ data class StageConfig(
             }
         }
         val paced = if (targetFps == 30 || (targetFps == 60 && displayRefreshHz > 65.0)) 1 else 0
-        val msaa = if (scene == StageScene.HOME) quality.homeMsaa else defaultControlMsaa(quality.renderScale, surfaceMaxDimension)
-        val shadow = if (scene == StageScene.HOME) "blob" else quality.shadow
-        val bg = if (scene == StageScene.HOME) "simple" else quality.background
+        val msaa = if (scene == StageScene.HOME) {
+            quality.renderMsaa ?: quality.homeMsaa
+        } else {
+            quality.renderMsaa ?: defaultControlMsaa(quality.renderScale, surfaceMaxDimension)
+        }
+        val loadLabel = load.benchLabel.ifBlank { label }
+        val loadConfig = if (load.enabled) String.format(
+            Locale.US,
+            ";bench=1;control=%d;controlHz=%d;input=%d;inputHz=%d;comm=%d;" +
+                "jointHz=%d;jointDropEvery=%d;renderCpuMask=0x%x",
+            if (load.controlEnabled) 1 else 0,
+            load.controlHz.coerceAtLeast(1),
+            if (load.inputEnabled) 1 else 0,
+            load.inputHz.coerceAtLeast(1),
+            if (load.comm) 1 else 0,
+            load.jointHz.coerceAtLeast(0),
+            load.jointDropEvery.coerceAtLeast(0),
+            load.renderCpuMask
+        ) else ""
         return String.format(
             Locale.US,
             "scene=%s;mesh=full;shadow=%s;bg=%s;scale=%.2f;homeRes=%d;msaa=%d;fps=%d;" +
-                "shadowSize=512;autodrag=0;ubo=1;face=1;route=%d;skin=gpu;fxaa=0;" +
+                "shadowSize=512;autodrag=%d;ubo=1;face=1;route=%d;skin=gpu;fxaa=0;" +
                 "renderNice=%d;joints=%d;paced=%d;label=%s",
             if (scene == StageScene.HOME) "home" else "t14",
-            shadow,
-            bg,
+            quality.shadow,
+            quality.background,
             scale,
             quality.homeResolution,
             msaa,
             targetFps,
+            if (load.enabled && load.autodrag) 1 else 0,
             if (scene == StageScene.HOME) 0 else 1,
             renderNice,
             if (scene == StageScene.HOME) 0 else 1,
             paced,
-            label.substringBefore(';').substringBefore('=')
-        )
+            loadLabel.substringBefore(';').substringBefore('=')
+        ) + loadConfig
     }
 
     private fun defaultControlMsaa(renderScale: Float?, maxDim: Int): Int {
@@ -167,7 +204,20 @@ data class StageStats(
     val burstP99Ms: Double = 0.0,
     val burstOver33: Int = 0,
     val lastGaitMs: Double = 0.0,
-    val error: String? = null
+    val error: String? = null,
+    val displayIntervalMs: Double = 0.0,
+    val lastCpuMs: Double = 0.0,
+    val gpuPct: Int = -1,
+    val jointHz: Int = 0,
+    val jointRxHz: Double = 0.0,
+    val jointDecodeAvgUs: Double = 0.0,
+    val jointApplyAvgUs: Double = 0.0,
+    val ctrlIntervalMs: Double = 0.0,
+    val ctrlLateMs: Double = 0.0,
+    val inputIntervalMs: Double = 0.0,
+    val inputToPacketMs: Double = 0.0,
+    val bench: Boolean = false,
+    val paused: Boolean = false
 )
 
 /**
@@ -187,6 +237,8 @@ interface GLSceneHost {
     fun errorMessage(): String?
     fun pollStats(): StageStats
     fun configInfo(): String
+    /** 隐藏负载测试/控制用的原生命令（start/stop/snapshot/pause/resume）。 */
+    fun sendCommand(command: String): Boolean = false
 }
 
 /**
@@ -206,5 +258,7 @@ interface RobotStage {
     fun requestReset()
     fun submitJointSnapshot(snapshot: JointSnapshot)
     fun refreshStats(): StageStats
+    fun sendCommand(command: String): Boolean = false
+    fun requestVsyncTick() = Unit
     fun release()
 }

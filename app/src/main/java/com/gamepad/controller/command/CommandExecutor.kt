@@ -24,6 +24,7 @@ import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.presentation.MainActivity
+import com.gamepad.controller.presentation.loadtest.LoadTestController
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +49,7 @@ class CommandExecutor @Inject constructor(
     private val pairing: PairingUseCase,
     private val pairingCoordinator: PairingSessionCoordinator,
     private val wifiConnector: WifiConnector,
+    private val loadTest: LoadTestController,
     private val appScope: CoroutineScope
 ) {
 
@@ -148,6 +150,13 @@ class CommandExecutor @Inject constructor(
         CommandSpec(listOf("inference", "start"), "inference start [--policy P]", "人工重启推理（等同界面按钮）") { inferenceStart(it) },
         CommandSpec(listOf("input"), "input key|stick|trigger|reset", "注入虚拟输入（需已连接）") { input(it) },
         CommandSpec(listOf("screen", "timeout"), "screen timeout <sec|off>", "系统熄屏超时，off = 常亮") { screenTimeout(it) },
+        CommandSpec(listOf("loadtest", "start"), "loadtest start [key=value ...]", "调起隐藏渲染负载测试页并开始采样") { loadTest.start(it) },
+        CommandSpec(listOf("loadtest", "stop"), "loadtest stop", "停止并隐藏负载测试", acceptsArgs = false) { loadTest.stop() },
+        CommandSpec(listOf("loadtest", "config"), "loadtest config key=value ...", "配置场景/画质/帧率/HUD/模拟负载/线程") { loadTest.configure(it) },
+        CommandSpec(listOf("loadtest", "pause"), "loadtest pause", "暂停 3D 渲染（保留 2D 与模拟负载）", acceptsArgs = false) { loadTest.pause() },
+        CommandSpec(listOf("loadtest", "resume"), "loadtest resume", "恢复 3D 渲染", acceptsArgs = false) { loadTest.resume() },
+        CommandSpec(listOf("loadtest", "sample"), "loadtest sample", "输出当前 HUD/负载指标并触发原生窗口采样", acceptsArgs = false) { loadTest.sample() },
+        CommandSpec(listOf("loadtest", "status"), "loadtest status", "当前负载测试配置与状态", acceptsArgs = false) { loadTest.status() },
         CommandSpec(listOf("help"), "help [path]", "命令列表或某组用法") { help(it) }
     )
 

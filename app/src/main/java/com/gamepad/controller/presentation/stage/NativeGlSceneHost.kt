@@ -99,7 +99,20 @@ class NativeGlSceneHost : GLSceneHost {
                 burstP99Ms = json.optDouble("burstP99Ms", 0.0),
                 burstOver33 = json.optInt("burstOver33", 0),
                 lastGaitMs = json.optDouble("lastGaitMs", 0.0),
-                error = json.optString("error").takeIf { it.isNotBlank() }
+                error = json.optString("error").takeIf { it.isNotBlank() },
+                displayIntervalMs = json.optDouble("lastDisplayMs", 0.0),
+                lastCpuMs = json.optDouble("lastCpuMs", 0.0),
+                gpuPct = json.optInt("gpuPct", -1),
+                jointHz = json.optInt("jointHz", 0),
+                jointRxHz = json.optDouble("jointRxHz", 0.0),
+                jointDecodeAvgUs = json.optDouble("jointDecodeAvgUs", 0.0),
+                jointApplyAvgUs = json.optDouble("jointApplyAvgUs", 0.0),
+                ctrlIntervalMs = json.optDouble("ctrlIntervalMs", 0.0),
+                ctrlLateMs = json.optDouble("ctrlLateMs", 0.0),
+                inputIntervalMs = json.optDouble("inputIntervalMs", 0.0),
+                inputToPacketMs = json.optDouble("inputToPacketMs", 0.0),
+                bench = json.optInt("bench", 0) == 1,
+                paused = json.optInt("paused", 0) == 1
             )
         } catch (t: Throwable) {
             Log.w(TAG, "pollStats failed: ${t.message}")
@@ -112,7 +125,20 @@ class NativeGlSceneHost : GLSceneHost {
         return runCatching { nativeInfo() }.getOrDefault("")
     }
 
+    override fun sendCommand(command: String): Boolean {
+        if (!available) return false
+        return runCatching { nativeCommand(command) }.getOrDefault(false)
+    }
+
+    /** 离屏 EGL 探测 GPU 型号/GLES 版本，失败返回空串（能力探测回退）。 */
+    fun probeGpuInfo(): String {
+        if (!available) return ""
+        return runCatching { nativeProbeGpu() }.getOrDefault("")
+    }
+
     private external fun nativeStart(surface: Surface, assets: AssetManager, config: String): Boolean
+    private external fun nativeCommand(command: String): Boolean
+    private external fun nativeProbeGpu(): String
     private external fun nativeStop()
     private external fun nativeHomeSetView(yaw: Double, pitch: Double, zoom: Double, pan: Double, eventTimeNanos: Long)
     private external fun nativeResetView()

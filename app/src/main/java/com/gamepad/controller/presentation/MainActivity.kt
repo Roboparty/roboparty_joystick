@@ -31,6 +31,7 @@ import com.gamepad.controller.data.model.packet.AxesState
 import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.presentation.components.MainScreen
+import com.gamepad.controller.presentation.loadtest.LoadTestController
 import com.gamepad.controller.presentation.theme.GamepadControllerTheme
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -55,6 +56,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var systemScreenTimeout: SystemScreenTimeout
+
+    @Inject
+    lateinit var loadTestController: LoadTestController
 
     private val focusRequester = FocusRequester()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -105,7 +109,7 @@ class MainActivity : ComponentActivity() {
                         },
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    MainScreen(viewModel = viewModel)
+                    MainScreen(viewModel = viewModel, loadTest = loadTestController)
                 }
             }
 
@@ -172,7 +176,8 @@ class MainActivity : ComponentActivity() {
 
     private fun updateKeepScreenOn() {
         val now = SystemClock.uptimeMillis()
-        val shouldKeepOn = systemScreenTimeout.isAlwaysOn() || isUserActive(now)
+        val shouldKeepOn = systemScreenTimeout.isAlwaysOn() || isUserActive(now) ||
+            loadTestController.state.value.visible
         setKeepScreenOn(shouldKeepOn)
     }
 

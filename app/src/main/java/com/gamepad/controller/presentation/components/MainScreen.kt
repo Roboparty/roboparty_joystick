@@ -60,6 +60,8 @@ import com.gamepad.controller.presentation.components.rp.RpStubPage
 import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
 import com.gamepad.controller.presentation.components.settings.navigation.NavGestureEvent
 import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavGesture
+import com.gamepad.controller.presentation.loadtest.LoadTestController
+import com.gamepad.controller.presentation.loadtest.LoadTestScreen
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayout
 import com.gamepad.controller.presentation.stage.NativeRobotStage
@@ -76,6 +78,7 @@ import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 @Composable
 fun MainScreen(
     viewModel: RobotControlViewModel,
+    loadTest: LoadTestController,
     stageFactory: () -> RobotStage = { NativeRobotStage() }
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -84,6 +87,23 @@ fun MainScreen(
     val skillState by viewModel.skillState.collectAsState()
     val aboutState by viewModel.aboutState.collectAsState()
     val otaState by viewModel.otaState.collectAsState()
+    val loadTestState by loadTest.state.collectAsState()
+
+    // 隐藏负载测试页：默认不展示，广播 loadtest start 后才覆盖正常壳层。
+    if (loadTestState.visible) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(RpColors.Canvas)
+        ) {
+            LoadTestScreen(
+                controller = loadTest,
+                state = loadTestState,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        return
+    }
 
     val robotStage = remember { stageFactory() }
     DisposableEffect(robotStage) {

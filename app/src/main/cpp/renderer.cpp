@@ -27,6 +27,8 @@
 #include "gait.h"
 #include "thread_util.h"
 #include "joint_ring.h"
+#include "comm.h"
+#include "joint.h"
 
 #ifndef GL_TIME_ELAPSED_EXT
 #define GL_TIME_ELAPSED_EXT 0x88BF
@@ -73,6 +75,15 @@ struct Config {
     bool paced = false;
     int renderNice = 5;
     bool joints = false;
+    bool bench = false;
+    bool controlEnabled = true;
+    bool inputEnabled = true;
+    int controlHz = 50;
+    int inputHz = 200;
+    bool comm = true;
+    int jointHz = 0;
+    int jointDropEvery = 0;
+    unsigned long renderCpuMask = 0;
     std::string label = "home";
     std::string raw = "";
 
@@ -105,16 +116,26 @@ struct Config {
             else if (k == "paced") c.paced = (v == "1" || v == "true");
             else if (k == "renderNice") c.renderNice = atoi(v.c_str());
             else if (k == "joints") c.joints = (v == "1" || v == "true");
+            else if (k == "bench") c.bench = (v == "1" || v == "true");
+            else if (k == "control") c.controlEnabled = !(v == "0" || v == "false");
+            else if (k == "input") c.inputEnabled = !(v == "0" || v == "false");
+            else if (k == "controlHz") c.controlHz = std::max(1, atoi(v.c_str()));
+            else if (k == "inputHz") c.inputHz = std::max(1, atoi(v.c_str()));
+            else if (k == "comm") c.comm = !(v == "0" || v == "false");
+            else if (k == "jointHz") c.jointHz = std::max(0, atoi(v.c_str()));
+            else if (k == "jointDropEvery") c.jointDropEvery = std::max(0, atoi(v.c_str()));
+            else if (k == "renderCpuMask") c.renderCpuMask = strtoul(v.c_str(), nullptr, 0);
             else if (k == "label") c.label = v;
         }
         return c;
     }
     std::string describe() const {
         char b[512];
-        snprintf(b, sizeof(b), "scene=%s mesh=%s shadow=%s bg=%s scale=%.2f homeRes=%d msaa=%d fps=%d paced=%d shadowSize=%d autodrag=%d ubo=%d face=%d route=%d skin=%s fxaa=%d renderNice=%d joints=%d label=%s",
+        snprintf(b, sizeof(b), "scene=%s mesh=%s shadow=%s bg=%s scale=%.2f homeRes=%d msaa=%d fps=%d paced=%d shadowSize=%d autodrag=%d ubo=%d face=%d route=%d skin=%s fxaa=%d renderNice=%d joints=%d bench=%d control=%d controlHz=%d input=%d inputHz=%d comm=%d jointHz=%d jointDropEvery=%d renderCpuMask=0x%lx label=%s",
                  scene.c_str(), mesh.c_str(), shadow.c_str(), bg.c_str(), scale, homeRes, msaa, fps, paced ? 1 : 0, shadowSize,
                  autoDrag ? 1 : 0, ubo ? 1 : 0, showFace ? 1 : 0, route ? 1 : 0, skinGpu ? "gpu" : "cpu",
-                 fxaa ? 1 : 0, renderNice, joints ? 1 : 0, label.c_str());
+                 fxaa ? 1 : 0, renderNice, joints ? 1 : 0, bench ? 1 : 0, controlEnabled ? 1 : 0, controlHz,
+                 inputEnabled ? 1 : 0, inputHz, comm ? 1 : 0, jointHz, jointDropEvery, renderCpuMask, label.c_str());
         return b;
     }
 };
@@ -846,21 +867,60 @@ static double percentile(const std::vector<double>& v, double p) {
     return v[i];
 }
 
+static std::vector<double> sortedCopy(std::vector<double> v) { std::sort(v.begin(), v.end()); return v; }
+static double avgOf(const std::vector<double>& v) {
+    if (v.empty()) return 0;
+    double s = 0; for (double x : v) s += x; return s / v.size();
+}
+struct Summary {
+    int n = 0; double avgMs = 0, p50 = 0, p90 = 0, p95 = 0, p99 = 0, max = 0, fpsByInt = 0;
+    int gt33 = 0, gt25 = 0, gt20 = 0;
+};
+static Summary summarize(const std::vector<double>& raw) {
+    Summary s; s.n = (int)raw.size();
+    if (raw.empty()) return s;
+    std::vector<double> v = sortedCopy(raw);
+    s.avgMs = avgOf(raw);
+    s.fpsByInt = s.avgMs > 0 ? 1000.0 / s.avgMs : 0;
+    s.p50 = percentile(v, 0.5); s.p90 = percentile(v, 0.9); s.p95 = percentile(v, 0.95);
+    s.p99 = percentile(v, 0.99); s.max = v.back();
+    for (double x : raw) { if (x > 33.333) s.gt33++; if (x > 25) s.gt25++; if (x > 20) s.gt20++; }
+    return s;
+}
+
 struct Stats {
     std::mutex mu;
     uint32_t totalFrames = 0;
     int64_t firstFrameNs = 0, lastFrameNs = 0;
     double lastIntervalMs = 0;
     double lastGaitMs = 0;
+    double lastDisplayIntervalMs = 0;
+    double lastCpuMs = 0;
     int burstFrames = 0;
     int64_t burstFirstNs = 0, burstLastNs = 0;
     double burstIntervals[1024];
     int burstIntervalCount = 0;
 
+    // sampling (load test windows)
+    bool active = false;
+    int64_t startNs = 0;
+    int64_t lastPresentNs = 0, lastDisplayNs = 0;
+    int sampleFrames = 0, displayFrames = 0;
+    int64_t pendingInputEventNs = 0;
+    std::string label;
+    std::vector<double> frameMs, displayFrameMs, gaitMs, cpuMs, inputLatMs;
+
     void reset() {
         std::lock_guard<std::mutex> g(mu);
         totalFrames = 0; firstFrameNs = 0; lastFrameNs = 0; lastIntervalMs = 0; lastGaitMs = 0;
+        lastDisplayIntervalMs = 0; lastCpuMs = 0;
         burstFrames = 0; burstFirstNs = 0; burstLastNs = 0; burstIntervalCount = 0;
+    }
+    void startSampling(const std::string& lbl) {
+        std::lock_guard<std::mutex> g(mu);
+        active = true; startNs = nowNs(); lastPresentNs = 0; lastDisplayNs = 0;
+        frameMs.clear(); displayFrameMs.clear(); gaitMs.clear(); cpuMs.clear(); inputLatMs.clear();
+        pendingInputEventNs = 0; label = lbl; sampleFrames = 0; displayFrames = 0;
     }
     void recordPresent(int64_t presentNs) {
         gPresentCounter.fetch_add(1, std::memory_order_relaxed);
@@ -874,8 +934,39 @@ struct Stats {
             burstIntervals[burstIntervalCount++] = (presentNs - burstLastNs) / 1e6;
         burstLastNs = presentNs;
         burstFrames++;
+        if (active) {
+            sampleFrames++;
+            if (lastPresentNs != 0) frameMs.push_back((presentNs - lastPresentNs) / 1e6);
+            lastPresentNs = presentNs;
+            if (pendingInputEventNs > 0) {
+                inputLatMs.push_back((presentNs - pendingInputEventNs) / 1e6);
+                pendingInputEventNs = 0;
+            }
+        }
     }
-    void recordGait(double ms) { std::lock_guard<std::mutex> g(mu); lastGaitMs = ms; }
+    void recordDisplayPresent(int64_t presentNs) {
+        std::lock_guard<std::mutex> g(mu);
+        bool hadPrev = lastDisplayNs != 0;
+        if (hadPrev) lastDisplayIntervalMs = (presentNs - lastDisplayNs) / 1e6;
+        lastDisplayNs = presentNs;
+        if (!active) return;
+        displayFrames++;
+        if (hadPrev) displayFrameMs.push_back(lastDisplayIntervalMs);
+    }
+    void recordGait(double ms) {
+        std::lock_guard<std::mutex> g(mu);
+        lastGaitMs = ms;
+        if (active) gaitMs.push_back(ms);
+    }
+    void recordCpu(double ms) {
+        std::lock_guard<std::mutex> g(mu);
+        lastCpuMs = ms;
+        if (active) cpuMs.push_back(ms);
+    }
+    void setInputEvent(int64_t ns) {
+        std::lock_guard<std::mutex> g(mu);
+        if (active && ns > 0) pendingInputEventNs = ns;
+    }
 
     BurstSummary summarizeBurstLocked() const {
         BurstSummary out;
@@ -910,12 +1001,210 @@ struct Stats {
         std::lock_guard<std::mutex> g(mu);
         return summarizeBurstLocked();
     }
-    void snapshot(uint32_t& framesOut, double& lastIntervalMsOut, double& lastGaitMsOut, BurstSummary& burstOut) {
+    void snapshot(uint32_t& framesOut, double& lastIntervalMsOut, double& lastGaitMsOut,
+                  double& lastDisplayMsOut, double& lastCpuMsOut, BurstSummary& burstOut) {
         std::lock_guard<std::mutex> g(mu);
         framesOut = totalFrames;
         lastIntervalMsOut = lastIntervalMs;
         lastGaitMsOut = lastGaitMs;
+        lastDisplayMsOut = lastDisplayIntervalMs;
+        lastCpuMsOut = lastCpuMs;
         burstOut = summarizeBurstLocked();
+    }
+    struct SampleResult {
+        int frames = 0, displayFrames = 0;
+        double wallMs = 0, fpsWall = 0;
+        Summary frame, display, gait, cpu, inputLat;
+        std::string label;
+    };
+    SampleResult takeSample(bool keepActive) {
+        std::lock_guard<std::mutex> g(mu);
+        SampleResult r;
+        int64_t stopNs = nowNs();
+        r.frames = sampleFrames; r.displayFrames = displayFrames;
+        r.wallMs = (stopNs - startNs) / 1e6;
+        r.fpsWall = r.wallMs > 0 ? sampleFrames * 1000.0 / r.wallMs : 0;
+        r.frame = summarize(frameMs);
+        r.display = summarize(displayFrameMs);
+        r.gait = summarize(gaitMs);
+        r.cpu = summarize(cpuMs);
+        r.inputLat = summarize(inputLatMs);
+        r.label = label;
+        frameMs.clear(); displayFrameMs.clear(); gaitMs.clear(); cpuMs.clear(); inputLatMs.clear();
+        sampleFrames = 0; displayFrames = 0; pendingInputEventNs = 0;
+        active = keepActive;
+        startNs = keepActive ? nowNs() : 0;
+        lastPresentNs = 0; lastDisplayNs = 0;
+        return r;
+    }
+};
+
+// 200Hz input sampling + 50Hz control loop + simulated loopback uplink (hidden load test).
+struct ControlLoop {
+    struct InputSample { int64_t timeNs = 0; float x = 0, y = 0, yaw = 0; uint32_t seq = 0; };
+    std::mutex inputMu;
+    InputSample latestInput;
+    std::mutex statMu;
+    bool sampling = false;
+    bool hasPrevCtrl = false, hasPrevInput = false;
+    int64_t prevCtrlWake = 0, prevInputWake = 0;
+    std::vector<double> ctrlIntervals;
+    std::vector<double> ctrlLateness;
+    std::vector<double> inputIntervals;
+    std::vector<double> inputToPacket;
+    int missed1 = 0, missed2 = 0, over20 = 0, consec = 0, consecMax = 0;
+    int inputMissed2 = 0;
+    uint32_t controlSeq = 0;
+    uint32_t inputSeq = 0;
+    CommUdp comm;
+    bool commEnabled = false;
+    bool inputEnabled = true;
+    bool controlEnabled = true;
+    int controlHz = 50;
+    int inputHz = 200;
+    std::thread inputTh, ctrlTh;
+    std::atomic<bool> running{false};
+    std::atomic<double> liveCtrlIntervalMs{0};
+    std::atomic<double> liveCtrlLateMs{0};
+    std::atomic<double> liveInputIntervalMs{0};
+    std::atomic<double> liveInputToPacketMs{0};
+
+    void startThread(bool enableControl, bool enableInput, bool enableComm,
+                     int ctrlHz = 50, int inHz = 200) {
+        controlEnabled = enableControl;
+        inputEnabled = enableInput;
+        commEnabled = enableComm;
+        controlHz = ctrlHz > 0 ? ctrlHz : 50;
+        inputHz = inHz > 0 ? inHz : 200;
+        if (!controlEnabled && !inputEnabled) return;
+        running = true;
+        if (commEnabled && controlEnabled) comm.start();
+        if (inputEnabled) inputTh = std::thread([this]() { inputLoop(); });
+        if (controlEnabled) ctrlTh = std::thread([this]() { ctrlLoop(); });
+    }
+    void stopThread() {
+        running = false;
+        if (inputTh.joinable()) inputTh.join();
+        if (ctrlTh.joinable()) ctrlTh.join();
+        if (commEnabled) comm.stop();
+    }
+
+    void inputLoop() {
+        setThreadNice("input200", 0);
+        int64_t periodNs = 1000000000LL / std::max(1, inputHz);
+        int64_t nextNs = monoNs();
+        while (running.load()) {
+            nextNs += periodNs;
+            struct timespec ts;
+            ts.tv_sec = nextNs / 1000000000LL;
+            ts.tv_nsec = nextNs % 1000000000LL;
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+            int64_t wake = monoNs();
+            double sec = wake / 1e9;
+            float x = 0.18f + 0.002f * (float)std::sin(sec * 1.7);
+            float y = 0.72f + 0.002f * (float)std::sin(sec * 1.3);
+            float yaw = -1.0f;
+            {
+                std::lock_guard<std::mutex> g(inputMu);
+                latestInput.timeNs = wake;
+                latestInput.x = x; latestInput.y = y; latestInput.yaw = yaw;
+                latestInput.seq = ++inputSeq;
+            }
+            std::lock_guard<std::mutex> g(statMu);
+            if (sampling) {
+                if (hasPrevInput) {
+                    double iv = (wake - prevInputWake) / 1e6;
+                    inputIntervals.push_back(iv);
+                    liveInputIntervalMs.store(iv);
+                    if (iv > 7.0) inputMissed2++;
+                }
+                prevInputWake = wake;
+                hasPrevInput = true;
+            }
+        }
+    }
+
+    void ctrlLoop() {
+        setThreadNice("ctrl50", 0);
+        int64_t periodNs = 1000000000LL / std::max(1, controlHz);
+        int64_t nextNs = monoNs();
+        while (running.load()) {
+            nextNs += periodNs;
+            struct timespec ts;
+            ts.tv_sec = nextNs / 1000000000LL;
+            ts.tv_nsec = nextNs % 1000000000LL;
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+            int64_t deadline = nextNs;
+            int64_t wake = monoNs();
+            InputSample in;
+            {
+                std::lock_guard<std::mutex> g(inputMu);
+                in = latestInput;
+            }
+            int64_t packetTime = monoNs();
+            double inpLat = in.timeNs > 0 ? (packetTime - in.timeNs) / 1e6 : 0.0;
+            busyMicros(150);
+            int64_t pktTs = monoNs();
+            if (commEnabled) comm.sendControl(controlSeq++, pktTs, in.x, in.y, in.yaw);
+            double latenessMs = (wake - deadline) / 1e6;
+            double intervalMs = hasPrevCtrl ? (wake - prevCtrlWake) / 1e6 : 0.0;
+            liveCtrlLateMs.store(latenessMs);
+            if (intervalMs > 0) liveCtrlIntervalMs.store(intervalMs);
+            if (inpLat > 0) liveInputToPacketMs.store(inpLat);
+            std::lock_guard<std::mutex> g(statMu);
+            if (sampling) {
+                if (latenessMs > 1.0) missed1++;
+                if (latenessMs > 2.0) missed2++;
+                if (hasPrevCtrl) {
+                    ctrlIntervals.push_back(intervalMs);
+                    ctrlLateness.push_back(latenessMs);
+                    if (intervalMs > 20.5) over20++;
+                    if (inpLat > 0) inputToPacket.push_back(inpLat);
+                }
+                if (latenessMs > 1.0) { consec++; if (consec > consecMax) consecMax = consec; } else consec = 0;
+                prevCtrlWake = wake;
+                hasPrevCtrl = true;
+            }
+        }
+    }
+
+    void start() {
+        {
+            std::lock_guard<std::mutex> g(statMu);
+            sampling = true;
+            hasPrevCtrl = hasPrevInput = false;
+            prevCtrlWake = prevInputWake = 0;
+            ctrlIntervals.clear(); ctrlLateness.clear(); inputIntervals.clear(); inputToPacket.clear();
+            missed1 = missed2 = over20 = consec = consecMax = inputMissed2 = 0;
+            controlSeq = 0;
+        }
+        if (commEnabled) comm.resetSampling();
+    }
+
+    void snapshotAndContinue(bool keepActive) {
+        std::vector<double> ci, cl, ii, ip;
+        int m1, m2, o20, cmax, im2;
+        {
+            std::lock_guard<std::mutex> g(statMu);
+            sampling = keepActive;
+            ci = ctrlIntervals; cl = ctrlLateness; ii = inputIntervals; ip = inputToPacket;
+            m1 = missed1; m2 = missed2; o20 = over20; cmax = consecMax; im2 = inputMissed2;
+            ctrlIntervals.clear(); ctrlLateness.clear(); inputIntervals.clear(); inputToPacket.clear();
+        }
+        Summary s = summarize(ci);
+        Summary cs = summarize(cl);
+        Summary is = summarize(ii);
+        Summary ps = summarize(ip);
+        CommStatsSnapshot cm;
+        if (commEnabled) cm = comm.snapshotAndStop();
+        LOGI("CTRL {\"n\":%d,\"avgMs\":%.3f,\"avgHz\":%.2f,\"p50\":%.3f,\"p90\":%.3f,\"p95\":%.3f,\"p99\":%.3f,\"max\":%.3f,\"lateP50\":%.3f,\"lateP95\":%.3f,\"lateP99\":%.3f,\"missedDeadline1ms\":%d,\"missedDeadline2ms\":%d,\"over20_5\":%d,\"consecutiveMax\":%d,\"inputN\":%d,\"inputAvgMs\":%.3f,\"inputP95\":%.3f,\"inputP99\":%.3f,\"inputMax\":%.3f,\"inputMissed2ms\":%d,\"inputToPacketN\":%d,\"inputToPacketP50\":%.3f,\"inputToPacketP95\":%.3f,\"inputToPacketP99\":%.3f,\"commEnabled\":%d,\"commTx\":%u,\"commRx\":%u,\"commLoss\":%u,\"commBad\":%u,\"commFail\":%u,\"commRttAvgMs\":%.3f,\"commRttP95Ms\":%.3f,\"commRttP99Ms\":%.3f,\"commDecodeAvgUs\":%.3f,\"commDecodeP99Us\":%.3f}",
+             s.n, s.avgMs, s.avgMs > 0 ? 1000.0 / s.avgMs : 0, s.p50, s.p90, percentile(sortedCopy(ci), 0.95), s.p99, s.max,
+             cs.p50, percentile(sortedCopy(cl), 0.95), cs.p99, m1, m2, o20, cmax,
+             is.n, is.avgMs, percentile(sortedCopy(ii), 0.95), is.p99, is.max, im2,
+             ps.n, ps.p50, percentile(sortedCopy(ip), 0.95), ps.p99,
+             commEnabled ? 1 : 0, cm.tx, cm.rx, cm.loss, cm.bad, cm.fail, cm.rttAvgMs, cm.rttP95Ms, cm.rttP99Ms,
+             cm.decodeAvgUs, cm.decodeP99Us);
+        if (keepActive) start();
     }
 };
 
@@ -944,8 +1233,11 @@ public:
     AAssetManager* assetMgr = nullptr;
     ANativeWindow* window = nullptr;
     Stats stats;
+    ControlLoop ctrl;
+    JointStream joint;
     JointRing jointRing;
     std::atomic<int> sceneState{0};
+    std::atomic<bool> benchSampling{false};
 
     int screenW = 0, screenH = 0;
 
@@ -1022,6 +1314,10 @@ public:
 
     void start() {
         running = true;
+        if (cfg.bench) {
+            ctrl.startThread(cfg.controlEnabled, cfg.inputEnabled, cfg.comm, cfg.controlHz, cfg.inputHz);
+            if (cfg.jointHz > 0) joint.start(cfg.jointHz, cfg.jointDropEvery);
+        }
         renderThread = std::thread([this]() { threadMain(); });
     }
     void notifyVsync() {
@@ -1033,7 +1329,57 @@ public:
         { std::lock_guard<std::mutex> g(viewMu); viewCv.notify_all(); }
         { std::lock_guard<std::mutex> g(vsyncMu); vsyncCv.notify_all(); }
         if (renderThread.joinable()) renderThread.join();
+        if (cfg.bench) {
+            ctrl.stopThread();
+            joint.stop();
+        }
         if (window) { ANativeWindow_release(window); window = nullptr; }
+    }
+
+    void logSnapshot(bool keepActive) {
+        Stats::SampleResult sr = stats.takeSample(keepActive);
+        LOGI("STATS {\"label\":\"%s\",\"scene\":\"%s\",\"frames\":%d,\"intervals\":%d,\"wallMs\":%.1f,\"fpsByWall\":%.2f,\"fpsByInterval\":%.2f,\"avgMs\":%.3f,\"p50\":%.3f,\"p90\":%.3f,\"p99\":%.3f,\"max\":%.3f,\"over20\":%d,\"over25\":%d,\"over33\":%d,\"displayN\":%d,\"displayFps\":%.2f,\"displayAvgMs\":%.3f,\"displayP50\":%.3f,\"displayP90\":%.3f,\"displayP95\":%.3f,\"displayP99\":%.3f,\"displayMax\":%.3f,\"displayOver33\":%d,\"gaitAvgMs\":%.4f,\"gaitP99\":%.4f,\"cpuAvgMs\":%.3f,\"cpuP99\":%.3f,\"inputLatN\":%d,\"inputLatP50\":%.2f,\"inputLatP90\":%.2f,\"config\":\"%s\"}",
+             sr.label.c_str(), cfg.scene.c_str(), sr.frames, sr.frame.n, sr.wallMs, sr.fpsWall, sr.frame.fpsByInt,
+             sr.frame.avgMs, sr.frame.p50, sr.frame.p90, sr.frame.p99, sr.frame.max, sr.frame.gt20, sr.frame.gt25, sr.frame.gt33,
+             sr.display.n, sr.display.fpsByInt, sr.display.avgMs, sr.display.p50, sr.display.p90,
+             sr.display.p95, sr.display.p99, sr.display.max, sr.display.gt33,
+             sr.gait.avgMs, sr.gait.p99, sr.cpu.avgMs, sr.cpu.p99, sr.inputLat.n, sr.inputLat.p50, sr.inputLat.p90,
+             cfg.describe().c_str());
+        if (cfg.bench && cfg.jointHz > 0) {
+            JointStats js = joint.snapshotAndStop();
+            LOGI("JOINT {\"hz\":%.0f,\"rx\":%u,\"rxFps\":%.2f,\"seqGaps\":%u,\"outOfOrder\":%u,\"expired\":%u,\"bad\":%u,\"rxLatAvgMs\":%.3f,\"rxLatP95Ms\":%.3f,\"rxLatP99Ms\":%.3f,\"decodeAvgUs\":%.3f,\"decodeP99Us\":%.3f,\"renderAvgUs\":%.3f,\"renderP99Us\":%.3f}",
+                 js.hz, js.rxFrames, js.rxWallMs > 0 ? js.rxFrames * 1000.0 / js.rxWallMs : 0, js.seqGaps, js.outOfOrder, js.expired, js.bad,
+                 js.rxLatAvgMs, js.rxLatP95Ms, js.rxLatP99Ms, js.decodeAvgUs, js.decodeP99Us, js.renderAvgUs, js.renderP99Us);
+            if (keepActive) joint.resetSampling();
+        }
+        if (cfg.bench) ctrl.snapshotAndContinue(keepActive);
+        benchSampling.store(keepActive);
+    }
+
+    void command(const std::string& c) {
+        if (c == "start") {
+            stats.takeBurst();
+            stats.startSampling(cfg.label.empty() ? cfg.scene : cfg.label);
+            if (cfg.bench) ctrl.start();
+            if (cfg.bench && cfg.jointHz > 0) joint.resetSampling();
+            benchSampling.store(true);
+            LOGI("START %s", cfg.describe().c_str());
+        } else if (c == "stop") {
+            logSnapshot(false);
+        } else if (c == "snapshot") {
+            logSnapshot(benchSampling.load());
+        } else if (c == "pause") {
+            paused.store(true);
+            LOGI("CMD pause");
+        } else if (c == "resume") {
+            paused.store(false);
+            stats.takeBurst();
+            LOGI("CMD resume");
+        } else if (c == "reset") {
+            LOGI("CMD reset");
+        } else {
+            LOGI("CMD unknown %s", c.c_str());
+        }
     }
 
     void homeSetView(double yaw, double pitch, double zoom, double pan, int64_t eventNs) {
@@ -1136,7 +1482,7 @@ public:
             EGLnsecsANDROID val = 0;
             EGLBoolean ok = pGetFrameTimestamps(eglDisplay, eglSurface, it->id, 1, &attr, &val);
             if (ok && val >= 0) {
-                (void)val;
+                stats.recordDisplayPresent((int64_t)val);
                 it = pendingTs.erase(it);
             } else if (now - it->swapNs > 2000000000LL) {
                 it = pendingTs.erase(it);
@@ -1530,7 +1876,12 @@ public:
         }
         double gaitMs = (nowNs() - t0) / 1e6;
         stats.recordGait(gaitMs);
-        if (cfg.joints) {
+        if (cfg.bench && cfg.jointHz > 0) {
+            int64_t tj = nowNs();
+            float offs[25][3];
+            if (joint.getOffsets(tj, offs)) gait.applyTelemetry(offs);
+            joint.recordRenderUs((nowNs() - tj) / 1e3);
+        } else if (cfg.joints) {
             float offs[25][3];
             if (jointRing.latest(offs, nullptr)) gait.applyTelemetry(offs);
         }
@@ -1870,6 +2221,7 @@ public:
 
     void threadMain() {
         setThreadNice("render3d", cfg.renderNice);
+        setThreadAffinity("render3d", cfg.renderCpuMask);
         if (!initEGL()) { setStageStatus(2, "initEGL failed"); LOGE("initEGL failed"); return; }
         if (!initGL()) { setStageStatus(2, "initGL failed"); LOGE("initGL failed"); cleanupEGL(); return; }
         if (cfg.scene == "t14") gait.rest(pose);
@@ -1904,8 +2256,8 @@ public:
                                     BurstSummary bs = stats.takeBurst();
                                     LOGI("STAGE_BURST scene=%s frames=%d fps=%.2f avgMs=%.3f p99Ms=%.3f maxMs=%.3f over33=%d durationMs=%.1f",
                                          cfg.scene.c_str(), bs.frames, bs.fps, bs.avgMs, bs.p99Ms, bs.maxMs, bs.over33, bs.durationMs);
-                                    uint32_t total = 0; double li = 0, lg = 0; BurstSummary b2;
-                                    stats.snapshot(total, li, lg, b2);
+                                    uint32_t total = 0; double li = 0, lg = 0, ld = 0, lc = 0; BurstSummary b2;
+                                    stats.snapshot(total, li, lg, ld, lc, b2);
                                     LOGI("STAGE_IDLE scene=%s frames=0 idleMs=1000 totalFrames=%u", cfg.scene.c_str(), total);
                                     idleLogged = true;
                                 }
@@ -1937,9 +2289,12 @@ public:
                     }
                 }
                 idleLogged = false;
+                int64_t frameStart = nowNs();
                 beginGpuQuery(lastIntervalMs);
                 renderHome();
                 endGpuQuery();
+                int64_t renderDone = nowNs();
+                stats.recordCpu((renderDone - frameStart) / 1e6);
                 beginFrameTs();
                 eglSwapBuffers(eglDisplay, eglSurface);
                 int64_t present = nowNs();
@@ -1967,9 +2322,12 @@ public:
                 double now = nowMs();
                 double dt = std::min(0.05, std::max(0.0, (now - lastFrameTime) / 1000.0));
                 lastFrameTime = now;
+                int64_t frameStart = nowNs();
                 beginGpuQuery(lastIntervalMs);
                 renderT14(dt);
                 endGpuQuery();
+                int64_t renderDone = nowNs();
+                stats.recordCpu((renderDone - frameStart) / 1e6);
                 beginFrameTs();
                 eglSwapBuffers(eglDisplay, eglSurface);
                 int64_t present = nowNs();
@@ -1994,6 +2352,46 @@ public:
 // ---------------------------------------------------------------------------
 static std::mutex gMu;
 static Renderer* gRenderer = nullptr;
+static std::string gGpuInfo;
+
+static std::string probeGpuInfoOffscreen() {
+    EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (d == EGL_NO_DISPLAY) return "";
+    EGLint maj = 0, min = 0;
+    if (!eglInitialize(d, &maj, &min)) return "";
+    EGLint cfgAttrs[] = {
+        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 0,
+        EGL_DEPTH_SIZE, 24, EGL_NONE
+    };
+    EGLConfig cfg = nullptr;
+    EGLint num = 0;
+    std::string out;
+    if (eglChooseConfig(d, cfgAttrs, &cfg, 1, &num) && num >= 1) {
+        EGLint ctxAttrs[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+        EGLContext ctx = eglCreateContext(d, cfg, EGL_NO_CONTEXT, ctxAttrs);
+        EGLint pbAttrs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+        EGLSurface surf = eglCreatePbufferSurface(d, cfg, pbAttrs);
+        if (ctx != EGL_NO_CONTEXT && surf != EGL_NO_SURFACE &&
+            eglMakeCurrent(d, surf, surf, ctx)) {
+            const char* vendor = (const char*)glGetString(GL_VENDOR);
+            const char* renderer = (const char*)glGetString(GL_RENDERER);
+            const char* version = (const char*)glGetString(GL_VERSION);
+            const char* sl = (const char*)glGetString(GL_SHADING_LANGUAGE_VERSION);
+            char b[384];
+            snprintf(b, sizeof(b), "vendor=%s;renderer=%s;version=%s;sl=%s",
+                     vendor ? vendor : "", renderer ? renderer : "",
+                     version ? version : "", sl ? sl : "");
+            out = b;
+            eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        }
+        if (surf != EGL_NO_SURFACE) eglDestroySurface(d, surf);
+        if (ctx != EGL_NO_CONTEXT) eglDestroyContext(d, ctx);
+    }
+    eglTerminate(d);
+    return out;
+}
 
 static std::string jstr(JNIEnv* env, jstring s) {
     if (!s) return "";
@@ -2032,10 +2430,29 @@ Java_com_gamepad_controller_presentation_stage_NativeGlSceneHost_nativeStart(
     Config cfg = Config::parse(jstr(env, config));
     setStageStatus(0, "");
     LOGI("CONFIG %s", cfg.describe().c_str());
+    if (gGpuInfo.empty()) gGpuInfo = probeGpuInfoOffscreen();
     gPresentCounter.store(0, std::memory_order_relaxed);
     gRenderer = new Renderer(w, am, cfg);
     gRenderer->start();
     return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_gamepad_controller_presentation_stage_NativeGlSceneHost_nativeCommand(
+        JNIEnv* env, jclass, jstring cmd) {
+    std::string c = jstr(env, cmd);
+    std::lock_guard<std::mutex> g(gMu);
+    if (!gRenderer) { LOGE("command %s without renderer", c.c_str()); return JNI_FALSE; }
+    gRenderer->command(c);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gamepad_controller_presentation_stage_NativeGlSceneHost_nativeProbeGpu(
+        JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> g(gMu);
+    if (gGpuInfo.empty()) gGpuInfo = probeGpuInfoOffscreen();
+    return env->NewStringUTF(gGpuInfo.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -2119,17 +2536,23 @@ Java_com_gamepad_controller_presentation_stage_NativeGlSceneHost_nativeInfo(JNIE
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_gamepad_controller_presentation_stage_NativeGlSceneHost_nativeGetStatsJson(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> g(gMu);
-    char buf[1024];
+    char buf[2048];
     if (!gRenderer) {
-        snprintf(buf, sizeof(buf), "{\"scene\":\"\",\"targetFps\":0,\"frames\":0,\"lastIntervalMs\":0,\"burstFrames\":0,\"burstFps\":0,\"burstAvgMs\":0,\"burstP99Ms\":0,\"lastGaitMs\":0}");
+        snprintf(buf, sizeof(buf), "{\"scene\":\"\",\"targetFps\":0,\"frames\":0,\"lastIntervalMs\":0,\"burstFrames\":0,\"burstFps\":0,\"burstAvgMs\":0,\"burstP99Ms\":0,\"burstOver33\":0,\"lastGaitMs\":0,\"status\":0,\"error\":\"\",\"gpuPct\":-1,\"lastDisplayMs\":0,\"lastCpuMs\":0,\"jointHz\":0,\"jointRxHz\":0,\"jointDecodeAvgUs\":0,\"jointApplyAvgUs\":0,\"ctrlIntervalMs\":0,\"ctrlLateMs\":0,\"inputIntervalMs\":0,\"inputToPacketMs\":0,\"bench\":0,\"paused\":0}");
         return env->NewStringUTF(buf);
     }
-    uint32_t total = 0; double li = 0, lg = 0; BurstSummary bs;
-    gRenderer->stats.snapshot(total, li, lg, bs);
+    uint32_t total = 0; double li = 0, lg = 0, ld = 0, lc = 0; BurstSummary bs;
+    gRenderer->stats.snapshot(total, li, lg, ld, lc, bs);
     std::string err = jsonEscape(stageError());
+    int gpuPct = gGpuLoadPct.load(std::memory_order_relaxed);
     snprintf(buf, sizeof(buf),
-             "{\"scene\":\"%s\",\"targetFps\":%d,\"frames\":%u,\"lastIntervalMs\":%.3f,\"burstFrames\":%d,\"burstFps\":%.2f,\"burstAvgMs\":%.3f,\"burstP99Ms\":%.3f,\"burstOver33\":%d,\"lastGaitMs\":%.4f,\"status\":%d,\"error\":\"%s\"}",
+             "{\"scene\":\"%s\",\"targetFps\":%d,\"frames\":%u,\"lastIntervalMs\":%.3f,\"burstFrames\":%d,\"burstFps\":%.2f,\"burstAvgMs\":%.3f,\"burstP99Ms\":%.3f,\"burstOver33\":%d,\"lastGaitMs\":%.4f,\"status\":%d,\"error\":\"%s\",\"gpuPct\":%d,\"lastDisplayMs\":%.3f,\"lastCpuMs\":%.3f,\"jointHz\":%d,\"jointRxHz\":%.2f,\"jointDecodeAvgUs\":%.3f,\"jointApplyAvgUs\":%.3f,\"ctrlIntervalMs\":%.3f,\"ctrlLateMs\":%.3f,\"inputIntervalMs\":%.3f,\"inputToPacketMs\":%.3f,\"bench\":%d,\"paused\":%d}",
              gRenderer->cfg.scene.c_str(), gRenderer->cfg.fps, total, li,
-             bs.frames, bs.fps, bs.avgMs, bs.p99Ms, bs.over33, lg, stageStatus(), err.c_str());
+             bs.frames, bs.fps, bs.avgMs, bs.p99Ms, bs.over33, lg, stageStatus(), err.c_str(),
+             gpuPct, ld, lc, gRenderer->cfg.jointHz, gRenderer->joint.liveRxHz.load(),
+             gRenderer->joint.liveDecodeUs.load(), gRenderer->joint.liveRenderUs.load(),
+             gRenderer->ctrl.liveCtrlIntervalMs.load(), gRenderer->ctrl.liveCtrlLateMs.load(),
+             gRenderer->ctrl.liveInputIntervalMs.load(), gRenderer->ctrl.liveInputToPacketMs.load(),
+             gRenderer->cfg.bench ? 1 : 0, gRenderer->paused.load() ? 1 : 0);
     return env->NewStringUTF(buf);
 }

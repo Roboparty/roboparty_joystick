@@ -173,6 +173,13 @@ class NativeRobotStage(
         host.submitJointSnapshot(snapshot)
     }
 
+    override fun sendCommand(command: String): Boolean =
+        runCatching { host.sendCommand(command) }.getOrDefault(false)
+
+    override fun requestVsyncTick() {
+        runCatching { host.requestVsyncTick() }
+    }
+
     override fun refreshStats(): StageStats {
         val remote = runCatching { host.pollStats() }.getOrNull()
         val merged = if (remote == null) {
