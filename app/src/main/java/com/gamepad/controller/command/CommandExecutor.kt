@@ -283,7 +283,7 @@ class CommandExecutor @Inject constructor(
         if (args.positional.isNotEmpty()) {
             throw CommandBadArgs("多余参数: ${args.positional.joinToString(" ")}")
         }
-        return requireSession().inferenceStart(args.flag("policy") ?: "default")
+        return requireSession().inferenceStart(args.flag("policy") ?: "")
     }
 
     private fun input(rest: List<String>): CommandReply {

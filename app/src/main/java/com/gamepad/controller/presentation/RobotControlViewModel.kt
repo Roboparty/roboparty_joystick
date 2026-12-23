@@ -250,7 +250,7 @@ class RobotControlViewModel @Inject constructor(
                 return CommandReply.notReady("not connected; run: connect")
             }
             restartInference(policy)
-            return CommandReply.ok("requested policy=${policy.ifBlank { "default" }}; poll: status")
+            return CommandReply.ok("requested policy=${policy.ifBlank { "(robot default)" }}; poll: status")
         }
 
         override fun refreshAbout() {
@@ -1089,9 +1089,8 @@ class RobotControlViewModel @Inject constructor(
      * 内没有 RUNNING → 失败，交给用户再点一次。
      */
     private fun restartInference(policyOverride: String? = null) {
-        val policy = policyOverride?.takeIf { it.isNotBlank() }
-            ?: _uiState.value.inference?.policy?.takeIf { it.isNotBlank() }
-            ?: "default"
+        val policy = policyOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: _uiState.value.inference?.policy?.trim().orEmpty()
         val before = _uiState.value.inference?.startedAtMs ?: 0L
         restartBaseline = before
         // 先落 REQUESTED 再发命令：晚到的 RUNNING 不能被随后的赋值覆盖回请求态。
