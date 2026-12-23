@@ -22,14 +22,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -121,60 +124,120 @@ fun RpBanner(
     }
 }
 
-/** 主操作按钮（品牌蓝实心）。 */
+/** 主操作按钮（品牌蓝实心）；支持 loading 与前置图标/键帽，供各流程页复用。 */
 @Composable
 fun RpPrimaryButton(
     text: String,
     onClick: () -> Unit,
     metrics: RpLayoutMetrics,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    leadingIcon: ImageVector? = null,
+    keycap: String? = null,
+    heightDp: Float = metrics.buttonHeightDp
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
-    Box(
+    val active = enabled && !loading
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
         modifier = modifier
-            .height(metrics.buttonHeightDp.dp)
+            .height(heightDp.dp)
             .clip(shape)
-            .background(if (enabled) RpColors.Brand else RpColors.Control)
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = (metrics.contentPaddingDp * 1.4f).dp),
-        contentAlignment = Alignment.Center
+            .background(if (active) RpColors.Brand else RpColors.Control)
+            .clickable(enabled = active) { onClick() }
+            .alpha(if (enabled) 1f else 0.7f)
+            .padding(horizontal = (metrics.contentPaddingDp * 1.4f).dp)
     ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size((metrics.baseSp * 1.15f).dp),
+                color = Color.White,
+                strokeWidth = 2.dp
+            )
+            Spacer(Modifier.width((metrics.baseSp * 0.4f).dp))
+        } else {
+            if (keycap != null) {
+                RpKeycap(label = keycap, sizeDp = metrics.keycapSizeDp * 0.9f)
+                Spacer(Modifier.width((metrics.baseSp * 0.35f).dp))
+            }
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = if (active) Color.White else RpColors.TextMuted,
+                    modifier = Modifier.size(metrics.iconSizeDp.dp)
+                )
+                Spacer(Modifier.width((metrics.baseSp * 0.35f).dp))
+            }
+        }
         Text(
             text = text,
-            color = if (enabled) Color.White else RpColors.TextMuted,
-            fontSize = ((metrics.baseSp + 1f) * 1f).sp,
+            color = if (active) Color.White else RpColors.TextMuted,
+            fontSize = (metrics.baseSp + 1f).sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
-/** 次操作按钮（2dp 描边透明底）。 */
+/** 次操作按钮（2dp 描边透明底）；支持 loading 与前置键帽/图标。 */
 @Composable
 fun RpSecondaryButton(
     text: String,
     onClick: () -> Unit,
     metrics: RpLayoutMetrics,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    leadingIcon: ImageVector? = null,
+    keycap: String? = null,
+    heightDp: Float = metrics.buttonHeightDp
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
-    Box(
+    val active = enabled && !loading
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
         modifier = modifier
-            .height(metrics.buttonHeightDp.dp)
+            .height(heightDp.dp)
             .clip(shape)
-            .border(2.dp, if (enabled) RpColors.Edge else RpColors.Line, shape)
-            .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = (metrics.contentPaddingDp * 1.4f).dp),
-        contentAlignment = Alignment.Center
+            .border(2.dp, if (active) RpColors.Edge else RpColors.Line, shape)
+            .clickable(enabled = active) { onClick() }
+            .alpha(if (enabled) 1f else 0.55f)
+            .padding(horizontal = (metrics.contentPaddingDp * 1.4f).dp)
     ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size((metrics.baseSp * 1.15f).dp),
+                color = RpColors.BrandText,
+                strokeWidth = 2.dp
+            )
+            Spacer(Modifier.width((metrics.baseSp * 0.4f).dp))
+        } else {
+            if (keycap != null) {
+                RpKeycap(label = keycap, sizeDp = metrics.keycapSizeDp * 0.9f)
+                Spacer(Modifier.width((metrics.baseSp * 0.35f).dp))
+            }
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = if (active) RpColors.TextPrimary else RpColors.TextMuted,
+                    modifier = Modifier.size(metrics.iconSizeDp.dp)
+                )
+                Spacer(Modifier.width((metrics.baseSp * 0.35f).dp))
+            }
+        }
         Text(
             text = text,
-            color = if (enabled) RpColors.TextPrimary else RpColors.TextMuted,
+            color = if (active) RpColors.TextPrimary else RpColors.TextMuted,
             fontSize = (metrics.baseSp + 1f).sp,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

@@ -55,7 +55,6 @@ import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.presentation.RobotControlViewModel
 import com.gamepad.controller.presentation.components.rp.RpBanner
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
-import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
 import com.gamepad.controller.presentation.components.rp.RpStubPage
 import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
 import com.gamepad.controller.presentation.components.settings.navigation.NavGestureEvent
@@ -196,7 +195,7 @@ fun MainScreen(
     }
 
     BackHandler {
-        viewModel.dispatchSession(AppSessionEvent.Back, homeUi)
+        viewModel.handleBack(homeUi)
     }
 
     // 手柄插上时自动提示；条件解除就收起。用户关掉后不再自己弹回来，
@@ -236,7 +235,11 @@ fun MainScreen(
                     NavGestureEvent.Estop -> null
                 }
                 if (sessionEvent != null) {
-                    viewModel.dispatchSession(sessionEvent, currentHome)
+                    if (sessionEvent == AppSessionEvent.Back) {
+                        viewModel.handleBack(currentHome)
+                    } else {
+                        viewModel.dispatchSession(sessionEvent, currentHome)
+                    }
                 }
             }
         }
@@ -322,21 +325,11 @@ fun MainScreen(
                 metrics = metrics,
                 onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) }
             )
-            AppRoute.DISCOVER -> StubRoute(
-                title = "附近的机器人",
-                description = "设备搜索与配对将在后续版本提供；当前可使用已有地址连接能力。",
+            AppRoute.DISCOVER -> DeviceDiscoveryRoute(
+                viewModel = viewModel,
                 metrics = metrics,
-                onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) },
-                actionContent = {
-                    RpSecondaryButton(
-                        text = "使用 IP 地址连接",
-                        onClick = {
-                            viewModel.dispatchSession(AppSessionEvent.OpenConnectionDialog, homeUi)
-                        },
-                        metrics = metrics,
-                        modifier = Modifier.widthIn(max = 320.dp)
-                    )
-                }
+                stage = robotStage,
+                modifier = Modifier.fillMaxSize()
             )
             AppRoute.CONTROL -> StubRoute(
                 title = "控制工作台",

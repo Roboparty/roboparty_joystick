@@ -4,6 +4,7 @@
 package com.gamepad.controller.presentation
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -26,17 +27,30 @@ import com.gamepad.controller.data.model.enums.GamepadButton
 import com.gamepad.controller.data.model.packet.AxesState
 import com.gamepad.controller.data.model.packet.ControlPacket
 import com.gamepad.controller.data.network.GatewayLookup
+import com.gamepad.controller.data.network.WifiConnectRequest
+import com.gamepad.controller.data.network.WifiConnector
+import com.gamepad.controller.data.network.WifiFailureReason
+import com.gamepad.controller.data.network.WifiScanOutcome
 import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.data.service.WssControlChannel
 import com.gamepad.controller.data.settings.EndpointStore
+import com.gamepad.controller.data.settings.SavedApPasswordStore
 import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.domain.model.AboutState
+import com.gamepad.controller.domain.model.AppRoute
 import com.gamepad.controller.domain.model.AppSessionEvent
 import com.gamepad.controller.domain.model.AppSessionReducer
 import com.gamepad.controller.domain.model.AppSessionState
 import com.gamepad.controller.domain.model.ControlSnapshot
+import com.gamepad.controller.domain.model.DeviceDiscoveryReducer
+import com.gamepad.controller.domain.model.DiscoveryEffect
+import com.gamepad.controller.domain.model.DiscoveryEvent
+import com.gamepad.controller.domain.model.DiscoveryLink
+import com.gamepad.controller.domain.model.DiscoveryScanPhase
+import com.gamepad.controller.domain.model.DiscoveryScreen
+import com.gamepad.controller.domain.model.DiscoveryUiState
 import com.gamepad.controller.domain.model.FieldGroup
 import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.InputMerger
@@ -86,6 +100,7 @@ import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import roboparty.v1.Skill.SkillCatalog
 import roboparty.v1.Skill.SkillState
@@ -114,11 +129,16 @@ class RobotControlViewModel @Inject constructor(
     private val systemScreenTimeout: SystemScreenTimeout,
     private val endpoints: EndpointStore,
     private val gatewayLookup: GatewayLookup,
-    private val commandBus: CommandBus
+    private val commandBus: CommandBus,
+    private val wifiConnector: WifiConnector,
+    private val savedApPasswords: SavedApPasswordStore
 ) : ViewModel() {
 
     companion object {
         private const val TAG = "RobotControlVM"
+        private const val DISCOVERY_SCAN_TIMEOUT_SECONDS = 10
+        private const val AP_CONNECT_TIMEOUT_SECONDS = 20
+        private const val AP_NETWORK_BIND_SETTLE_MS = 800L
         private const val RECONNECT_BASE_MS = 1_000L
         private const val RECONNECT_MAX_MS = 30_000L
         private const val RECONNECT_MAX_SHIFT = 5  // 1s<<5 = 32s，已超上限，仅防溢出
@@ -145,6 +165,188 @@ class RobotControlViewModel @Inject constructor(
 
     fun dispatchSession(event: AppSessionEvent, homeUi: HomeUiModel? = null) {
         _sessionState.update { AppSessionReducer.reduce(it, event, homeUi) }
+    }
+
+    /** 统一返回：T-02 搜索页先处理 AP 密码页返回/连接中拦截，再退回会话路由。 */
+    fun handleBack(homeUi: HomeUiModel? = null) {
+        if (_sessionState.value.route == AppRoute.DISCOVER && handleDiscoveryBack()) return
+        dispatchSession(AppSessionEvent.Back, homeUi)
+    }
+
+    // ==================== T-02 设备搜索 / T-03a AP 密码 ====================
+
+    private val _discoveryState = MutableStateFlow(DiscoveryUiState())
+    val discoveryState: StateFlow<DiscoveryUiState> = _discoveryState.asStateFlow()
+
+    /** 进入 T-02 页时重置一次搜索状态；Wi-Fi 能力按真实设备声明。 */
+    fun prepareDiscovery() {
+        discoveryScanJob?.cancel()
+        discoveryScanJob = null
+        val wifiSupported = appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)
+        applyDiscovery(DiscoveryEvent.Reset(apSupported = wifiSupported))
+    }
+
+    /** 离开 T-02/T-03a 路由时停止扫描并清掉本次搜索/密码内存状态。 */
+    fun leaveDiscovery() {
+        discoveryScanJob?.cancel()
+        discoveryScanJob = null
+        val supported = _discoveryState.value.apSupported
+        _discoveryState.value = DiscoveryUiState(apSupported = supported)
+    }
+
+    fun startDiscoveryScan() {
+        val current = _discoveryState.value
+        if (!current.apSupported || current.screen != DiscoveryScreen.LIST || current.busyConnecting) {
+            applyDiscovery(DiscoveryEvent.StartScan)
+            return
+        }
+        applyDiscovery(DiscoveryEvent.StartScan)
+        if (!_discoveryState.value.apSupported ||
+            _discoveryState.value.scanPhase != DiscoveryScanPhase.SCANNING
+        ) {
+            return
+        }
+        discoveryScanJob?.cancel()
+        discoveryScanJob = viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                wifiConnector.scan(DISCOVERY_SCAN_TIMEOUT_SECONDS)
+            }
+            if (!isActive) return@launch
+            val event = when (outcome) {
+                is WifiScanOutcome.Scanned -> DiscoveryEvent.ScanFinished(
+                    networks = outcome.networks,
+                    savedSsids = savedApPasswords.savedSsids()
+                )
+                is WifiScanOutcome.Failed -> DiscoveryEvent.ScanFailed(outcome.reason, outcome.detail)
+            }
+            applyDiscovery(event)
+        }
+    }
+
+    fun onDiscoveryPermissionDenied() {
+        discoveryScanJob?.cancel()
+        discoveryScanJob = null
+        applyDiscovery(
+            DiscoveryEvent.ScanFailed(
+                WifiFailureReason.PERMISSION_DENIED,
+                "未获得 Wi-Fi 扫描/连接所需权限"
+            )
+        )
+    }
+
+    fun onDiscoverCardClick(ssid: String) {
+        applyDiscovery(DiscoveryEvent.CardClick(ssid))
+    }
+
+    fun onDiscoverLinkSelect(link: DiscoveryLink) {
+        applyDiscovery(DiscoveryEvent.SelectLink(link))
+    }
+
+    fun onDiscoverConnect(ssid: String) {
+        val saved = savedApPasswords.passwordFor(ssid)
+        applyDiscovery(
+            DiscoveryEvent.ConnectClick(
+                ssid = ssid,
+                savedPassword = saved,
+                robotConnected = _uiState.value.isConnected
+            )
+        )
+    }
+
+    fun onDiscoverRetry() {
+        val ssid = _discoveryState.value.connectErrorSsid ?: _discoveryState.value.expandedSsid ?: return
+        val saved = savedApPasswords.passwordFor(ssid)
+        applyDiscovery(
+            DiscoveryEvent.RetryConnect(
+                savedPassword = saved,
+                robotConnected = _uiState.value.isConnected
+            )
+        )
+    }
+
+    fun onApPasswordChanged(value: String) {
+        applyDiscovery(DiscoveryEvent.PasswordChanged(value))
+    }
+
+    fun onApPasswordVisibilityToggle() {
+        applyDiscovery(DiscoveryEvent.TogglePasswordVisibility)
+    }
+
+    fun onApRememberChanged(checked: Boolean) {
+        applyDiscovery(DiscoveryEvent.RememberPasswordChanged(checked))
+    }
+
+    fun onApPasswordSubmit() {
+        applyDiscovery(DiscoveryEvent.SubmitPassword)
+    }
+
+    fun onApPasswordCancel() {
+        applyDiscovery(DiscoveryEvent.CancelPassword)
+    }
+
+    /** T-02/T-03a 返回：AP 密码页回列表，连接中拦截；列表页返回 false 交给会话路由回首页。 */
+    fun handleDiscoveryBack(): Boolean {
+        val current = _discoveryState.value
+        return when {
+            current.screen == DiscoveryScreen.AP_PASSWORD -> {
+                if (current.passwordConnecting) true
+                else {
+                    applyDiscovery(DiscoveryEvent.CancelPassword)
+                    true
+                }
+            }
+            current.connectingSsid != null -> true
+            else -> false
+        }
+    }
+
+    private fun applyDiscovery(event: DiscoveryEvent) {
+        val transition = DeviceDiscoveryReducer.reduce(_discoveryState.value, event)
+        _discoveryState.value = transition.state
+        transition.effects.forEach { handleDiscoveryEffect(it) }
+    }
+
+    private fun handleDiscoveryEffect(effect: DiscoveryEffect) {
+        when (effect) {
+            is DiscoveryEffect.LaunchApConnect -> startApConnect(effect)
+            is DiscoveryEffect.PersistPassword -> savedApPasswords.remember(effect.ssid, effect.password)
+            is DiscoveryEffect.ForgetPassword -> savedApPasswords.forget(effect.ssid)
+            DiscoveryEffect.FocusPassword -> Unit // UI 通过 passwordFocusRequest 触发聚焦并全选
+            DiscoveryEffect.ProceedAfterLinkEstablished -> {
+                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
+                // AP 关联成功后 ConnectivityManager 绑定进程网络需要一点时间；
+                // 立刻探测会撞上 ENONET，先展示连接中再发起控制通道连接。
+                _uiState.update {
+                    it.copy(connectionStatus = ConnectionStatus.CONNECTING, connectionError = null)
+                }
+                viewModelScope.launch {
+                    delay(AP_NETWORK_BIND_SETTLE_MS)
+                    if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTING) return@launch
+                    connectRobot()
+                }
+            }
+        }
+    }
+
+    private fun startApConnect(effect: DiscoveryEffect.LaunchApConnect) {
+        apConnectJob?.cancel()
+        apConnectJob = viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                wifiConnector.connect(
+                    WifiConnectRequest(
+                        ssid = effect.ssid,
+                        password = effect.password.ifBlank { null },
+                        timeoutSeconds = AP_CONNECT_TIMEOUT_SECONDS
+                    )
+                )
+            }
+            val transition = DeviceDiscoveryReducer.reduce(
+                _discoveryState.value,
+                DiscoveryEvent.ApConnectResult(effect.ssid, outcome)
+            )
+            _discoveryState.value = transition.state
+            transition.effects.forEach { handleDiscoveryEffect(it) }
+        }
     }
 
     private fun UiState.withScreenTimeout(): UiState = copy(
@@ -363,6 +565,8 @@ class RobotControlViewModel @Inject constructor(
     private var connectJob: Job? = null
     private var restartJob: Job? = null
     private var imuExpiry: Job? = null
+    private var discoveryScanJob: Job? = null
+    private var apConnectJob: Job? = null
     private var restartBaseline = 0L
     private var reconnectAttempt = 0
     private var connectedSinceElapsed = 0L

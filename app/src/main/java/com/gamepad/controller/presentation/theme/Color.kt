@@ -22,6 +22,7 @@ object RpColors {
     val TextPrimary = Color(0xFFF3F3F3)
     val TextSecondary = Color(0xFF9B9CA1)
     val TextMuted = Color(0xFF75767B)
+    val TextSoft = Color(0xFFC9CACD)
 
     val Brand = Color(0xFF3567F6)
     val BrandHover = Color(0xFF4473F7)
@@ -38,6 +39,7 @@ object RpColors {
     val Danger = Color(0xFFD63141)
     val DangerHover = Color(0xFFF24B55)
     val DangerFg = Color(0xFFFFB9BC)
+    val DangerText = Color(0xFFFF858F)
     val DangerSoft = Color(0xFF40252B)
 
     val KeycapBg = Color(0xFFF4F4F5)

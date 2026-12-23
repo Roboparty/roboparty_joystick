@@ -3,12 +3,10 @@
 
 package com.gamepad.controller.presentation.components.settings
 
-import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.Settings
@@ -55,7 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
+import com.gamepad.controller.data.network.WifiPermissions
 import com.gamepad.controller.domain.model.ControlLeaseAction
 import com.gamepad.controller.domain.model.ControlLeaseUiPolicy
 import com.gamepad.controller.domain.model.LeaseState
@@ -97,7 +95,7 @@ fun NetworkSettings(
     var currentSsid by remember { mutableStateOf<String?>(null) }
     var availableNetworks by remember { mutableStateOf<List<String>>(emptyList()) }
     var hasLocationPermission by remember {
-        mutableStateOf(checkLocationPermission(context))
+        mutableStateOf(WifiPermissions.granted(context))
     }
 
     val toggleWifi: () -> Unit = {
@@ -132,7 +130,7 @@ fun NetworkSettings(
     }
 
     val requestLocationPermission: () -> Unit = {
-        permissionLauncher.launch(requiredWifiPermissions())
+        permissionLauncher.launch(WifiPermissions.required())
     }
 
 
@@ -180,7 +178,7 @@ fun NetworkSettings(
         // 初始化
         if (wifiEnabled && !hasLocationPermission) {
             // 请求位置/附近 WiFi 权限
-            permissionLauncher.launch(requiredWifiPermissions())
+            permissionLauncher.launch(WifiPermissions.required())
         } else {
             refreshWifiState(requestScan = true)
         }
@@ -471,32 +469,6 @@ fun NetworkSettings(
             }
             )
         }
-    }
-}
-
-/**
- * WiFi 扫描/连接需要的位置与附近 WiFi 权限（Android 13+ 增加 NEARBY_WIFI_DEVICES）。
- */
-private fun requiredWifiPermissions(): Array<String> =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        arrayOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
-            Manifest.permission.NEARBY_WIFI_DEVICES
-        )
-    } else {
-        arrayOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        )
-    }
-
-/**
- * 检查位置/附近 WiFi 权限
- */
-private fun checkLocationPermission(context: Context): Boolean {
-    return requiredWifiPermissions().all { permission ->
-        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
     }
 }
 
