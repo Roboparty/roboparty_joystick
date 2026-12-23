@@ -42,6 +42,10 @@ import com.gamepad.controller.domain.model.InferenceRestartState
 import com.gamepad.controller.domain.model.LeaseState
 import com.gamepad.controller.domain.model.PostureMode
 import com.gamepad.controller.domain.model.RawInput
+import com.gamepad.controller.domain.model.SkillActionPhase
+import com.gamepad.controller.domain.model.SkillExecutionPolicy
+import com.gamepad.controller.domain.model.SkillItem
+import com.gamepad.controller.domain.model.SkillUiState
 import com.gamepad.controller.domain.model.StickMath
 import com.gamepad.controller.domain.model.TakeoverOutcome
 import com.gamepad.controller.domain.model.TakeoverRequest
@@ -117,6 +121,8 @@ class RobotControlViewModel @Inject constructor(
         private const val STABLE_CONNECTION_MS = 10_000L
         // 比服务端 ready_timeout_s 长：否则服务端还在等就绪，掌机先报"启动失败"。
         private const val INFERENCE_RESTART_TIMEOUT_MS = 60_000L
+        // 返回请求被机器人受理后，等 5Hz 状态快照确认 active_skill 清空。
+        private const val SKILL_ABORT_CONFIRM_TIMEOUT_MS = 5_000L
     }
 
     // ==================== UI 状态 ====================
@@ -187,6 +193,10 @@ class RobotControlViewModel @Inject constructor(
     private val inputMerger = InputMerger()
     @Volatile
     private var routeBlocked = false
+    @Volatile
+    private var skillActiveBlocked = false
+    @Volatile
+    private var skillBusyBlocked = false
 
     /** 虚拟摇杆各组当前是否在拖动，只用来在日志里打一次进出。 */
     private val virtualStickActive = mutableMapOf<FieldGroup, Boolean>()
@@ -356,6 +366,148 @@ class RobotControlViewModel @Inject constructor(
     /** 机器人当前裁剪后的技能状态快照；按钮链路与直达链路共用这一份。 */
     val skillState: StateFlow<SkillState?> = controlChannel.skillState
 
+    private val _skillUiState = MutableStateFlow(SkillUiState())
+    val skillUiState: StateFlow<SkillUiState> = _skillUiState.asStateFlow()
+
+    fun requestSkillExecute(item: SkillItem) {
+        val current = _skillUiState.value
+        if (current.busy) return
+        val reason = SkillExecutionPolicy.disabledReason(controlChannel.skillState.value, item.id)
+        if (reason != null) {
+            _skillUiState.update {
+                it.copy(confirmingSkill = null, message = reason, errorCode = null)
+            }
+            return
+        }
+        _skillUiState.update {
+            it.copy(confirmingSkill = item, message = null, errorCode = null)
+        }
+    }
+
+    fun cancelSkillConfirm() {
+        _skillUiState.update { it.copy(confirmingSkill = null) }
+    }
+
+    fun clearSkillMessage() {
+        _skillUiState.update { it.copy(message = null, errorCode = null) }
+    }
+
+    fun confirmSkillExecute() {
+        val item = _skillUiState.value.confirmingSkill ?: return
+        if (_skillUiState.value.busy) return
+        val reason = SkillExecutionPolicy.disabledReason(controlChannel.skillState.value, item.id)
+        if (reason != null) {
+            _skillUiState.update {
+                it.copy(confirmingSkill = null, message = reason, errorCode = null)
+            }
+            return
+        }
+        _skillUiState.update {
+            it.copy(
+                confirmingSkill = null,
+                phase = SkillActionPhase.EXECUTING,
+                message = "正在发送执行请求…",
+                errorCode = null
+            )
+        }
+        skillBusyBlocked = true
+        viewModelScope.launch {
+            val result = controlChannel.executeSkill(item.id)
+            skillBusyBlocked = false
+            if (result == null) {
+                _skillUiState.update {
+                    it.copy(
+                        phase = SkillActionPhase.IDLE,
+                        message = "失败（错误码 22：桥不可用或状态过期）：未收到机器人响应",
+                        errorCode = 22
+                    )
+                }
+                return@launch
+            }
+            if (result.accepted && result.code == 0) {
+                _skillUiState.update {
+                    it.copy(
+                        phase = SkillActionPhase.IDLE,
+                        message = SkillExecutionPolicy.resultMessage(result),
+                        errorCode = null
+                    )
+                }
+            } else {
+                _skillUiState.update {
+                    it.copy(
+                        phase = SkillActionPhase.IDLE,
+                        message = SkillExecutionPolicy.resultMessage(result),
+                        errorCode = result.code
+                    )
+                }
+            }
+        }
+    }
+
+    fun requestSkillAbort() {
+        if (_skillUiState.value.busy) return
+        _skillUiState.update {
+            it.copy(
+                confirmingSkill = null,
+                phase = SkillActionPhase.ABORTING,
+                message = "正在返回初始策略…",
+                errorCode = null
+            )
+        }
+        skillBusyBlocked = true
+        viewModelScope.launch {
+            val result = controlChannel.abortSkill()
+            if (result == null) {
+                skillBusyBlocked = false
+                _skillUiState.update {
+                    it.copy(
+                        phase = SkillActionPhase.IDLE,
+                        message = "失败（错误码 22：桥不可用或状态过期）：未收到机器人响应",
+                        errorCode = 22
+                    )
+                }
+                return@launch
+            }
+            if (!result.accepted || result.code != 0) {
+                skillBusyBlocked = false
+                _skillUiState.update {
+                    it.copy(
+                        phase = SkillActionPhase.IDLE,
+                        message = SkillExecutionPolicy.resultMessage(result),
+                        errorCode = result.code
+                    )
+                }
+                return@launch
+            }
+            _skillUiState.update {
+                it.copy(phase = SkillActionPhase.AWAITING_CLEAR, message = "正在返回初始策略…")
+            }
+            val cleared = withTimeoutOrNull(SKILL_ABORT_CONFIRM_TIMEOUT_MS) {
+                controlChannel.skillState.first { state ->
+                    state != null && state.activeSkill.isBlank()
+                }
+            }
+            skillBusyBlocked = false
+            if (cleared != null) {
+                _skillUiState.update {
+                    it.copy(
+                        phase = SkillActionPhase.IDLE,
+                        message = "已返回初始策略",
+                        errorCode = null
+                    )
+                }
+            } else {
+                _skillUiState.update {
+                    it.copy(
+                        phase = SkillActionPhase.IDLE,
+                        message = "等待状态确认超时（错误码 6：超时）；请重试返回",
+                        errorCode = 6
+                    )
+                }
+            }
+        }
+    }
+
     // ==================== OTA 更新 ====================
 
     val otaManager = OtaManager(
@@ -515,6 +667,7 @@ class RobotControlViewModel @Inject constructor(
         observeActiveDevice()
         observeTokenValidity()
         observeRobotStatus()
+        observeSkillState()
         observeTakeover()
         setupChannelCallbacks()
     }
@@ -575,6 +728,9 @@ class RobotControlViewModel @Inject constructor(
                 } else if (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.FAILED) {
                     imuExpiry?.cancel()
                     _telemetry.update { it.copy(imuData = null) }
+                    skillActiveBlocked = false
+                    skillBusyBlocked = false
+                    _skillUiState.value = SkillUiState()
                     // 只在连接稳定过之后才清零退避，避免“连上就被踢”把间隔钉在 1s。
                     if (connectedSinceElapsed > 0
                         && SystemClock.elapsedRealtime() - connectedSinceElapsed >= STABLE_CONNECTION_MS) {
@@ -681,6 +837,26 @@ class RobotControlViewModel @Inject constructor(
                         controlLost = lease == LeaseState.LOST,
                         controlBusy = lease == LeaseState.BUSY
                     )
+                }
+            }
+        }
+    }
+
+    private fun observeSkillState() {
+        viewModelScope.launch {
+            controlChannel.skillState.collect { state ->
+                val locked = SkillExecutionPolicy.isLocked(state)
+                val wasBlocked = skillActiveBlocked
+                skillActiveBlocked = locked
+                if (locked && !wasBlocked) {
+                    // 活动技能开始即丢弃当前输入并补一帧中性，避免恢复时把
+                    // 阻塞期间攒下的摇杆/按键一次性送出去（同 routeBlocked）。
+                    inputMerger.reset()
+                    publishInput()
+                    sendControlPacket()
+                }
+                if (_skillUiState.value.locked != locked) {
+                    _skillUiState.update { it.copy(locked = locked) }
                 }
             }
         }
@@ -1127,9 +1303,10 @@ class RobotControlViewModel @Inject constructor(
         if (state.connectionStatus != ConnectionStatus.CONNECTED) return
         if (state.isEstopping) return
 
-        // 路由被手柄接管时一律发中性：界面置灰挡不住实体摇杆/注入，
-        // 也不能把阻塞期间攒下的输入在恢复瞬间一次性送出去。
-        val snapshot = if (routeBlocked) {
+        // 路由被手柄接管或技能活动期间一律发中性：界面置灰挡不住实体摇杆/注入，
+        // 也不能把阻塞期间攒下的输入在恢复瞬间一次性送出去。中性帧同时保持租约
+        // 心跳/输入新鲜度；rp_server 对活动技能期间的普通帧直接忽略不转发。
+        val snapshot = if (routeBlocked || skillActiveBlocked || skillBusyBlocked) {
             ControlSnapshot()
         } else {
             controlSnapshot.get()

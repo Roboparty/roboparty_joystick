@@ -73,7 +73,10 @@ import roboparty.v1.Status.NoticeSeverity
 @Composable
 fun MainScreen(viewModel: RobotControlViewModel) {
     val uiState by viewModel.uiState.collectAsState()
+    val skillUiState by viewModel.skillUiState.collectAsState()
     val motorsEnabled by viewModel.motorsEnabled.collectAsState()
+    // 技能活动（播放中/完成保持末帧）与请求等待期间锁定普通操控；急停/停止入口不受影响。
+    val controlsEnabled = !uiState.appBlocked && !skillUiState.locked && !skillUiState.busy
     var showCard by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showNotification by remember { mutableStateOf(false) }
@@ -253,7 +256,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                     onPostureChanged = { posture ->
                         viewModel.sendIntent(UiIntent.PostureChanged(posture))
                     },
-                    enabled = !uiState.appBlocked,
+                    enabled = controlsEnabled,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(start = 24.dp, top = 120.dp)
@@ -270,7 +273,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                         .padding(start = 24.dp, bottom = 24.dp)
                         .size(200.dp),
                     label = "L",
-                    enabled = !uiState.appBlocked,
+                    enabled = controlsEnabled,
                     onBlockedInteraction = { viewModel.onAppBlockedInteraction() }
                 )
 
@@ -279,7 +282,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(end = 16.dp, top = 120.dp),
-                    enabled = !uiState.appBlocked
+                    enabled = controlsEnabled
                 )
 
                 // ---- 右下角：右摇杆圆盘 ----
@@ -293,7 +296,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                         .padding(end = 24.dp, bottom = 24.dp)
                         .size(120.dp),
                     label = "R",
-                    enabled = !uiState.appBlocked,
+                    enabled = controlsEnabled,
                     onBlockedInteraction = { viewModel.onAppBlockedInteraction() }
                 )
 
@@ -369,8 +372,13 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                 SkillLibraryPanel(
                     catalog = catalog,
                     state = state,
+                    skillUi = skillUiState,
                     supported = SkillCatalogMapper.supportsSkillDirect(features),
                     onBack = { showSkillLibrary = false },
+                    onSkillClick = { item -> viewModel.requestSkillExecute(item) },
+                    onConfirmSkill = { viewModel.confirmSkillExecute() },
+                    onCancelConfirm = { viewModel.cancelSkillConfirm() },
+                    onAbortSkill = { viewModel.requestSkillAbort() },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 19.dp)

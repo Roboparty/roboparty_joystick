@@ -33,7 +33,8 @@ object SkillCatalogMapper {
     private data class LocalMapping(
         val name: String,
         val category: SkillCategory,
-        val description: String
+        val description: String,
+        val requireSlideConfirm: Boolean = false
     )
 
     private val known = mapOf(
@@ -59,7 +60,7 @@ object SkillCatalogMapper {
                         name = local.name,
                         description = local.description,
                         category = local.category,
-                        requireSlideConfirm = false
+                        requireSlideConfirm = local.requireSlideConfirm
                     )
                 } else {
                     SkillItem(

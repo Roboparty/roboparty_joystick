@@ -139,6 +139,8 @@ class WssControlChannel(
     override val skillCatalog: StateFlow<SkillCatalog?> = _skillCatalog.asStateFlow()
     private val _skillState = MutableStateFlow<SkillState?>(null)
     override val skillState: StateFlow<SkillState?> = _skillState.asStateFlow()
+    private val skillPending = ConcurrentHashMap<String, CompletableDeferred<SkillCommandResult?>>()
+    private val skillRequestSeq = AtomicInteger(0)
     private val _takeoverRequest = MutableStateFlow<TakeoverRequest?>(null)
     override val takeoverRequest: StateFlow<TakeoverRequest?> = _takeoverRequest.asStateFlow()
     private val _takeoverOutcome = MutableStateFlow<TakeoverOutcome?>(null)
@@ -276,6 +278,8 @@ class WssControlChannel(
         _features.value = emptySet()
         _skillCatalog.value = null
         _skillState.value = null
+        skillPending.values.forEach { if (!it.isCompleted) it.complete(null) }
+        skillPending.clear()
         // 通知历史跨重连保留：服务端会重放尾部，seq 水位让重复的那些不再弹。
         _notices.value = noticeHistory.snapshot()
         loggedUnhandledBodies.clear()
@@ -414,6 +418,38 @@ class WssControlChannel(
         if (!_isConnected.value) return
         val socket = webSocket ?: return
         socket.send(EnvelopeMapping.policyStartEnvelope(name).toWire())
+    }
+
+    override suspend fun executeSkill(skillId: String): SkillCommandResult? {
+        if (!_isConnected.value) return null
+        val requestId = "skill-${skillRequestSeq.incrementAndGet()}"
+        return sendSkillCommand(requestId,
+            EnvelopeMapping.skillExecuteEnvelope(requestId, skillId))
+    }
+
+    override suspend fun abortSkill(): SkillCommandResult? {
+        if (!_isConnected.value) return null
+        val requestId = "skill-${skillRequestSeq.incrementAndGet()}"
+        return sendSkillCommand(requestId,
+            EnvelopeMapping.skillAbortEnvelope(requestId))
+    }
+
+    private suspend fun sendSkillCommand(
+        requestId: String,
+        envelope: Envelope
+    ): SkillCommandResult? {
+        val socket = webSocket ?: return null
+        val deferred = CompletableDeferred<SkillCommandResult?>()
+        skillPending[requestId] = deferred
+        if (!socket.send(envelope.toWire())) {
+            skillPending.remove(requestId)
+            return null
+        }
+        return try {
+            withTimeoutOrNull(config.auth.timeoutMs) { deferred.await() }
+        } finally {
+            skillPending.remove(requestId)
+        }
     }
 
     override fun confirmPairing(): Boolean {
@@ -663,7 +699,12 @@ class WssControlChannel(
         }
 
         override fun onSkillCommandResult(result: SkillCommandResult) {
-            // 执行/中止结果在后续迭代接入。
+            val pending = skillPending.remove(result.requestId)
+            if (pending != null && !pending.isCompleted) {
+                pending.complete(result)
+            } else {
+                Log.w(TAG, "Unmatched skill command result: ${result.requestId}")
+            }
         }
 
         override fun onSkillEvent(event: SkillEvent) {
