@@ -68,6 +68,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.gamepad.controller.data.network.WifiPermissions
@@ -78,6 +79,8 @@ import com.gamepad.controller.domain.model.DiscoveryScreen
 import com.gamepad.controller.domain.model.DiscoveryUiState
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.RobotControlViewModel
+import com.gamepad.controller.presentation.components.rp.RpBanner
+import com.gamepad.controller.presentation.components.rp.RpBannerLevel
 import com.gamepad.controller.presentation.components.rp.RpCheckboxRow
 import com.gamepad.controller.presentation.components.rp.RpFlowScaffold
 import com.gamepad.controller.presentation.components.rp.RpNoticeCard
@@ -107,6 +110,8 @@ fun DeviceDiscoveryRoute(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.discoveryState.collectAsState()
+    val pairingPage by viewModel.pairingPage.collectAsState()
+    val pairingNotice by viewModel.pairingNotice.collectAsState()
     val context = LocalContext.current
     val permissions = remember { WifiPermissions.required() }
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -143,31 +148,53 @@ fun DeviceDiscoveryRoute(
         )
     }
 
-    when (state.screen) {
-        DiscoveryScreen.LIST -> DiscoverPage(
-            state = state,
-            metrics = metrics,
-            background = stageBackground,
-            onBack = { viewModel.handleBack() },
-            onRescan = requestScan,
-            onCardClick = viewModel::onDiscoverCardClick,
-            onLinkSelect = viewModel::onDiscoverLinkSelect,
-            onConnect = viewModel::onDiscoverConnect,
-            onRetry = viewModel::onDiscoverRetry,
-            modifier = modifier
-        )
-        DiscoveryScreen.AP_PASSWORD -> ApPasswordPage(
-            state = state,
-            metrics = metrics,
-            background = stageBackground,
-            onBack = { viewModel.handleBack() },
-            onCancel = viewModel::onApPasswordCancel,
-            onPasswordChanged = viewModel::onApPasswordChanged,
-            onToggleVisibility = viewModel::onApPasswordVisibilityToggle,
-            onRememberChanged = viewModel::onApRememberChanged,
-            onSubmit = viewModel::onApPasswordSubmit,
-            modifier = modifier
-        )
+    Box(modifier = modifier.fillMaxSize()) {
+        if (pairingPage.isFlowVisible) {
+            PairingFlowRoute(
+                viewModel = viewModel,
+                metrics = metrics,
+                stage = stage,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            when (state.screen) {
+                DiscoveryScreen.LIST -> DiscoverPage(
+                    state = state,
+                    metrics = metrics,
+                    background = stageBackground,
+                    onBack = { viewModel.handleBack() },
+                    onRescan = requestScan,
+                    onCardClick = viewModel::onDiscoverCardClick,
+                    onLinkSelect = viewModel::onDiscoverLinkSelect,
+                    onConnect = viewModel::onDiscoverConnect,
+                    onRetry = viewModel::onDiscoverRetry,
+                    modifier = Modifier.fillMaxSize()
+                )
+                DiscoveryScreen.AP_PASSWORD -> ApPasswordPage(
+                    state = state,
+                    metrics = metrics,
+                    background = stageBackground,
+                    onBack = { viewModel.handleBack() },
+                    onCancel = viewModel::onApPasswordCancel,
+                    onPasswordChanged = viewModel::onApPasswordChanged,
+                    onToggleVisibility = viewModel::onApPasswordVisibilityToggle,
+                    onRememberChanged = viewModel::onApRememberChanged,
+                    onSubmit = viewModel::onApPasswordSubmit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        if (!pairingNotice.isNullOrBlank()) {
+            RpBanner(
+                text = pairingNotice.orEmpty(),
+                level = RpBannerLevel.INFO,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = (metrics.contentPaddingDp * 0.6f).dp)
+                    .zIndex(7f)
+                    .clickable { viewModel.dismissPairingNotice() }
+            )
+        }
     }
 }
 

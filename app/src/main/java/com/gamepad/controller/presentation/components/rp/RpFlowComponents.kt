@@ -3,6 +3,7 @@
 
 package com.gamepad.controller.presentation.components.rp
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +48,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -76,6 +79,7 @@ fun RpFlowScaffold(
     backEnabled: Boolean = true,
     leftWidthFraction: Float = if (metrics.terminal == TerminalType.HANDHELD) 0.44f else 0.36f,
     background: (@Composable () -> Unit)? = null,
+    headerTrailing: (@Composable () -> Unit)? = null,
     rightContent: @Composable BoxScope.(Modifier) -> Unit = {},
     footer: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit
@@ -146,6 +150,10 @@ fun RpFlowScaffold(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                if (headerTrailing != null) {
+                    Spacer(Modifier.width((metrics.smallSp * 0.4f).dp))
+                    headerTrailing()
                 }
             }
             Spacer(Modifier.height((metrics.contentPaddingDp * 0.8f).dp))
@@ -430,6 +438,69 @@ fun RpSignalBars(
                         if (active) RpColors.TextSecondary
                         else RpColors.TextSecondary.copy(alpha = 0.3f)
                     )
+            )
+        }
+    }
+}
+
+/** 配对倒计时圆环（HTML .time-ring 深色版本）；<=10 秒切警示色。 */
+@Composable
+fun RpCountdownRing(
+    remainingSeconds: Int,
+    totalSeconds: Int,
+    metrics: RpLayoutMetrics,
+    modifier: Modifier = Modifier
+) {
+    val fraction = if (totalSeconds <= 0) 0f else {
+        (remainingSeconds.toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
+    }
+    val ringColor = if (remainingSeconds <= 10) RpColors.Warn else RpColors.Brand
+    val ringSize = (metrics.iconSizeDp * 2.05f).dp
+    Box(
+        modifier = modifier.size(ringSize),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val stroke = 4.dp.toPx()
+            val inset = stroke / 2f
+            val arcSize = size.copy(
+                width = (size.width - stroke).coerceAtLeast(0f),
+                height = (size.height - stroke).coerceAtLeast(0f)
+            )
+            drawArc(
+                color = RpColors.Edge,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+            if (fraction > 0f) {
+                drawArc(
+                    color = ringColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f * fraction,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round)
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = remainingSeconds.coerceAtLeast(0).toString(),
+                color = RpColors.TextPrimary,
+                fontSize = (metrics.baseSp + 1f * metrics.scale).sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+            Text(
+                text = "秒",
+                color = RpColors.TextSecondary,
+                fontSize = (metrics.smallSp - 1f * metrics.scale).sp,
+                maxLines = 1
             )
         }
     }

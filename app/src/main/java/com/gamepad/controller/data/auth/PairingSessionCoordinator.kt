@@ -57,11 +57,13 @@ data class PairingCoordinatorState(
     val isBusy: Boolean get() = busy != null
 }
 
-/** 灯色配对流程用到的机器人操作，便于纯 Kotlin 流程层注入 fake。 */
+/** 灯色/6 位码配对流程用到的机器人操作，便于纯 Kotlin 流程层注入 fake。 */
 internal interface PairingBackend {
     suspend fun startColorPairing(): PairingUseCase.Session
     suspend fun submitColors(sessionId: String, colors: List<String>): PairingUseCase.Outcome
     suspend fun replayColor(sessionId: String): PairTiming
+    suspend fun startCodePairing(): PairingUseCase.Session
+    suspend fun submitCode(sessionId: String, code: String): PairingUseCase.Outcome
     suspend fun cancelPairing(sessionId: String)
 }
 
@@ -74,6 +76,12 @@ internal class UseCasePairingBackend(private val useCase: PairingUseCase) : Pair
 
     override suspend fun replayColor(sessionId: String): PairTiming =
         useCase.replayColor(sessionId)
+
+    override suspend fun startCodePairing(): PairingUseCase.Session =
+        useCase.startCodePairing()
+
+    override suspend fun submitCode(sessionId: String, code: String): PairingUseCase.Outcome =
+        useCase.submitCode(sessionId, code)
 
     override suspend fun cancelPairing(sessionId: String) {
         useCase.cancelPairing(sessionId)

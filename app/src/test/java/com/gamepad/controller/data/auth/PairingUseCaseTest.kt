@@ -137,13 +137,16 @@ class PairingUseCaseTest {
     private fun useCase(
         keys: FakeKeys,
         endpoints: FakeEndpoints,
-        transport: RecordingTransport
+        transport: RecordingTransport,
+        bindingStore: RobotBindingStore = RobotBindingStore(MemoryBindingStorage()),
+        identityProbe: suspend (String, Int, String) -> Boolean = { _, _, _ -> false }
     ): PairingUseCase = PairingUseCase(
         keys = keys,
-        bindingStore = RobotBindingStore(MemoryBindingStorage()),
+        bindingStore = bindingStore,
         endpoints = endpoints,
         client = PairingClient(5000, transport),
-        deviceName = "TestPad"
+        deviceName = "TestPad",
+        identityProbe = identityProbe
     )
 
     @Test
@@ -306,6 +309,71 @@ class PairingUseCaseTest {
         assertEquals("", keys.appKeyId())
         assertNull(useCase.activeBinding())
         assertTrue(useCase.bindings().isEmpty())
+    }
+
+    @Test
+    fun `probe trusted binding matches pin and activate uses reachable host`() = runBlocking {
+        val keys = FakeKeys()
+        val endpoints = FakeEndpoints(host = "192.168.50.1", port = 9000)
+        val transport = RecordingTransport { _, _ -> error("no HTTP expected for probe") }
+        val store = RobotBindingStore(MemoryBindingStorage())
+        store.savePairing(
+            serial = "OLD",
+            machineId = "m-old",
+            deviceSpkiSha256 = "d-old",
+            tlsSpkiSha256 = "pin-old",
+            host = "10.0.0.2",
+            port = 9000,
+            softwareSn = "sw-old"
+        )
+        Thread.sleep(4)
+        store.savePairing(
+            serial = "NEW",
+            machineId = "m-new",
+            deviceSpkiSha256 = "d-new",
+            tlsSpkiSha256 = "pin-new",
+            host = "10.0.0.3",
+            port = 9000,
+            softwareSn = "sw-new"
+        )
+        store.select("OLD")
+        val probed = mutableListOf<String>()
+        val useCase = useCase(
+            keys = keys,
+            endpoints = endpoints,
+            transport = transport,
+            bindingStore = store,
+            identityProbe = { host, port, pin ->
+                probed += "$host:$port:$pin"
+                pin == "pin-new"
+            }
+        )
+        val trusted = useCase.probeTrustedBinding("192.168.50.1", 9000)
+        assertEquals("NEW", trusted?.serial)
+        // 按绑定时间从新到旧探测，命中后立即返回。
+        assertEquals(listOf("192.168.50.1:9000:pin-new"), probed)
+
+        useCase.activateBinding(trusted!!, host = "192.168.50.1", port = 9000)
+        assertEquals("NEW", store.load()?.serial)
+        assertEquals("192.168.50.1", endpoints.serverHost)
+        assertEquals(9000, endpoints.serverPort)
+
+        val allProbed = mutableListOf<String>()
+        val failingProbe = useCase(
+            keys = keys,
+            endpoints = FakeEndpoints(),
+            transport = transport,
+            bindingStore = store,
+            identityProbe = { host, port, pin ->
+                allProbed += "$host:$port:$pin"
+                false
+            }
+        )
+        assertNull(failingProbe.probeTrustedBinding("192.168.50.1", 9000))
+        assertEquals(
+            listOf("192.168.50.1:9000:pin-new", "192.168.50.1:9000:pin-old"),
+            allProbed
+        )
     }
 
     @Test

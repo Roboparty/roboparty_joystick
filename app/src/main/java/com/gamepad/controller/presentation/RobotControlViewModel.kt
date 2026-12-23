@@ -13,8 +13,11 @@ import com.gamepad.controller.command.CommandBus
 import com.gamepad.controller.command.CommandReply
 import com.gamepad.controller.command.InjectedInput
 import com.gamepad.controller.command.LiveSession
+import com.gamepad.controller.data.auth.PairingSessionCoordinator
+import com.gamepad.controller.data.auth.PairingUseCase
 import com.gamepad.controller.data.auth.RobotAboutClient
 import com.gamepad.controller.data.auth.RobotBindingStore
+import com.gamepad.controller.data.auth.UseCasePairingBackend
 import com.gamepad.controller.data.config.ConnectionConfig
 import com.gamepad.controller.data.model.BatteryData
 import com.gamepad.controller.data.model.DeviceProfile
@@ -57,6 +60,10 @@ import com.gamepad.controller.domain.model.InputMerger
 import com.gamepad.controller.domain.model.InputSourceId
 import com.gamepad.controller.domain.model.EstopStatus
 import com.gamepad.controller.domain.model.InferenceRestartState
+import com.gamepad.controller.domain.model.PairingEntryPolicy
+import com.gamepad.controller.domain.model.PairingMethod
+import com.gamepad.controller.domain.model.PairingPageMode
+import com.gamepad.controller.domain.model.PairingTarget
 import com.gamepad.controller.domain.model.PostureMode
 import com.gamepad.controller.domain.model.RawInput
 import com.gamepad.controller.domain.model.SkillActionPhase
@@ -72,6 +79,13 @@ import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.domain.model.UiState
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.domain.service.GamepadInputService
+import com.gamepad.controller.presentation.components.settings.CodePairingFlow
+import com.gamepad.controller.presentation.components.settings.CodePairingStage
+import com.gamepad.controller.presentation.components.settings.CodePairingState
+import com.gamepad.controller.presentation.components.settings.ColorPairingFlow
+import com.gamepad.controller.presentation.components.settings.ColorPairingStage
+import com.gamepad.controller.presentation.components.settings.ColorPairingState
+import com.gamepad.controller.presentation.pairing.PairingPageState
 import com.gamepad.controller.presentation.state.StickState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -131,7 +145,9 @@ class RobotControlViewModel @Inject constructor(
     private val gatewayLookup: GatewayLookup,
     private val commandBus: CommandBus,
     private val wifiConnector: WifiConnector,
-    private val savedApPasswords: SavedApPasswordStore
+    private val savedApPasswords: SavedApPasswordStore,
+    private val pairingUseCase: PairingUseCase,
+    private val pairingSessionCoordinator: PairingSessionCoordinator
 ) : ViewModel() {
 
     companion object {
@@ -167,31 +183,84 @@ class RobotControlViewModel @Inject constructor(
         _sessionState.update { AppSessionReducer.reduce(it, event, homeUi) }
     }
 
-    /** 统一返回：T-02 搜索页先处理 AP 密码页返回/连接中拦截，再退回会话路由。 */
+    /** 统一返回：T-02 搜索页先处理配对/占用/AP 密码页返回，再退回会话路由。 */
     fun handleBack(homeUi: HomeUiModel? = null) {
-        if (_sessionState.value.route == AppRoute.DISCOVER && handleDiscoveryBack()) return
+        if (_sessionState.value.route == AppRoute.DISCOVER) {
+            if (handlePairingBack()) return
+            if (handleDiscoveryBack()) return
+        }
         dispatchSession(AppSessionEvent.Back, homeUi)
     }
 
-    // ==================== T-02 设备搜索 / T-03a AP 密码 ====================
+    // ==================== T-02 设备搜索 / T-03a AP 密码 / T-03c 配对 / T-04 占用 ====================
 
     private val _discoveryState = MutableStateFlow(DiscoveryUiState())
     val discoveryState: StateFlow<DiscoveryUiState> = _discoveryState.asStateFlow()
+
+    private val colorPairingFlow = ColorPairingFlow(
+        backend = UseCasePairingBackend(pairingUseCase),
+        coordinator = pairingSessionCoordinator
+    )
+    private val codePairingFlow = CodePairingFlow(
+        backend = UseCasePairingBackend(pairingUseCase),
+        coordinator = pairingSessionCoordinator
+    )
+    private val _pairingPage = MutableStateFlow(PairingPageState())
+    val pairingPage: StateFlow<PairingPageState> = _pairingPage.asStateFlow()
+    private val _pairingNotice = MutableStateFlow<String?>(null)
+    val pairingNotice: StateFlow<String?> = _pairingNotice.asStateFlow()
+    private var pairingEntryJob: Job? = null
+    private var pairingNoticeJob: Job? = null
+    private var lastConnectedSsid: String = ""
+    private var lastDiscoverySnapshot: DiscoveryUiState? = null
 
     /** 进入 T-02 页时重置一次搜索状态；Wi-Fi 能力按真实设备声明。 */
     fun prepareDiscovery() {
         discoveryScanJob?.cancel()
         discoveryScanJob = null
+        lastDiscoverySnapshot = null
         val wifiSupported = appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)
         applyDiscovery(DiscoveryEvent.Reset(apSupported = wifiSupported))
     }
 
-    /** 离开 T-02/T-03a 路由时停止扫描并清掉本次搜索/密码内存状态。 */
+    /** 离开 T-02/T-03a/T-03c/T-04 路由时停止扫描并清掉本次流程内存状态。 */
     fun leaveDiscovery() {
         discoveryScanJob?.cancel()
         discoveryScanJob = null
+        apConnectJob?.cancel()
+        apConnectJob = null
+        pairingEntryJob?.cancel()
+        pairingEntryJob = null
+        cancelPairingOnLeave()
         val supported = _discoveryState.value.apSupported
         _discoveryState.value = DiscoveryUiState(apSupported = supported)
+    }
+
+    private fun cancelPairingOnLeave() {
+        val page = _pairingPage.value
+        when (page.mode) {
+            PairingPageMode.COLOR -> {
+                if (!colorPairingFlow.state.value.busy) {
+                    viewModelScope.launch {
+                        colorPairingFlow.dismiss()
+                        colorPairingFlow.reset()
+                    }
+                }
+            }
+            PairingPageMode.CODE -> {
+                if (!codePairingFlow.state.value.busy) {
+                    viewModelScope.launch {
+                        codePairingFlow.dismiss()
+                        codePairingFlow.reset()
+                    }
+                }
+            }
+            else -> Unit
+        }
+        _pairingPage.value = PairingPageState()
+        pairingNoticeJob?.cancel()
+        pairingNoticeJob = null
+        _pairingNotice.value = null
     }
 
     fun startDiscoveryScan() {
@@ -312,23 +381,12 @@ class RobotControlViewModel @Inject constructor(
             is DiscoveryEffect.PersistPassword -> savedApPasswords.remember(effect.ssid, effect.password)
             is DiscoveryEffect.ForgetPassword -> savedApPasswords.forget(effect.ssid)
             DiscoveryEffect.FocusPassword -> Unit // UI 通过 passwordFocusRequest 触发聚焦并全选
-            DiscoveryEffect.ProceedAfterLinkEstablished -> {
-                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
-                // AP 关联成功后 ConnectivityManager 绑定进程网络需要一点时间；
-                // 立刻探测会撞上 ENONET，先展示连接中再发起控制通道连接。
-                _uiState.update {
-                    it.copy(connectionStatus = ConnectionStatus.CONNECTING, connectionError = null)
-                }
-                viewModelScope.launch {
-                    delay(AP_NETWORK_BIND_SETTLE_MS)
-                    if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTING) return@launch
-                    connectRobot()
-                }
-            }
+            DiscoveryEffect.ProceedAfterLinkEstablished -> startLinkEstablishedFlow()
         }
     }
 
     private fun startApConnect(effect: DiscoveryEffect.LaunchApConnect) {
+        lastConnectedSsid = effect.ssid
         apConnectJob?.cancel()
         apConnectJob = viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
@@ -340,6 +398,23 @@ class RobotControlViewModel @Inject constructor(
                     )
                 )
             }
+            val before = _discoveryState.value
+            if (outcome is com.gamepad.controller.data.network.WifiConnectOutcome.Connected) {
+                lastDiscoverySnapshot = before.copy(
+                    screen = DiscoveryScreen.LIST,
+                    scanPhase = if (before.devices.isEmpty()) before.scanPhase else DiscoveryScanPhase.DONE,
+                    connectingSsid = null,
+                    connectErrorSsid = null,
+                    connectError = null,
+                    passwordTargetSsid = null,
+                    password = "",
+                    passwordVisible = false,
+                    rememberPassword = true,
+                    passwordError = null,
+                    passwordFocusRequest = 0,
+                    passwordConnecting = false
+                )
+            }
             val transition = DeviceDiscoveryReducer.reduce(
                 _discoveryState.value,
                 DiscoveryEvent.ApConnectResult(effect.ssid, outcome)
@@ -347,6 +422,477 @@ class RobotControlViewModel @Inject constructor(
             _discoveryState.value = transition.state
             transition.effects.forEach { handleDiscoveryEffect(it) }
         }
+    }
+
+    /** AP 关联成功后：先判断本机是否已信任该机器人，未信任则进入 T-03c/6 位码配对。 */
+    private fun startLinkEstablishedFlow() {
+        pairingEntryJob?.cancel()
+        val port = endpoints.serverPort
+        val display = lastConnectedSsid.takeIf { it.isNotBlank() }
+            ?: endpoints.serverHost.takeIf { it.isNotBlank() }
+            ?: "机器人"
+        _pairingNotice.value = null
+        _pairingPage.value = PairingPageState(
+            mode = PairingPageMode.CHECKING,
+            target = PairingTarget(display, endpoints.serverHost, port)
+        )
+        pairingEntryJob = viewModelScope.launch {
+            // AP 关联成功后 ConnectivityManager 绑定进程网络需要一点时间；
+            // 立刻探测会撞上 ENONET，先等待再检查目标。
+            delay(AP_NETWORK_BIND_SETTLE_MS)
+            val candidates = listOfNotNull(
+                gatewayLookup.currentGatewayHost()?.takeIf { it.isNotBlank() },
+                endpoints.serverHost.takeIf { it.isNotBlank() }
+            ).distinct()
+            var reachableHost: String? = null
+            var publicAbout: PublicAbout? = null
+            for (candidate in candidates) {
+                try {
+                    val about = aboutClient.fetchPublic(candidate, port)
+                    reachableHost = candidate
+                    publicAbout = about
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.d(TAG, "pairing target probe failed at $candidate:$port: ${e.message}")
+                }
+            }
+            if (_pairingPage.value.mode != PairingPageMode.CHECKING) return@launch
+            if (reachableHost == null || publicAbout == null) {
+                // 与既有流程一致：回首页发起控制连接并展示真实错误。
+                _pairingPage.value = PairingPageState()
+                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
+                _uiState.update {
+                    it.copy(connectionStatus = ConnectionStatus.CONNECTING, connectionError = null)
+                }
+                connectRobot()
+                return@launch
+            }
+            val targetName = lastConnectedSsid.takeIf { it.isNotBlank() }
+                ?: publicAbout.model.takeIf { it.isNotBlank() }
+                ?: reachableHost
+            val target = PairingTarget(targetName, reachableHost, port)
+            val trusted = pairingUseCase.probeTrustedBinding(reachableHost, port)
+            if (trusted != null) {
+                pairingUseCase.activateBinding(trusted, reachableHost, port)
+                endpoints.setServerHost(reachableHost)
+                endpoints.setServerPort(port)
+                _uiState.update {
+                    it.copy(
+                        serverHost = reachableHost,
+                        serverPort = port,
+                        connectionStatus = ConnectionStatus.CONNECTING,
+                        connectionError = null
+                    )
+                }
+                _pairingPage.value = PairingPageState()
+                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
+                connectRobot()
+                return@launch
+            }
+            val colorSupported = PairingEntryPolicy.colorSupported(publicAbout.features)
+            endpoints.setServerHost(reachableHost)
+            endpoints.setServerPort(port)
+            _uiState.update { it.copy(serverHost = reachableHost, serverPort = port) }
+            val notice = if (colorSupported) {
+                null
+            } else {
+                "机器人未检测到灯板或未声明灯色配对能力，已切换到 6 位配对码。"
+            }
+            if (PairingEntryPolicy.initialMethod(colorSupported) == PairingMethod.COLOR) {
+                launchColorPairing(target, colorSupported, notice = null)
+            } else {
+                launchCodePairing(target, colorSupported, notice = notice)
+            }
+        }
+    }
+
+    private fun launchColorPairing(
+        target: PairingTarget,
+        colorSupported: Boolean,
+        notice: String?
+    ) {
+        colorPairingFlow.reset()
+        codePairingFlow.reset()
+        _pairingPage.value = PairingPageState(
+            mode = PairingPageMode.COLOR,
+            target = target,
+            colorSupported = colorSupported,
+            color = colorPairingFlow.state.value,
+            code = codePairingFlow.state.value,
+            notice = notice
+        )
+        viewModelScope.launch {
+            colorPairingFlow.startPairing()
+            handlePairingFlowResult(PairingMethod.COLOR, target, colorSupported)
+        }
+    }
+
+    private fun launchCodePairing(
+        target: PairingTarget,
+        colorSupported: Boolean,
+        notice: String?
+    ) {
+        colorPairingFlow.reset()
+        codePairingFlow.reset()
+        _pairingPage.value = PairingPageState(
+            mode = PairingPageMode.CODE,
+            target = target,
+            colorSupported = colorSupported,
+            color = colorPairingFlow.state.value,
+            code = codePairingFlow.state.value,
+            notice = notice
+        )
+        viewModelScope.launch {
+            codePairingFlow.startPairing()
+            handlePairingFlowResult(PairingMethod.CODE, target, colorSupported)
+        }
+    }
+
+    private fun handlePairingFlowResult(
+        method: PairingMethod,
+        target: PairingTarget,
+        colorSupported: Boolean
+    ) {
+        val errorCode = if (method == PairingMethod.COLOR) {
+            colorPairingFlow.state.value.errorCode
+        } else {
+            codePairingFlow.state.value.errorCode
+        }
+        val errorMessage = if (method == PairingMethod.COLOR) {
+            colorPairingFlow.state.value.error
+        } else {
+            codePairingFlow.state.value.error
+        }
+        if (PairingEntryPolicy.isOccupiedCode(errorCode)) {
+            val occupied = PairingEntryPolicy.occupiedInfo(errorCode, target.displayName)
+                ?: com.gamepad.controller.domain.model.PairingOccupiedInfo(
+                    target.displayName,
+                    errorMessage?.takeIf { it.isNotBlank() } ?: "设备已被其他终端占用"
+                )
+            if (method == PairingMethod.COLOR) {
+                if (!colorPairingFlow.state.value.busy) colorPairingFlow.reset()
+            } else if (!codePairingFlow.state.value.busy) {
+                codePairingFlow.reset()
+            }
+            _pairingPage.update {
+                it.copy(
+                    mode = PairingPageMode.OCCUPIED,
+                    target = target,
+                    colorSupported = colorSupported,
+                    occupied = occupied,
+                    notice = null
+                )
+            }
+            return
+        }
+        if (method == PairingMethod.COLOR && PairingEntryPolicy.fallbackToCode(errorCode)) {
+            val reason = errorMessage?.takeIf { it.isNotBlank() } ?: "机器人未提供灯板能力"
+            launchCodePairing(
+                target = target,
+                colorSupported = colorSupported,
+                notice = "灯色配对不可用（$reason），已切换到 6 位配对码。"
+            )
+        }
+    }
+
+    fun pairingNowMs(): Long = when (_pairingPage.value.mode) {
+        PairingPageMode.COLOR -> colorPairingFlow.nowMs()
+        PairingPageMode.CODE -> codePairingFlow.nowMs()
+        else -> System.currentTimeMillis()
+    }
+
+    fun onPairingColorClick(color: String) {
+        if (_pairingPage.value.mode != PairingPageMode.COLOR) return
+        colorPairingFlow.addColor(color)
+    }
+
+    fun onPairingUndo() {
+        if (_pairingPage.value.mode != PairingPageMode.COLOR) return
+        colorPairingFlow.undoColor()
+    }
+
+    fun onPairingClear() {
+        if (_pairingPage.value.mode != PairingPageMode.COLOR) return
+        colorPairingFlow.clearColors()
+    }
+
+    fun onPairingReflash() {
+        val page = _pairingPage.value
+        val target = page.target ?: return
+        if (page.mode != PairingPageMode.COLOR || page.color.busy) return
+        viewModelScope.launch {
+            colorPairingFlow.replay()
+            handlePairingFlowResult(PairingMethod.COLOR, target, page.colorSupported)
+        }
+    }
+
+    fun onPairingCodeChanged(raw: String) {
+        if (_pairingPage.value.mode != PairingPageMode.CODE) return
+        codePairingFlow.updateCode(raw)
+    }
+
+    fun onPairingSubmit() {
+        val page = _pairingPage.value
+        val target = page.target ?: return
+        when (page.mode) {
+            PairingPageMode.COLOR -> {
+                if (page.color.busy) return
+                viewModelScope.launch {
+                    colorPairingFlow.submit()
+                    handlePairingFlowResult(PairingMethod.COLOR, target, page.colorSupported)
+                }
+            }
+            PairingPageMode.CODE -> {
+                if (page.code.busy) return
+                viewModelScope.launch {
+                    codePairingFlow.submit()
+                    handlePairingFlowResult(PairingMethod.CODE, target, page.colorSupported)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    fun onPairingSwitchMethod(method: PairingMethod) {
+        val page = _pairingPage.value
+        val target = page.target ?: return
+        if (page.activeBusy) return
+        if (method == PairingMethod.COLOR && !page.colorSupported) return
+        if (page.mode == PairingPageMode.COLOR && method == PairingMethod.COLOR) return
+        if (page.mode == PairingPageMode.CODE && method == PairingMethod.CODE) return
+        viewModelScope.launch {
+            when (page.mode) {
+                PairingPageMode.COLOR -> {
+                    val stage = colorPairingFlow.state.value.stage
+                    if (stage == ColorPairingStage.SELECTING || stage == ColorPairingStage.ERROR) {
+                        val result = colorPairingFlow.dismiss()
+                        if (!result.closed) return@launch
+                    }
+                    colorPairingFlow.reset()
+                }
+                PairingPageMode.CODE -> {
+                    val stage = codePairingFlow.state.value.stage
+                    if (stage == CodePairingStage.ENTERING || stage == CodePairingStage.ERROR) {
+                        val result = codePairingFlow.dismiss()
+                        if (!result.closed) return@launch
+                    }
+                    codePairingFlow.reset()
+                }
+                else -> Unit
+            }
+            if (method == PairingMethod.COLOR) {
+                launchColorPairing(target, page.colorSupported, notice = null)
+            } else {
+                launchCodePairing(
+                    target,
+                    page.colorSupported,
+                    notice = if (!page.colorSupported) page.notice else null
+                )
+            }
+        }
+    }
+
+    fun onPairingTimeoutCheck() {
+        val page = _pairingPage.value
+        val target = page.target ?: return
+        viewModelScope.launch {
+            when (page.mode) {
+                PairingPageMode.COLOR -> {
+                    if (colorPairingFlow.checkTimeout()) {
+                        handlePairingFlowResult(PairingMethod.COLOR, target, page.colorSupported)
+                    }
+                }
+                PairingPageMode.CODE -> {
+                    if (codePairingFlow.checkTimeout()) {
+                        handlePairingFlowResult(PairingMethod.CODE, target, page.colorSupported)
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    private fun retryPairing() {
+        val page = _pairingPage.value
+        val target = page.target ?: return
+        when (page.mode) {
+            PairingPageMode.COLOR -> if (!page.color.busy) {
+                launchColorPairing(target, page.colorSupported, page.notice)
+            }
+            PairingPageMode.CODE -> if (!page.code.busy) {
+                launchCodePairing(target, page.colorSupported, page.notice)
+            }
+            else -> Unit
+        }
+    }
+
+    fun onPairingCompleteAndConnect() = completePairingSuccess()
+
+    private fun completePairingSuccess() {
+        val page = _pairingPage.value
+        val target = page.target ?: return
+        if (page.activeSuccessOutcome == null) return
+        if (page.color.busy || page.code.busy) return
+        when (page.mode) {
+            PairingPageMode.COLOR -> viewModelScope.launch {
+                colorPairingFlow.dismiss()
+                colorPairingFlow.reset()
+            }
+            PairingPageMode.CODE -> viewModelScope.launch {
+                codePairingFlow.dismiss()
+                codePairingFlow.reset()
+            }
+            else -> Unit
+        }
+        _pairingPage.value = PairingPageState()
+        endpoints.setServerHost(target.host)
+        endpoints.setServerPort(target.port)
+        _uiState.update {
+            it.copy(
+                serverHost = target.host,
+                serverPort = target.port,
+                connectionStatus = ConnectionStatus.CONNECTING,
+                connectionError = null
+            )
+        }
+        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
+        connectRobot()
+    }
+
+    fun onPairingReturnToList() = returnPairingToDiscovery()
+
+    private fun returnPairingToDiscovery() {
+        val page = _pairingPage.value
+        pairingEntryJob?.cancel()
+        pairingEntryJob = null
+        when (page.mode) {
+            PairingPageMode.COLOR -> {
+                if (colorPairingFlow.state.value.busy) return
+                val wasActive = colorPairingFlow.state.value.stage == ColorPairingStage.SELECTING
+                viewModelScope.launch {
+                    val result = colorPairingFlow.dismiss()
+                    if (!result.closed) return@launch
+                    colorPairingFlow.reset()
+                    _pairingPage.update {
+                        it.copy(
+                            mode = PairingPageMode.IDLE,
+                            target = null,
+                            occupied = null,
+                            notice = null,
+                            color = colorPairingFlow.state.value,
+                            code = codePairingFlow.state.value
+                        )
+                    }
+                    restoreDiscoveryList()
+                    if (wasActive && result.message.isNotBlank()) showPairingNotice(result.message)
+                }
+            }
+            PairingPageMode.CODE -> {
+                if (codePairingFlow.state.value.busy) return
+                val wasActive = codePairingFlow.state.value.stage == CodePairingStage.ENTERING
+                viewModelScope.launch {
+                    val result = codePairingFlow.dismiss()
+                    if (!result.closed) return@launch
+                    codePairingFlow.reset()
+                    _pairingPage.update {
+                        it.copy(
+                            mode = PairingPageMode.IDLE,
+                            target = null,
+                            occupied = null,
+                            notice = null,
+                            color = colorPairingFlow.state.value,
+                            code = codePairingFlow.state.value
+                        )
+                    }
+                    restoreDiscoveryList()
+                    if (wasActive && result.message.isNotBlank()) showPairingNotice(result.message)
+                }
+            }
+            else -> {
+                _pairingPage.value = PairingPageState()
+                restoreDiscoveryList()
+            }
+        }
+    }
+
+    private fun restoreDiscoveryList() {
+        if (_discoveryState.value.screen != DiscoveryScreen.LIST) {
+            _discoveryState.value = _discoveryState.value.copy(
+                screen = DiscoveryScreen.LIST,
+                connectErrorSsid = null,
+                connectError = null
+            )
+        }
+        val snapshot = lastDiscoverySnapshot
+        if (snapshot != null) {
+            _discoveryState.value = snapshot.copy(
+                screen = DiscoveryScreen.LIST,
+                scanPhase = if (snapshot.devices.isEmpty()) snapshot.scanPhase else DiscoveryScanPhase.DONE
+            )
+        } else if (_discoveryState.value.devices.isEmpty()) {
+            startDiscoveryScan()
+        }
+    }
+
+    fun onPairingModalAction(action: com.gamepad.controller.presentation.pairing.PairingModalAction) {
+        when (action) {
+            com.gamepad.controller.presentation.pairing.PairingModalAction.NONE -> Unit
+            com.gamepad.controller.presentation.pairing.PairingModalAction.RETURN_LIST ->
+                returnPairingToDiscovery()
+            com.gamepad.controller.presentation.pairing.PairingModalAction.RETRY -> retryPairing()
+            com.gamepad.controller.presentation.pairing.PairingModalAction.REFRESH_REPLAY -> onPairingReflash()
+            com.gamepad.controller.presentation.pairing.PairingModalAction.SWITCH_CODE ->
+                onPairingSwitchMethod(PairingMethod.CODE)
+            com.gamepad.controller.presentation.pairing.PairingModalAction.SWITCH_COLOR ->
+                onPairingSwitchMethod(PairingMethod.COLOR)
+            com.gamepad.controller.presentation.pairing.PairingModalAction.COMPLETE_CONNECT ->
+                completePairingSuccess()
+        }
+    }
+
+    private fun handlePairingBack(): Boolean {
+        val page = _pairingPage.value
+        return when (page.mode) {
+            PairingPageMode.IDLE -> false
+            PairingPageMode.CHECKING -> {
+                pairingEntryJob?.cancel()
+                pairingEntryJob = null
+                _pairingPage.value = PairingPageState()
+                restoreDiscoveryList()
+                true
+            }
+            PairingPageMode.OCCUPIED -> {
+                _pairingPage.value = PairingPageState()
+                restoreDiscoveryList()
+                true
+            }
+            PairingPageMode.COLOR, PairingPageMode.CODE -> {
+                if (page.activeSuccessOutcome != null) {
+                    completePairingSuccess()
+                } else {
+                    returnPairingToDiscovery()
+                }
+                true
+            }
+        }
+    }
+
+    private fun showPairingNotice(message: String) {
+        if (message.isBlank()) return
+        pairingNoticeJob?.cancel()
+        _pairingNotice.value = message
+        pairingNoticeJob = viewModelScope.launch {
+            delay(4_000L)
+            if (_pairingNotice.value == message) _pairingNotice.value = null
+        }
+    }
+
+    fun dismissPairingNotice() {
+        pairingNoticeJob?.cancel()
+        pairingNoticeJob = null
+        _pairingNotice.value = null
     }
 
     private fun UiState.withScreenTimeout(): UiState = copy(
@@ -901,6 +1447,7 @@ class RobotControlViewModel @Inject constructor(
         observeSkillState()
         observeSkillEvents()
         observeTakeover()
+        observePairingFlows()
         setupChannelCallbacks()
     }
 
@@ -978,6 +1525,19 @@ class RobotControlViewModel @Inject constructor(
                         _uiState.value.connectionError
                     }
                 )
+            }
+        }
+    }
+
+    private fun observePairingFlows() {
+        viewModelScope.launch {
+            colorPairingFlow.state.collect { state ->
+                _pairingPage.update { it.copy(color = state) }
+            }
+        }
+        viewModelScope.launch {
+            codePairingFlow.state.collect { state ->
+                _pairingPage.update { it.copy(code = state) }
             }
         }
     }

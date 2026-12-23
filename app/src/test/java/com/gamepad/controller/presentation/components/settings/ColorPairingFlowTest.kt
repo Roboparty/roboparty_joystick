@@ -75,6 +75,12 @@ class ColorPairingFlowTest {
             return PairTiming(prepareS = 2.0, onS = 1.0, gapS = 0.25, count = 4)
         }
 
+        override suspend fun startCodePairing(): PairingUseCase.Session =
+            error("unused in color flow tests")
+
+        override suspend fun submitCode(sessionId: String, code: String): PairingUseCase.Outcome =
+            error("unused in color flow tests")
+
         override suspend fun cancelPairing(sessionId: String) {
             cancelCalls++
             cancelError?.let { throw it }
@@ -365,6 +371,92 @@ class ColorPairingFlowTest {
         submitGate.complete(Unit)
         submitJob.join()
         assertEquals(ColorPairingStage.SUCCESS, flow.state.value.stage)
+    }
+
+    @Test
+    fun `clear reset and replay timing fields support page reuse`() = runBlocking {
+        var now = 1_000L
+        val backend = FakeBackend()
+        val coordinator = PairingSessionCoordinator(clock = { now })
+        val flow = ColorPairingFlow(backend, coordinator, { now })
+        flow.startPairing()
+        assertEquals(1_000L, flow.state.value.flashStartedAtMs)
+        assertEquals(3.0, flow.state.value.flashTiming.prepareS, 0.0)
+        flow.addColor("red")
+        flow.addColor("red")
+        assertTrue(flow.state.value.canClear)
+        flow.clearColors()
+        assertTrue(flow.state.value.selectedColors.isEmpty())
+        assertFalse(flow.state.value.canClear)
+
+        now = 2_500L
+        flow.addColor("blue")
+        flow.replay()
+        val replayed = flow.state.value
+        assertTrue(replayed.selectedColors.isEmpty())
+        assertEquals(2_500L, replayed.flashStartedAtMs)
+        assertEquals(2.0, replayed.flashTiming.prepareS, 0.0)
+        assertNull(replayed.errorCode)
+
+        flow.clearColors()
+        val closed = flow.dismiss()
+        assertTrue(closed.closed)
+        flow.reset()
+        assertEquals(ColorPairingStage.INTRO, flow.state.value.stage)
+        assertNull(flow.state.value.session)
+    }
+
+    @Test
+    fun `start failures expose occupied and unsupported codes for page routing`() = runBlocking {
+        val backend = FakeBackend()
+        val coordinator = PairingSessionCoordinator(clock = { 1_000L })
+        val flow = ColorPairingFlow(backend, coordinator, { 1_000L })
+        backend.startError = PairingFailure(
+            "PAIR_BUSY_CONTROLLING",
+            "上一个掌机正在操控机器人，请先在上一个掌机上手动取消操控或断连后再配对"
+        )
+        flow.startPairing()
+        assertEquals(ColorPairingStage.ERROR, flow.state.value.stage)
+        assertEquals("PAIR_BUSY_CONTROLLING", flow.state.value.errorCode)
+        assertNull(coordinator.activeSession())
+
+        flow.reset()
+        backend.startError = PairingFailure(
+            "PAIR_METHOD_UNSUPPORTED",
+            "机器人不支持该配对方式"
+        )
+        flow.startPairing()
+        assertEquals("PAIR_METHOD_UNSUPPORTED", flow.state.value.errorCode)
+    }
+
+    @Test
+    fun `invalid color and block failures keep error metadata`() = runBlocking {
+        val backend = FakeBackend()
+        val coordinator = PairingSessionCoordinator(clock = { 1_000L })
+        val flow = ColorPairingFlow(backend, coordinator, { 1_000L })
+        flow.startPairing()
+        listOf("red", "red", "blue", "green").forEach(flow::addColor)
+        backend.submitError = PairingFailure(
+            "PAIR_COLOR_INVALID",
+            "颜色序列错误，剩余 2 次尝试",
+            remainingAttempts = 2
+        )
+        flow.submit()
+        assertEquals("PAIR_COLOR_INVALID", flow.state.value.errorCode)
+        assertEquals(2, flow.state.value.remainingAttempts)
+
+        listOf("red", "red", "blue", "green").forEach(flow::addColor)
+        backend.submitError = PairingFailure(
+            "PAIR_BLOCKED",
+            "该设备公钥已被禁止配对，封禁剩余时间 2小时0分0秒",
+            remainingSeconds = 7200,
+            remainingAttempts = 0
+        )
+        flow.submit()
+        assertEquals(ColorPairingStage.ERROR, flow.state.value.stage)
+        assertEquals("PAIR_BLOCKED", flow.state.value.errorCode)
+        assertEquals(7200L, flow.state.value.remainingSeconds)
+        assertNotNull(flow.state.value.blockedUntilMs)
     }
 
     @Test

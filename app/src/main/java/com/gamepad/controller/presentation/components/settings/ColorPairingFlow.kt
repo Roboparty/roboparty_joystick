@@ -4,6 +4,7 @@
 package com.gamepad.controller.presentation.components.settings
 
 import com.gamepad.controller.data.auth.PairFailureCodes
+import com.gamepad.controller.data.auth.PairTiming
 import com.gamepad.controller.data.auth.PairingBackend
 import com.gamepad.controller.data.auth.PairingColors
 import com.gamepad.controller.data.auth.PairingFailure
@@ -36,8 +37,14 @@ data class ColorPairingState(
     val selectedColors: List<String> = emptyList(),
     val message: String = "",
     val error: String? = null,
+    val errorCode: String? = null,
+    val remainingSeconds: Long? = null,
+    val remainingAttempts: Int? = null,
+    val blockedUntilMs: Long? = null,
     val outcome: PairingUseCase.Outcome? = null,
-    val deadlineMs: Long? = null
+    val deadlineMs: Long? = null,
+    val flashStartedAtMs: Long? = null,
+    val flashTiming: PairTiming = PairTiming()
 ) {
     val busy: Boolean
         get() = stage in setOf(
@@ -58,6 +65,8 @@ data class ColorPairingState(
 
     val canUndo: Boolean
         get() = stage == ColorPairingStage.SELECTING && !busy && selectedColors.isNotEmpty()
+
+    val canClear: Boolean get() = canUndo
 
     val canReplay: Boolean
         get() = stage == ColorPairingStage.SELECTING && !busy && session != null
@@ -105,8 +114,13 @@ class ColorPairingFlow internal constructor(
                 selectedColors = emptyList(),
                 outcome = null,
                 deadlineMs = null,
+                flashStartedAtMs = null,
                 message = message,
-                error = message
+                error = message,
+                errorCode = "PAIR_BUSY",
+                remainingSeconds = null,
+                remainingAttempts = null,
+                blockedUntilMs = null
             )
             publishFailure(message = message)
             return
@@ -117,8 +131,13 @@ class ColorPairingFlow internal constructor(
             selectedColors = emptyList(),
             outcome = null,
             deadlineMs = null,
+            flashStartedAtMs = null,
             message = "正在发起配对...",
-            error = null
+            error = null,
+            errorCode = null,
+            remainingSeconds = null,
+            remainingAttempts = null,
+            blockedUntilMs = null
         )
         try {
             val session = backend.startColorPairing()
@@ -150,14 +169,21 @@ class ColorPairingFlow internal constructor(
                 session = session,
                 selectedColors = emptyList(),
                 deadlineMs = deadline,
+                flashStartedAtMs = startedAt,
+                flashTiming = session.timing,
                 message = "请按灯板显示顺序点选 ${PairingColors.ROUNDS} 次颜色",
-                error = null
+                error = null,
+                errorCode = null,
+                remainingSeconds = null,
+                remainingAttempts = null,
+                blockedUntilMs = null
             )
         } catch (e: CancellationException) {
             coordinator.finish()
             throw e
         } catch (e: Exception) {
             val message = "发起配对失败: ${e.message}"
+            val failure = e as? PairingFailure
             coordinator.clearSession()
             publishFailure(message, e, prefix = "发起配对失败")
             _state.value = _state.value.copy(
@@ -166,8 +192,13 @@ class ColorPairingFlow internal constructor(
                 selectedColors = emptyList(),
                 outcome = null,
                 deadlineMs = null,
+                flashStartedAtMs = null,
                 message = message,
-                error = message
+                error = message,
+                errorCode = failure?.code?.takeIf { it.isNotBlank() } ?: "PAIR_START_FAILED",
+                remainingSeconds = failure?.remainingSeconds,
+                remainingAttempts = failure?.remainingAttempts,
+                blockedUntilMs = blockedUntil(failure)
             )
         } finally {
             coordinator.finish()
@@ -194,8 +225,25 @@ class ColorPairingFlow internal constructor(
         if (!current.canUndo) return
         _state.value = current.copy(
             selectedColors = PairingColors.undo(current.selectedColors),
-            error = null
+            error = null,
+            errorCode = null
         )
+    }
+
+    fun clearColors() {
+        val current = _state.value
+        if (!current.canClear) return
+        _state.value = current.copy(
+            selectedColors = emptyList(),
+            error = null,
+            errorCode = null
+        )
+    }
+
+    /** 重新回到可发起状态（页面重新进入/切换配对方式时复用同一流程实例）。 */
+    fun reset() {
+        if (_state.value.busy) return
+        _state.value = ColorPairingState()
     }
 
     suspend fun replay() {
@@ -209,7 +257,8 @@ class ColorPairingFlow internal constructor(
         _state.value = current.copy(
             stage = ColorPairingStage.REPLAYING,
             message = "正在请求重播灯色序列...",
-            error = null
+            error = null,
+            errorCode = null
         )
         try {
             val timing = backend.replayColor(session.sessionId)
@@ -229,7 +278,11 @@ class ColorPairingFlow internal constructor(
                 selectedColors = emptyList(),
                 message = "已请求重播：灯板将在约 ${formatSeconds(timing.prepareS)} 秒后再次显示 " +
                     "${timing.count} 次颜色，请重新按顺序点选",
-                error = null
+                error = null,
+                errorCode = null,
+                remainingAttempts = null,
+                flashStartedAtMs = at,
+                flashTiming = timing
             )
         } catch (e: CancellationException) {
             coordinator.finish()
@@ -286,9 +339,14 @@ class ColorPairingFlow internal constructor(
                 session = null,
                 selectedColors = emptyList(),
                 deadlineMs = null,
+                flashStartedAtMs = null,
                 outcome = outcome,
                 message = message,
-                error = null
+                error = null,
+                errorCode = null,
+                remainingSeconds = null,
+                remainingAttempts = null,
+                blockedUntilMs = null
             )
         } catch (e: CancellationException) {
             coordinator.finish()
@@ -354,9 +412,14 @@ class ColorPairingFlow internal constructor(
             session = null,
             selectedColors = emptyList(),
             deadlineMs = null,
+            flashStartedAtMs = null,
             outcome = null,
             message = message,
-            error = message
+            error = message,
+            errorCode = "PAIR_TIMEOUT",
+            remainingSeconds = null,
+            remainingAttempts = null,
+            blockedUntilMs = null
         )
         return true
     }
@@ -426,8 +489,13 @@ class ColorPairingFlow internal constructor(
                 session = null,
                 selectedColors = emptyList(),
                 deadlineMs = null,
+                flashStartedAtMs = null,
                 message = message,
-                error = null
+                error = null,
+                errorCode = null,
+                remainingSeconds = null,
+                remainingAttempts = null,
+                blockedUntilMs = null
             )
             return ColorPairingCloseResult(closed = true, message = message, refresh = false)
         }
@@ -437,7 +505,9 @@ class ColorPairingFlow internal constructor(
             session = null,
             selectedColors = emptyList(),
             deadlineMs = null,
-            error = null
+            flashStartedAtMs = null,
+            error = null,
+            errorCode = null
         )
         return ColorPairingCloseResult(closed = true, message = message, refresh = false)
     }
@@ -469,7 +539,10 @@ class ColorPairingFlow internal constructor(
                 stage = ColorPairingStage.SELECTING,
                 selectedColors = emptyList(),
                 message = message,
-                error = message
+                error = message,
+                errorCode = code,
+                remainingSeconds = failure?.remainingSeconds,
+                remainingAttempts = failure?.remainingAttempts
             )
             return
         }
@@ -494,9 +567,14 @@ class ColorPairingFlow internal constructor(
                 session = null,
                 selectedColors = emptyList(),
                 deadlineMs = null,
+                flashStartedAtMs = null,
                 outcome = null,
                 message = message,
-                error = message
+                error = message,
+                errorCode = code.takeIf { it.isNotBlank() },
+                remainingSeconds = failure?.remainingSeconds,
+                remainingAttempts = failure?.remainingAttempts,
+                blockedUntilMs = blockedUntil(failure)
             )
             return
         }
@@ -518,8 +596,19 @@ class ColorPairingFlow internal constructor(
             stage = ColorPairingStage.SELECTING,
             session = session,
             message = message,
-            error = message
+            error = message,
+            errorCode = code.takeIf { it.isNotBlank() },
+            remainingSeconds = failure?.remainingSeconds,
+            remainingAttempts = failure?.remainingAttempts
         )
+    }
+
+    private fun blockedUntil(failure: PairingFailure?): Long? {
+        if (failure == null) return null
+        val untilMs = failure.blockedUntil?.let { (it * 1000.0).toLong() }
+        if (untilMs != null && untilMs > 0) return untilMs
+        val remaining = failure.remainingSeconds ?: return null
+        return clock() + remaining * 1000L
     }
 
     private fun publishFailure(
