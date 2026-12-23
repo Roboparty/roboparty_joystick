@@ -83,8 +83,6 @@ data class UiState(
     val inferenceReady: Boolean = true,
     // 租约：被服务端回收 / 被别的控制端占用。都不是连接故障。
     val leaseState: LeaseState = LeaseState.IDLE,
-    val controlLost: Boolean = false,
-    val controlBusy: Boolean = false,
     // 接管确认：上一台收到别台请求；本机作为请求方的占用/等待/确认/拒绝状态。
     val takeoverRequest: TakeoverRequest? = null,
     val takeoverOutcome: TakeoverOutcome? = null,

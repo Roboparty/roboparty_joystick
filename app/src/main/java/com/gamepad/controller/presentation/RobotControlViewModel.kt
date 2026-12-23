@@ -39,7 +39,6 @@ import com.gamepad.controller.domain.model.InputMerger
 import com.gamepad.controller.domain.model.InputSourceId
 import com.gamepad.controller.domain.model.EstopStatus
 import com.gamepad.controller.domain.model.InferenceRestartState
-import com.gamepad.controller.domain.model.LeaseState
 import com.gamepad.controller.domain.model.PostureMode
 import com.gamepad.controller.domain.model.RawInput
 import com.gamepad.controller.domain.model.SkillActionPhase
@@ -845,13 +844,7 @@ class RobotControlViewModel @Inject constructor(
         }
         viewModelScope.launch {
             controlChannel.leaseState.collect { lease ->
-                _uiState.update {
-                    it.copy(
-                        leaseState = lease,
-                        controlLost = lease == LeaseState.LOST,
-                        controlBusy = lease == LeaseState.BUSY
-                    )
-                }
+                _uiState.update { it.copy(leaseState = lease) }
             }
         }
     }

@@ -24,16 +24,16 @@ data class TakeoverRequest(
 enum class TakeoverStatus(val wire: String, val defaultMessage: String) {
     WAITING(
         "waiting",
-        "上一个掌机正在操控，已发送接管确认请求；请先在上一个掌机上手动取消操控或断连，或等待上一台确认释放"
+        "上一个掌机正在操控，已发送接管确认请求；请先在上一个掌机上释放控制权，或等待上一台确认释放"
     ),
     ACCEPTED("accepted", "上一个掌机已确认释放控制权，正在接管"),
     REJECTED(
         "rejected",
-        "上一个掌机拒绝了接管请求；请先在上一个掌机上手动取消操控或断连后再重试"
+        "上一个掌机拒绝了接管请求；请先在上一个掌机上释放控制权后再重试"
     ),
     EXPIRED(
         "expired",
-        "接管确认请求已超时；请先在上一个掌机上手动取消操控或断连后再重试"
+        "接管确认请求已超时；请先在上一个掌机上释放控制权后再重试"
     ),
     RELEASED("released", "上一个掌机已释放控制权，正在接管"),
     CANCELLED("cancelled", "接管请求已取消"),

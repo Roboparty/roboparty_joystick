@@ -151,7 +151,7 @@ class WssControlChannel(
     private val _takeoverOutcome = MutableStateFlow<TakeoverOutcome?>(null)
     override val takeoverOutcome: StateFlow<TakeoverOutcome?> = _takeoverOutcome.asStateFlow()
     private val takeoverGate = ControlTakeoverGate()
-    @Volatile private var manualControlReleased = false
+    private val leaseMode = ControlLeaseMode()
     override val hasLease: Boolean get() = hasControlLease
 
     @Volatile private var tokenExpiresAtElapsed = 0L
@@ -268,7 +268,7 @@ class WssControlChannel(
         socket?.close(1000, "client disconnect")
 
         hasControlLease = false
-        manualControlReleased = false
+        leaseMode.reset()
         takeoverGate.reset()
         _takeoverRequest.value = null
         _takeoverOutcome.value = null
@@ -350,7 +350,7 @@ class WssControlChannel(
     override fun sendControl(packet: ControlPacket) {
         val socket = webSocket ?: return
         if (!_isConnected.value) return
-        if (manualControlReleased) return
+        if (!leaseMode.canSendControl) return
         if (!hasControlLease) {
             requestLease()
             return
@@ -360,7 +360,7 @@ class WssControlChannel(
 
     private fun requestLease() {
         if (hasControlLease || leaseJob?.isActive == true) return
-        if (manualControlReleased || !takeoverGate.allowAutoAcquire()) return
+        if (!leaseMode.canAutoAcquire || !takeoverGate.allowAutoAcquire()) return
         if (!leaseBackoff.mayRetry(SystemClock.elapsedRealtime())) return
         leaseJob = scope.launch { acquireLease() }
     }
@@ -374,6 +374,7 @@ class WssControlChannel(
     private suspend fun acquireLease(): Boolean = leaseMutex.withLock {
         if (hasControlLease) return@withLock true
         if (!_isConnected.value) return@withLock false
+        if (!leaseMode.canAutoAcquire) return@withLock false
         val socket = webSocket ?: return@withLock false
         val deferred = CompletableDeferred<Boolean>()
         leaseCompletable = deferred
@@ -411,7 +412,7 @@ class WssControlChannel(
         if (!cleared) return false
         // 结束在途的获取，免得排队等一个服务端会以 CONTROL_STOPPED 回绝的尝试。
         // 句柄留着：清空它可能抹掉这期间新起的那一次。
-        manualControlReleased = false
+        leaseMode.request()
         takeoverGate.onManualRetry()
         leaseBackoff.reset()
         leaseJob?.cancelAndJoin()
@@ -481,7 +482,7 @@ class WssControlChannel(
         _takeoverRequest.value = null
         if (accept) {
             // 已同意让出：停止发控制帧和心跳，等服务端释放回执；不自动抢回。
-            manualControlReleased = true
+            leaseMode.release()
             takeoverGate.onManualRelease()
            leaseRetryJob?.cancel()
             leaseRetryJob = null
@@ -502,7 +503,7 @@ class WssControlChannel(
     override fun releaseControl() {
         val socket = webSocket ?: return
         if (!_isConnected.value) return
-        manualControlReleased = true
+        leaseMode.release()
         takeoverGate.onManualRelease()
         leaseRetryJob?.cancel()
         leaseRetryJob = null
@@ -519,7 +520,7 @@ class WssControlChannel(
     }
 
     override fun requestControl() {
-        manualControlReleased = false
+        leaseMode.request()
         takeoverGate.onManualRetry()
         leaseRetryJob?.cancel()
         leaseRetryJob = null
@@ -680,8 +681,9 @@ class WssControlChannel(
             val wasBlocked = _status.value?.route == RouteState.ROUTE_STATE_GAMEPAD
             _status.value = status
             if (wasBlocked && status.route != RouteState.ROUTE_STATE_GAMEPAD &&
-                !hasControlLease && _isConnected.value) {
-                // 手柄让出来了，把控制权要回来。
+                !hasControlLease && _isConnected.value &&
+                leaseMode.canAutoAcquire && takeoverGate.allowAutoAcquire()) {
+                // 手柄让出来了，把控制权要回来；用户主动释放控制权时不抢回。
                 scope.launch { acquireLease() }
             }
             // 粘性通知表达的是条件：条件没了就撤掉，否则横幅会一直回落显示它。
@@ -750,7 +752,7 @@ class WssControlChannel(
             "acquired" -> {
                 // 拿到租约的唯一入口：即使等它的协程已经超时，心跳也必须在这里启动。
                 hasControlLease = true
-                manualControlReleased = false
+                leaseMode.onLeaseAcquired()
                 takeoverGate.onHeld()
                 leaseBackoff.reset()
                 leaseRetryJob?.cancel()
@@ -766,18 +768,18 @@ class WssControlChannel(
             "released", "expired" -> {
                 hasControlLease = false
                 val intentional = status == "released" &&
-                    (manualControlReleased || reason == "manual_release" ||
+                    (leaseMode.released || reason == "manual_release" ||
                         reason == "takeover_accepted")
                 if (intentional) {
-                    // 自己取消操控或确认让渡：不自动抢回，等用户手动请求。
-                    manualControlReleased = true
+                    // 自己释放控制权或确认让渡：不自动抢回，等用户手动请求。
+                    leaseMode.release()
                     takeoverGate.onManualRelease()
                     leaseRetryJob?.cancel()
                     leaseRetryJob = null
                     _leaseState.value = LeaseState.IDLE
                     if (reason == "manual_release") _takeoverOutcome.value = null
                 } else {
-                    // 服务端回收了控制权：标出来让 UI 提示，但不拆会话。
+                    // 服务端回收了控制权：等后续控制帧自动重取，不拆会话。
                     _leaseState.value = LeaseState.LOST
                     leaseBackoff.recordFailure(SystemClock.elapsedRealtime())
                 }
@@ -809,9 +811,10 @@ class WssControlChannel(
         leaseRetryJob?.cancel()
         // 手柄占着路由时重试必然一直 busy：等它交回来再要，别整夜空转。
         if (_status.value?.route == RouteState.ROUTE_STATE_GAMEPAD) return
+        if (!leaseMode.canAutoAcquire) return
         leaseRetryJob = scope.launch {
             delay(LEASE_BUSY_RETRY_MS)
-            if (_isConnected.value && !hasControlLease) acquireLease()
+            if (_isConnected.value && !hasControlLease && leaseMode.canAutoAcquire) acquireLease()
         }
     }
 
@@ -948,7 +951,7 @@ class WssControlChannel(
                     requestId = "",
                     status = TakeoverStatus.WAITING,
                     message = message.ifBlank {
-                        "上一个掌机正在操控，请先在上一个掌机上手动取消操控或断连后再连接"
+                        "上一个掌机正在操控，请先在上一个掌机上释放控制权后再连接"
                     }
                 )
                 scheduleLeaseRetry()
@@ -988,7 +991,7 @@ class WssControlChannel(
             _takeoverOutcome.value = TakeoverOutcome(requestId, status, message)
             when (status) {
                 TakeoverStatus.ACCEPTED, TakeoverStatus.RELEASED -> {
-                    manualControlReleased = false
+                    leaseMode.request()
                     leaseRetryJob?.cancel()
                     leaseRetryJob = null
                     leaseBackoff.reset()

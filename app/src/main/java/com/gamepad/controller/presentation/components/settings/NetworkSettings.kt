@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -54,22 +56,38 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.gamepad.controller.domain.model.ControlLeaseAction
+import com.gamepad.controller.domain.model.ControlLeaseUiPolicy
+import com.gamepad.controller.domain.model.LeaseState
 import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavDialog
 import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
 
 /**
  * 网络设置内容
  *
- * 显示 WiFi 状态、服务器 IP、当前连接网络、可用网络列表
+ * 显示控制权切换、WiFi 状态、服务器 IP、当前连接网络、可用网络列表
  */
 @Composable
 fun NetworkSettings(
     serverHost: String,
     serverPort: Int,
     onServerConfigChanged: (host: String, port: Int) -> Unit,
+    connected: Boolean = false,
+    leaseState: LeaseState = LeaseState.IDLE,
+    onReleaseControl: () -> Unit = {},
+    onRequestControl: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val leaseActionUi = ControlLeaseUiPolicy.action(leaseState, connected)
+    val onLeaseAction: () -> Unit = {
+        if (leaseActionUi.enabled) {
+            when (leaseActionUi.action) {
+                ControlLeaseAction.RELEASE -> onReleaseControl()
+                ControlLeaseAction.REQUEST -> onRequestControl()
+            }
+        }
+    }
     var showEditDialog by remember { mutableStateOf(false) }
     var editHost by remember { mutableStateOf(serverHost) }
     var editPort by remember { mutableStateOf(serverPort.toString()) }
@@ -189,6 +207,53 @@ fun NetworkSettings(
         modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // ---- 控制权操作区：释放/重新获取控制租约，不涉及断开连接 ----
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFFF8F9FA))
+                .settingsNavItem(
+                    id = "network-control-lease",
+                    shape = RoundedCornerShape(12.dp),
+                    enabled = leaseActionUi.enabled,
+                    onConfirm = onLeaseAction
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "控制权",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1A1A2E)
+                )
+                Text(
+                    text = leaseActionUi.description,
+                    fontSize = 12.sp,
+                    color = Color(0xFF666666)
+                )
+            }
+            Button(
+                onClick = onLeaseAction,
+                enabled = leaseActionUi.enabled,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (leaseActionUi.action == ControlLeaseAction.RELEASE) {
+                        Color(0xFF2D7FF9)
+                    } else {
+                        Color(0xFF3FB950)
+                    }
+                )
+            ) {
+                Text(leaseActionUi.label, fontSize = 13.sp)
+            }
+        }
+
         // ---- 第一行：无线局域网开关 ----
         Row(
             modifier = Modifier

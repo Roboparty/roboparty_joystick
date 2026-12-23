@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 [cenliey]
+
+package com.gamepad.controller.domain.model
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ControlLeaseUiModelTest {
+
+    @Test
+    fun mainBannerIsSilentForHeldIdleAndAutoReacquireLost() {
+        for (lease in listOf(LeaseState.HELD, LeaseState.IDLE, LeaseState.LOST)) {
+            assertEquals(
+                ControlLeaseBanner.NONE,
+                ControlLeaseUiPolicy.mainBanner(lease, appBlocked = false)
+            )
+            assertEquals(
+                ControlLeaseBanner.NONE,
+                ControlLeaseUiPolicy.mainBanner(lease, appBlocked = true)
+            )
+        }
+    }
+
+    @Test
+    fun busyByOtherShowsBannerUnlessPhysicalGamepadBlocks() {
+        assertEquals(
+            ControlLeaseBanner.BUSY_BY_OTHER,
+            ControlLeaseUiPolicy.mainBanner(LeaseState.BUSY, appBlocked = false)
+        )
+        // 手柄占用时由手柄提示表达，不再重复提示“其他控制端”。
+        assertEquals(
+            ControlLeaseBanner.NONE,
+            ControlLeaseUiPolicy.mainBanner(LeaseState.BUSY, appBlocked = true)
+        )
+        assertTrue(ControlLeaseUiPolicy.BUSY_BY_OTHER_MESSAGE.contains("释放控制权"))
+    }
+
+    @Test
+    fun heldShowsReleaseAndAfterReleaseShowsRequest() {
+        val held = ControlLeaseUiPolicy.action(LeaseState.HELD, connected = true)
+        assertEquals(ControlLeaseAction.RELEASE, held.action)
+        assertEquals("释放控制权", held.label)
+        assertTrue(held.enabled)
+        assertTrue(held.description.contains("释放控制权"))
+        assertFalse(held.description.contains("断开"))
+
+        // 释放后通道进入 IDLE 且保持连接，按钮变为重新获取。
+        val released = ControlLeaseUiPolicy.action(LeaseState.IDLE, connected = true)
+        assertEquals(ControlLeaseAction.REQUEST, released.action)
+        assertEquals("重新获取控制权", released.label)
+        assertTrue(released.enabled)
+        assertTrue(released.description.contains("重新获取"))
+        assertFalse(released.description.contains("断开"))
+    }
+
+    @Test
+    fun busyAndLostOfferRequestAgain() {
+        for (lease in listOf(LeaseState.BUSY, LeaseState.LOST)) {
+            val action = ControlLeaseUiPolicy.action(lease, connected = true)
+            assertEquals(ControlLeaseAction.REQUEST, action.action)
+            assertEquals("重新获取控制权", action.label)
+            assertTrue(action.enabled)
+        }
+    }
+
+    @Test
+    fun disconnectedDisablesControlLeaseAction() {
+        val action = ControlLeaseUiPolicy.action(LeaseState.IDLE, connected = false)
+        assertFalse(action.enabled)
+        assertTrue(action.description.contains("未连接"))
+        assertFalse(action.description.contains("断开"))
+    }
+}
