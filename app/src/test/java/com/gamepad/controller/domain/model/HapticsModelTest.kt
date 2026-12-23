@@ -168,4 +168,64 @@ class HapticsModelTest {
         assertNotNull(engine.currentState())
         assertTrue(engine.trigger(HapticsEvent.CONNECT_SUCCESS, true, TerminalType.HANDHELD).accepted)
     }
+
+    @Test
+    fun myDevicesBlockedSwitchAndDisconnectMapToFailOrBlockOnly() {
+        for (blocked in listOf(
+            DeviceSwitchDecision.BLOCK_DISCONNECTED,
+            DeviceSwitchDecision.BLOCK_UNSAFE,
+            DeviceSwitchDecision.BLOCK_NOT_DISABLED
+        )) {
+            assertEquals(HapticsEvent.FAIL_OR_BLOCK, MyDevicesHapticPolicy.eventFor(blocked))
+        }
+        assertNull(MyDevicesHapticPolicy.eventFor(DeviceSwitchDecision.CONNECT))
+        assertNull(MyDevicesHapticPolicy.eventFor(DeviceSwitchDecision.CONFIRM_SWITCH))
+
+        for (blocked in listOf(
+            DeviceDisconnectDecision.BLOCK_DISCONNECTED,
+            DeviceDisconnectDecision.BLOCK_UNSAFE,
+            DeviceDisconnectDecision.BLOCK_NOT_DISABLED
+        )) {
+            assertEquals(HapticsEvent.FAIL_OR_BLOCK, MyDevicesHapticPolicy.eventFor(blocked))
+        }
+        assertNull(MyDevicesHapticPolicy.eventFor(DeviceDisconnectDecision.NONE))
+        assertNull(MyDevicesHapticPolicy.eventFor(DeviceDisconnectDecision.CONFIRM))
+    }
+
+    @Test
+    fun myDevicesBlockedFeedbackRespectsToggleCooldownTabletAndHardwareDegradation() {
+        val event = MyDevicesHapticPolicy.eventFor(DeviceSwitchDecision.BLOCK_DISCONNECTED)
+        assertEquals(HapticsEvent.FAIL_OR_BLOCK, event)
+
+        var now = 4_000L
+        val handheld = FakeVibrator()
+        val engine = HapticsEngine(handheld, clock = { now })
+        val first = engine.trigger(event!!, enabled = true, TerminalType.HANDHELD)
+        assertTrue(first.accepted)
+        assertEquals(listOf(listOf(65L)), handheld.calls)
+        now += 100L
+        val repeat = engine.trigger(event, enabled = true, TerminalType.HANDHELD)
+        assertFalse(repeat.accepted)
+        assertEquals(HapticsSuppressReason.COOLDOWN, repeat.suppressedReason)
+
+        val disabledEngine = HapticsEngine(FakeVibrator())
+        assertEquals(
+            HapticsSuppressReason.DISABLED,
+            disabledEngine.trigger(event, enabled = false, TerminalType.HANDHELD).suppressedReason
+        )
+
+        val tabletVibrator = FakeVibrator()
+        val tabletEngine = HapticsEngine(tabletVibrator)
+        assertEquals(
+            HapticsSuppressReason.TABLET,
+            tabletEngine.trigger(event, enabled = true, TerminalType.TABLET).suppressedReason
+        )
+        assertTrue(tabletVibrator.calls.isEmpty())
+
+        val noMotorEngine = HapticsEngine(FakeVibrator(motor = false))
+        assertEquals(
+            HapticsSuppressReason.NO_MOTOR,
+            noMotorEngine.trigger(event, enabled = true, TerminalType.HANDHELD).suppressedReason
+        )
+    }
 }

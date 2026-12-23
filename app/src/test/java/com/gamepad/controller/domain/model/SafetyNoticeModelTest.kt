@@ -3,6 +3,7 @@
 
 package com.gamepad.controller.domain.model
 
+import com.gamepad.controller.data.model.enums.ConnectionStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -117,9 +118,19 @@ class SafetyNoticeModelTest {
             assertEquals("state=$state", SafetyCancelDecision.BlockNotDisabled, decision)
         }
         assertEquals(
-            SafetyCancelDecision.BlockNotDisabled,
+            SafetyCancelDecision.BlockProtectFailed,
             SafetyNoticePolicy.cancelDecision(
                 SafetyCancelInput(connected = true, bodyState = RobotBodyState.DISABLED, protectFailed = true)
+            )
+        )
+        assertEquals(
+            SafetyCancelDecision.BlockProtectFailed,
+            SafetyNoticePolicy.cancelDecision(
+                SafetyCancelInput(
+                    connected = true,
+                    bodyState = RobotBodyState.UNKNOWN,
+                    protectFailed = true
+                )
             )
         )
         assertEquals(
@@ -143,6 +154,54 @@ class SafetyNoticeModelTest {
         assertEquals(SafetyNoticeCopy.BLOCK_NOT_DISABLED, SafetyNoticePolicy.cancelMessage(SafetyCancelDecision.BlockNotDisabled))
         assertEquals(SafetyNoticeCopy.BLOCK_WAIT_CONFIRM, SafetyNoticePolicy.cancelMessage(SafetyCancelDecision.BlockWaitConfirm))
         assertEquals(SafetyNoticeCopy.BLOCK_DISCONNECTED, SafetyNoticePolicy.cancelMessage(SafetyCancelDecision.BlockDisconnected))
+        assertEquals(SafetyNoticeCopy.BLOCK_PROTECT_FAILED, SafetyNoticePolicy.cancelMessage(SafetyCancelDecision.BlockProtectFailed))
+        assertTrue(SafetyNoticeCopy.BLOCK_PROTECT_FAILED.contains("保护失败"))
+        assertNotEquals(SafetyNoticeCopy.BLOCK_NOT_DISABLED, SafetyNoticeCopy.BLOCK_PROTECT_FAILED)
+        assertTrue(SafetyNoticeCopy.BLOCK_PROTECT_FAILED != SafetyNoticeCopy.BLOCK_DISCONNECTED)
+    }
+
+    @Test
+    fun cancelInputMapsUiStateSeamWithoutHardcodingProtectFailed() {
+        val healthy = UiState(
+            connectionStatus = ConnectionStatus.CONNECTED,
+            estopStatus = EstopStatus.IDLE
+        ).toSafetyCancelInput(RobotBodyState.DISABLED)
+        assertTrue(healthy.connected)
+        assertFalse(healthy.busy)
+        assertFalse(healthy.protectFailed)
+        assertEquals(SafetyCancelDecision.AllowReturnConfirm, SafetyNoticePolicy.cancelDecision(healthy))
+
+        val protectFailed = UiState(
+            connectionStatus = ConnectionStatus.CONNECTED,
+            protectFailed = true
+        ).toSafetyCancelInput(RobotBodyState.DISABLED)
+        assertTrue(protectFailed.protectFailed)
+        assertEquals(SafetyCancelDecision.BlockProtectFailed, SafetyNoticePolicy.cancelDecision(protectFailed))
+
+        val sending = UiState(
+            connectionStatus = ConnectionStatus.CONNECTED,
+            estopStatus = EstopStatus.SENDING
+        ).toSafetyCancelInput(RobotBodyState.DISABLED)
+        assertTrue(sending.busy)
+        assertEquals(SafetyCancelDecision.BlockWaitConfirm, SafetyNoticePolicy.cancelDecision(sending))
+
+        val stopping = UiState(
+            connectionStatus = ConnectionStatus.CONNECTED,
+            isEstopping = true
+        ).toSafetyCancelInput(RobotBodyState.DISABLED)
+        assertTrue(stopping.busy)
+        assertEquals(SafetyCancelDecision.BlockWaitConfirm, SafetyNoticePolicy.cancelDecision(stopping))
+
+        val disconnected = UiState(
+            connectionStatus = ConnectionStatus.DISCONNECTED,
+            protectFailed = true
+        ).toSafetyCancelInput(RobotBodyState.DISABLED)
+        assertFalse(disconnected.connected)
+        assertEquals(SafetyCancelDecision.BlockDisconnected, SafetyNoticePolicy.cancelDecision(disconnected))
+
+        val enabled = UiState(connectionStatus = ConnectionStatus.CONNECTED)
+            .toSafetyCancelInput(RobotBodyState.ENABLED)
+        assertEquals(SafetyCancelDecision.BlockNotDisabled, SafetyNoticePolicy.cancelDecision(enabled))
     }
 
     @Test
@@ -154,7 +213,8 @@ class SafetyNoticeModelTest {
         for (blocked in listOf(
             SafetyCancelDecision.BlockDisconnected,
             SafetyCancelDecision.BlockWaitConfirm,
-            SafetyCancelDecision.BlockNotDisabled
+            SafetyCancelDecision.BlockNotDisabled,
+            SafetyCancelDecision.BlockProtectFailed
         )) {
             val next = SafetyNoticeReducer.reduce(open, SafetyNoticeEvent.Cancel(blocked))
             assertTrue(next.visible)

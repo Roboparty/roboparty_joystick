@@ -281,10 +281,74 @@ sealed interface ConfirmFlowEvent {
     data object RetryStarted : ConfirmFlowEvent
     data object StartControl : ConfirmFlowEvent
     data object OpenCurrentDevice : ConfirmFlowEvent
-    data object SessionEnded : ConfirmFlowEvent
+    /**
+     * 结束控制并进入 T-23。完整“停止确认→吊绳确认→失能”流程由后续票实现，
+     * 当前过渡 seam 要求调用方传入真实机器人本体状态，仅在已确认 DISABLED 时允许。
+     */
+    data class SessionEnded(val robotBodyState: RobotBodyState) : ConfirmFlowEvent
     /** 在首次安全须知弹窗中取消（仅失能态允许）：关闭会话态并回到 T-03。 */
     data object CancelSafety : ConfirmFlowEvent
     data object Disconnect : ConfirmFlowEvent
+}
+
+/** 过渡期结束控制门禁（完整停止/吊绳/失能流程仍由后续票实现）。 */
+enum class EndControlDecision {
+    ALLOW,
+    BLOCK_DISCONNECTED,
+    BLOCK_NOT_IN_SESSION,
+    BLOCK_VALIDATION_ERROR,
+    BLOCK_ROBOT_UNKNOWN,
+    BLOCK_ROBOT_NOT_DISABLED
+}
+
+object EndControlSessionPolicy {
+
+    fun decide(
+        state: ConfirmFlowState,
+        robotBodyState: RobotBodyState
+    ): EndControlDecision = when {
+        state.failure != null || state.mode == ConfirmPageMode.VALIDATION_ERROR ->
+            EndControlDecision.BLOCK_VALIDATION_ERROR
+        !state.connected -> EndControlDecision.BLOCK_DISCONNECTED
+        !state.inSession -> EndControlDecision.BLOCK_NOT_IN_SESSION
+        robotBodyState == RobotBodyState.UNKNOWN || robotBodyState == RobotBodyState.STALE ->
+            EndControlDecision.BLOCK_ROBOT_UNKNOWN
+        robotBodyState != RobotBodyState.DISABLED ->
+            EndControlDecision.BLOCK_ROBOT_NOT_DISABLED
+        else -> EndControlDecision.ALLOW
+    }
+
+    fun message(decision: EndControlDecision, body: RobotBodyStatusUi): String = when (decision) {
+        EndControlDecision.ALLOW -> ""
+        EndControlDecision.BLOCK_DISCONNECTED ->
+            "当前未连接机器人，无法结束控制会话。"
+        EndControlDecision.BLOCK_NOT_IN_SESSION ->
+            "当前没有进行中的控制会话，无需结束控制。"
+        EndControlDecision.BLOCK_VALIDATION_ERROR ->
+            "当前设备校验异常，无法进入“控制已结束”；请先排查设备状态或断开连接。"
+        EndControlDecision.BLOCK_ROBOT_UNKNOWN ->
+            "机器人当前状态为「${body.label}」，尚未确认失能，暂不能进入“控制已结束”；" +
+                "请等待状态同步并确认机器人已失能后再试。"
+        EndControlDecision.BLOCK_ROBOT_NOT_DISABLED ->
+            "机器人当前处于「${body.label}」态，尚未确认失能，暂不能进入“控制已结束”；" +
+                "请先使机器人失能并确认后再试。"
+    }
+}
+
+/** 连接校验完成后是否需要跳转到确认页（重连时不打断控制路由/不丢失会话态）。 */
+object ConfirmSessionFlowPolicy {
+
+    fun shouldRouteToConfirmAfterValidation(
+        route: AppRoute,
+        failure: ConfirmGateFailure?,
+        state: ConfirmFlowState
+    ): Boolean {
+        if (route == AppRoute.CONFIRM) return false
+        if (failure != null) return true
+        if (route == AppRoute.CONTROL && state.inSession) return false
+        if (state.sessionEnded) return false
+        return route in setOf(AppRoute.HOME, AppRoute.DISCOVER, AppRoute.CONTROL)
+    }
 }
 
 /**
@@ -298,21 +362,46 @@ object ConfirmFlowReducer {
     fun reduce(state: ConfirmFlowState, event: ConfirmFlowEvent): ConfirmFlowState = when (event) {
         is ConfirmFlowEvent.ConnectionBoundary,
         is ConfirmFlowEvent.Disconnect -> ConfirmFlowState()
-        is ConfirmFlowEvent.ValidationCompleted -> state.copy(
-            mode = if (event.failure != null) {
-                ConfirmPageMode.VALIDATION_ERROR
+        is ConfirmFlowEvent.ValidationCompleted -> {
+            val failure = event.failure
+            val success = failure == null && event.connected
+            if (success) {
+                val keepInSession = state.inSession
+                val keepSessionEnded = !keepInSession && state.sessionEnded
+                state.copy(
+                    mode = when {
+                        keepInSession -> ConfirmPageMode.CURRENT_DEVICE
+                        keepSessionEnded -> ConfirmPageMode.SESSION_ENDED
+                        else -> ConfirmPageMode.FIRST_CONFIRM
+                    },
+                    failure = null,
+                    speedSync = event.speedSync,
+                    connected = true,
+                    validated = true,
+                    confirmedInCurrentConnection = state.confirmedInCurrentConnection ||
+                        keepInSession || keepSessionEnded,
+                    inSession = keepInSession,
+                    sessionEnded = keepSessionEnded,
+                    retrying = false
+                )
             } else {
-                ConfirmPageMode.FIRST_CONFIRM
-            },
-            failure = event.failure,
-            speedSync = event.speedSync,
-            connected = event.connected,
-            validated = event.failure == null && event.connected,
-            confirmedInCurrentConnection = false,
-            inSession = false,
-            sessionEnded = false,
-            retrying = false
-        )
+                state.copy(
+                    mode = if (failure != null) {
+                        ConfirmPageMode.VALIDATION_ERROR
+                    } else {
+                        ConfirmPageMode.FIRST_CONFIRM
+                    },
+                    failure = failure,
+                    speedSync = event.speedSync,
+                    connected = event.connected,
+                    validated = false,
+                    confirmedInCurrentConnection = false,
+                    inSession = false,
+                    sessionEnded = false,
+                    retrying = false
+                )
+            }
+        }
         is ConfirmFlowEvent.RetryStarted -> if (
             state.mode == ConfirmPageMode.VALIDATION_ERROR &&
             state.failure?.recoverable == true
@@ -337,19 +426,18 @@ object ConfirmFlowReducer {
             state.inSession -> state.copy(mode = ConfirmPageMode.CURRENT_DEVICE)
             else -> state.copy(mode = ConfirmPageMode.FIRST_CONFIRM)
         }
-        is ConfirmFlowEvent.SessionEnded -> if (
-            !state.connected ||
-            state.failure != null ||
-            !state.inSession
-        ) {
-            state
-        } else {
-            state.copy(
-                mode = ConfirmPageMode.SESSION_ENDED,
-                inSession = false,
-                sessionEnded = true
-            )
-        }
+        is ConfirmFlowEvent.SessionEnded ->
+            if (EndControlSessionPolicy.decide(state, event.robotBodyState) !=
+                EndControlDecision.ALLOW
+            ) {
+                state
+            } else {
+                state.copy(
+                    mode = ConfirmPageMode.SESSION_ENDED,
+                    inSession = false,
+                    sessionEnded = true
+                )
+            }
         is ConfirmFlowEvent.CancelSafety -> if (
             state.mode == ConfirmPageMode.CURRENT_DEVICE &&
             state.inSession &&

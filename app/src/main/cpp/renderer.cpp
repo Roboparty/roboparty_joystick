@@ -1304,7 +1304,6 @@ public:
     double homeYaw = -0.46, homePitch = 0.038, homeZoom = 1.0, homePan = 0.0;
     uint64_t viewGen = 0;
     bool homeDirty = true;
-    int64_t nextHomeFrameNs = 0;
 
     Pose pose;
     double lastFrameTime = 0;
@@ -2261,9 +2260,6 @@ public:
             }
             if (cfg.scene == "home") {
                 uint64_t gen;
-                int64_t renderStartNs = 0;
-                const bool pace = (cfg.fps == 30 || cfg.paced) && cfg.fps > 0;
-                const int64_t paceIntervalNs = pace ? (1000000000LL / cfg.fps) : 0;
                 {
                     std::unique_lock<std::mutex> lk(viewMu);
                     bool render = false;
@@ -2287,12 +2283,20 @@ public:
                             }
                         }
                         if (!running.load()) break;
-                        if (pace && nextHomeFrameNs > 0) {
-                            int64_t now = nowNs();
-                            if (now < nextHomeFrameNs) {
-                                viewCv.wait_for(lk, std::chrono::nanoseconds(nextHomeFrameNs - now));
-                                continue;
+                        // 高刷屏锁 60/30：等待 Java Choreographer 时间节拍 tick（与 T14 同一节拍源，不做双重 pacing）。
+                        if (cfg.fps == 30 || cfg.paced) {
+                            lk.unlock();
+                            bool stopped = false;
+                            {
+                                std::unique_lock<std::mutex> tlk(vsyncMu);
+                                uint64_t before = vsyncTicks;
+                                vsyncCv.wait(tlk, [&]() { return !running.load() || vsyncTicks != before; });
+                                stopped = !running.load();
                             }
+                            lk.lock();
+                            if (stopped) break;
+                            if (!running.load()) break;
+                            if (!homeDirty && !cfg.autoDrag) continue;
                         }
                         render = true;
                         break;
@@ -2305,10 +2309,6 @@ public:
                     }
                     gen = viewGen;
                     homeDirty = false;
-                    renderStartNs = nowNs();
-                    if (pace) {
-                        nextHomeFrameNs = renderStartNs + paceIntervalNs;
-                    }
                 }
                 idleLogged = false;
                 int64_t frameStart = nowNs();

@@ -229,21 +229,30 @@ fun MainScreen(
         DeviceDetailModelFactory.from(deviceSummary)
     }
 
+    val validationError = confirmState.failure != null ||
+        confirmState.mode == ConfirmPageMode.VALIDATION_ERROR
+    val disconnectedInSession = confirmState.inSession && !uiState.isConnected
+    val speedAvailability = SpeedUiAvailability(
+        connected = uiState.isConnected,
+        disconnectedInSession = disconnectedInSession,
+        validationError = validationError
+    )
+    val speedLabel = SettingsCenterPolicy.effectiveSpeedLabel(speedAvailability)
     val myDevicesState = remember(
         uiState.isConnected,
         deviceSummary,
         robotBinding,
-        bindings
+        bindings,
+        disconnectedInSession
     ) {
         MyDevicesPolicy.buildState(
             connected = uiState.isConnected,
             currentSummary = deviceSummary,
             currentBinding = robotBinding,
-            bindings = bindings
+            bindings = bindings,
+            disconnectedInSession = disconnectedInSession
         )
     }
-    val validationError = confirmState.failure != null ||
-        confirmState.mode == ConfirmPageMode.VALIDATION_ERROR
     val globalStatus = remember(
         uiState,
         stopFeedback,
@@ -270,7 +279,8 @@ fun MainScreen(
         connected = uiState.isConnected,
         validationError = validationError,
         inSession = confirmState.inSession,
-        confirmedInCurrentConnection = confirmState.confirmedInCurrentConnection
+        confirmedInCurrentConnection = confirmState.confirmedInCurrentConnection,
+        disconnectedInSession = disconnectedInSession
     )
 
     var showDeviceDetail by remember { mutableStateOf(false) }
@@ -509,12 +519,7 @@ fun MainScreen(
                 terminal = terminal,
                 metrics = metrics,
                 initialTab = session.settingsTab,
-                speedAvailability = SpeedUiAvailability(
-                    connected = uiState.isConnected,
-                    disconnectedInSession = confirmState.inSession && !uiState.isConnected,
-                    validationError = confirmState.failure != null ||
-                        confirmState.mode == ConfirmPageMode.VALIDATION_ERROR
-                ),
+                speedAvailability = speedAvailability,
                 appVersion = appVersion,
                 showRobotInfoEntry = SettingsCenterPolicy.hasRobotInfo(
                     connected = uiState.isConnected,
@@ -542,8 +547,11 @@ fun MainScreen(
                 state = myDevicesState,
                 trust = myDevicesTrust,
                 primaryAction = myDevicesPrimary,
-                currentSummary = deviceSummary.takeIf { uiState.isConnected },
+                currentSummary = deviceSummary.takeIf { myDevicesState.current != null },
                 appVersion = appVersion,
+                globalStatus = globalStatus,
+                home = homeUi,
+                speedLabel = speedLabel,
                 metrics = metrics,
                 onBack = { viewModel.handleBack(homeUi) },
                 onSearchNew = {

@@ -98,6 +98,7 @@ import com.gamepad.controller.domain.model.ProtectionUi
 import com.gamepad.controller.domain.model.SafetyNoticeState
 import com.gamepad.controller.domain.model.SkillExecutionPolicy
 import com.gamepad.controller.domain.model.StickMath
+import com.gamepad.controller.domain.model.StopFeedbackMode
 import com.gamepad.controller.domain.model.StopFeedbackState
 import com.gamepad.controller.domain.model.StopFeedbackUi
 import com.gamepad.controller.domain.model.StopFeedbackUiFactory
@@ -145,20 +146,19 @@ fun ControlWorkspaceRoute(
     val endControl by viewModel.endControlState.collectAsState()
     val connected = uiState.isConnected
 
-    val input = ControlWorkspaceInput(
+    val input = ControlWorkspacePolicy.workspaceInput(
         connected = connected,
         skillState = skillState,
         leaseState = uiState.leaseState,
+        stopFeedback = stopFeedback,
+        controlStopLatched = uiState.controlStopLatched,
         appBlocked = uiState.appBlocked,
         safetyModalVisible = safetyNotice.visible,
         inSession = confirmState.inSession,
         requestPendingLabel = pending?.label,
-        stopPending = StopSafetyPolicy.isPending(stopFeedback),
-        stopUnconfirmed = StopSafetyPolicy.isUnconfirmed(stopFeedback),
         protectFailed = uiState.protectFailed,
         protectionState = uiState.protectionState,
         stateUnknown = uiState.stateUnknown,
-        stoppedLocked = stopFeedback.stoppedLocked,
         skillLocked = SkillExecutionPolicy.isLocked(skillState),
         skillBusy = skillUiState.busy,
         movingInput = moving,
@@ -406,7 +406,8 @@ fun ControlWorkspaceRoute(
             dialog = dialog,
             safetyVisible = safetyNotice.visible,
             stopLabel = stopButtonLabel,
-            stopUnreachable = !connected || stopUi.unreachable,
+            stopUnreachable = (!connected || stopUi.unreachable) &&
+                stopUi.mode != StopFeedbackMode.CONFIRMED,
             stopInProgress = stopUi.activePending || uiState.isEstopping,
             metrics = metrics,
             opHeight = opHeight,
@@ -1614,12 +1615,13 @@ private fun ControlSafetyStatusMask(
     onDismissProtection: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val confirmedStop = stopUi.mode == StopFeedbackMode.CONFIRMED
     val kind = when {
-        !connected || stopUi.unreachable -> ControlMaskKind.DISCONNECTED
+        (!connected || stopUi.unreachable) && !confirmedStop -> ControlMaskKind.DISCONNECTED
         stopUi.activePending -> ControlMaskKind.STOP_PENDING
         stopUi.unconfirmed -> ControlMaskKind.STOP_UNCONFIRMED
         protection != null -> ControlMaskKind.PROTECTION
-        stoppedLocked -> ControlMaskKind.STOPPED_LOCKED
+        stoppedLocked || confirmedStop -> ControlMaskKind.STOPPED_LOCKED
         stateUnknown != null -> ControlMaskKind.STATE_UNKNOWN
         pending != null -> ControlMaskKind.REQUEST_PENDING
         else -> null
@@ -1717,8 +1719,15 @@ private fun ControlSafetyStatusMask(
                     description = "正在处理「${pending?.label.orEmpty()}」请求，请稍候。"
                 }
                 ControlMaskKind.STOPPED_LOCKED -> {
-                    title = "已停止 · 操控已锁定"
-                    description = "机器人已确认停止（软件停止），请确认现场安全后解除停止或结束控制。"
+                    title = if (stopUi.confirmed) "机器人已确认停止" else "已停止 · 操控已锁定"
+                    description = when {
+                        stopUi.confirmed && stopUi.connectionInterrupted ->
+                            "机器人已确认软件停止；当前连接已中断，无法继续获取实时状态或发送解除/失能请求。"
+                        stopUi.confirmed ->
+                            "机器人已确认停止（软件停止），请确认现场安全后解除停止或结束控制。"
+                        else ->
+                            "机器人已确认停止（软件停止），请确认现场安全后解除停止或结束控制。"
+                    }
                 }
             }
             Text(
@@ -1735,6 +1744,9 @@ private fun ControlSafetyStatusMask(
                 lineHeight = ((metrics.smallSp + 1.0f) * 1.45f).sp,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
+            if (kind == ControlMaskKind.STOPPED_LOCKED && stopUi.connectionInterrupted) {
+                ConnectionInterruptedNotice(metrics = metrics)
+            }
             if ((kind == ControlMaskKind.STOP_PENDING ||
                     kind == ControlMaskKind.STOP_UNCONFIRMED ||
                     kind == ControlMaskKind.DISCONNECTED ||
@@ -1828,37 +1840,77 @@ private fun ControlSafetyStatusMask(
                     }
                 }
                 ControlMaskKind.STOPPED_LOCKED -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp)
-                    ) {
-                        RpPrimaryButton(
-                            text = "解除停止",
-                            onClick = onUnlockStop,
+                    if (stopUi.connectionInterrupted) {
+                        RpSecondaryButton(
+                            text = "退出控制页（不代表停止/失能）",
+                            onClick = onExitAfterDisconnect,
                             metrics = metrics,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                             heightDp = metrics.buttonHeightDp * 0.95f
                         )
-                        RpSecondaryButton(
-                            text = "结束控制",
-                            onClick = onEndControl,
-                            metrics = metrics,
-                            modifier = Modifier.weight(1f),
-                            heightDp = metrics.buttonHeightDp * 0.95f
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp)
+                        ) {
+                            RpPrimaryButton(
+                                text = "解除停止",
+                                onClick = onUnlockStop,
+                                metrics = metrics,
+                                modifier = Modifier.weight(1f),
+                                heightDp = metrics.buttonHeightDp * 0.95f
+                            )
+                            RpSecondaryButton(
+                                text = "结束控制",
+                                onClick = onEndControl,
+                                metrics = metrics,
+                                modifier = Modifier.weight(1f),
+                                heightDp = metrics.buttonHeightDp * 0.95f
+                            )
+                        }
+                        Text(
+                            text = "解除停止会清除服务端停止锁存并重新同步真实状态；当前状态保持以机器人上报为准。",
+                            color = RpColors.TextMuted,
+                            fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
                     }
-                    Text(
-                        text = "解除停止会清除服务端停止锁存并重新同步真实状态；当前状态保持以机器人上报为准。",
-                        color = RpColors.TextMuted,
-                        fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
                 }
             }
             if (!handheld) {
                 // 平板同样复用同一布局；此处仅保留统一的停止优先级说明。
             }
         }
+    }
+}
+
+@Composable
+private fun ConnectionInterruptedNotice(metrics: RpLayoutMetrics) {
+    val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.75f).dp)
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.55f).dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(RpColors.DangerSoft)
+            .border(1.dp, RpColors.Danger.copy(alpha = 0.45f), shape)
+            .padding(horizontal = (metrics.smallSp * 0.65f).dp, vertical = (metrics.smallSp * 0.5f).dp)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Warning,
+            contentDescription = null,
+            tint = RpColors.DangerFg,
+            modifier = Modifier.size((metrics.smallSp + 4f * metrics.scale).dp)
+        )
+        Text(
+            text = "连接已中断：无法继续确认机器人当前状态，也无法发送解除停止/失能请求。" +
+                "此前已确认的软件停止仍然有效；这不代表机器人已失能或已释放控制权，" +
+                "请使用现场独立硬件急停或吊绳确认安全。",
+            color = RpColors.DangerFg,
+            fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp,
+            lineHeight = ((metrics.smallSp - 0.5f) * 1.4f).sp
+        )
     }
 }
 

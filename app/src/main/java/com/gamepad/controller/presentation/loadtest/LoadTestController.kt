@@ -9,6 +9,7 @@ import android.util.Log
 import com.gamepad.controller.command.CommandBadArgs
 import com.gamepad.controller.command.CommandReply
 import com.gamepad.controller.presentation.MainActivity
+import com.gamepad.controller.presentation.stage.AndroidDeviceCapabilityProbe
 import com.gamepad.controller.presentation.stage.DeviceCapabilities
 import com.gamepad.controller.presentation.stage.QualityTier
 import com.gamepad.controller.presentation.stage.StageLifecycle

@@ -73,6 +73,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.gamepad.controller.data.network.WifiPermissions
 import com.gamepad.controller.domain.model.DiscoveredAp
+import com.gamepad.controller.domain.model.DiscoveryCopy
 import com.gamepad.controller.domain.model.DiscoveryLink
 import com.gamepad.controller.domain.model.DiscoveryScanPhase
 import com.gamepad.controller.domain.model.DiscoveryScreen
@@ -214,17 +215,12 @@ private fun DiscoverPage(
     val scanning = state.scanPhase == DiscoveryScanPhase.SCANNING ||
         state.scanPhase == DiscoveryScanPhase.IDLE
     val connecting = state.connectingSsid != null
-    val status = when (state.scanPhase) {
-        DiscoveryScanPhase.IDLE, DiscoveryScanPhase.SCANNING -> "正在搜索附近热点…"
-        DiscoveryScanPhase.DONE -> "发现 ${state.devices.size} 个热点"
-        DiscoveryScanPhase.EMPTY -> "未发现附近热点"
-        DiscoveryScanPhase.ERROR -> "搜索失败"
-    }
+    val status = DiscoveryCopy.scanStatus(state.scanPhase, state.devices.size)
     val expanded = state.selectedDevice
         ?.takeIf { !scanning && state.scanPhase == DiscoveryScanPhase.DONE }
 
     RpFlowScaffold(
-        title = "附近的机器人",
+        title = DiscoveryCopy.TITLE,
         subtitle = status,
         metrics = metrics,
         onBack = onBack,
@@ -266,27 +262,27 @@ private fun DiscoverPage(
         when {
             !state.apSupported -> DiscoverStateCard(
                 title = "当前设备不支持 Wi-Fi 热点直连",
-                description = "该设备没有可用的 Wi-Fi 热点搜索能力，无法搜索机器人。",
+                description = "该设备没有可用的 Wi-Fi 热点搜索能力，无法扫描候选热点。",
                 error = true,
                 metrics = metrics
             )
             state.scanPhase == DiscoveryScanPhase.IDLE ||
                 state.scanPhase == DiscoveryScanPhase.SCANNING -> DiscoverStateCard(
                 title = null,
-                description = "正在搜索附近的机器人热点，请稍候…",
+                description = DiscoveryCopy.SCANNING_DESCRIPTION,
                 loading = true,
                 metrics = metrics
             )
             state.scanPhase == DiscoveryScanPhase.ERROR -> DiscoverStateCard(
-                title = "搜索附近热点失败",
+                title = DiscoveryCopy.ERROR_TITLE,
                 description = state.scanMessage ?: "请检查 Wi-Fi 权限与系统定位后重试",
                 error = true,
                 metrics = metrics
             )
             state.scanPhase == DiscoveryScanPhase.EMPTY || state.devices.isEmpty() ->
                 DiscoverStateCard(
-                    title = "暂未发现附近的机器人",
-                    description = "请确认机器人已开机并开启热点，再点击下方「重新搜索」",
+                    title = DiscoveryCopy.EMPTY_TITLE,
+                    description = DiscoveryCopy.EMPTY_DESCRIPTION,
                     metrics = metrics
                 )
             else -> Column(
@@ -428,7 +424,7 @@ private fun DeviceApCard(
             horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.35f).dp)
         ) {
             Text(
-                text = "信号${device.signalLabel} · Wi-Fi 热点",
+                text = DiscoveryCopy.candidateMeta(device.signalLabel),
                 color = RpColors.TextSecondary,
                 fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
                 maxLines = 1,
@@ -482,6 +478,12 @@ private fun ExpandedDeviceControls(
             color = RpColors.TextSecondary,
             fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
             fontWeight = FontWeight.Medium
+        )
+        Text(
+            text = DiscoveryCopy.CANDIDATE_NOTICE,
+            color = RpColors.TextMuted,
+            fontSize = metrics.smallSp.sp,
+            lineHeight = (metrics.smallSp * 1.4f).sp
         )
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val buttonWidth = (maxWidth * 0.27f).coerceIn(104.dp, 172.dp)
@@ -666,9 +668,21 @@ private fun ApPasswordPage(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    // 广播命令（discover password）也会写同一份模型密码；保持界面输入框同步。
+    LaunchedEffect(state.password) {
+        if (state.password != textValue.text) {
+            textValue = TextFieldValue(
+                text = state.password,
+                selection = androidx.compose.ui.text.TextRange(state.password.length)
+            )
+        }
+    }
     LaunchedEffect(state.passwordFocusRequest, resumeTick) {
         if (state.passwordError != null && state.passwordFocusRequest > 0) {
             delay(120)
+            if (textValue.text != state.password) {
+                textValue = TextFieldValue(state.password)
+            }
             focusRequester.requestFocus()
             textValue = textValue.copy(
                 selection = androidx.compose.ui.text.TextRange(0, textValue.text.length),
@@ -687,8 +701,8 @@ private fun ApPasswordPage(
     }
 
     RpFlowScaffold(
-        title = "连接机器人",
-        subtitle = "输入机器人的 Wi-Fi 密码",
+        title = DiscoveryCopy.AP_TITLE,
+        subtitle = DiscoveryCopy.AP_SUBTITLE,
         metrics = metrics,
         onBack = onBack,
         showBackKeycap = false,
@@ -708,7 +722,7 @@ private fun ApPasswordPage(
                         .widthIn(max = (metrics.baseSp * 13f).dp)
                 ) {
                     RpStageNote(
-                        label = "目标设备",
+                        label = DiscoveryCopy.TARGET_HOTSPOT_LABEL,
                         value = target,
                         metrics = metrics,
                         modifier = Modifier.fillMaxWidth()

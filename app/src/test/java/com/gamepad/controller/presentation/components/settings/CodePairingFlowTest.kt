@@ -330,6 +330,7 @@ class CodePairingFlowTest {
         assertTrue(coordinator2.tryBegin(PairingOwner.COMMAND, "pair-start"))
         flow2.startPairing()
         assertEquals(CodePairingStage.ERROR, flow2.state.value.stage)
+        assertEquals("PAIR_BUSY", flow2.state.value.errorCode)
         assertTrue(flow2.state.value.error.orEmpty().contains("已有配对任务正在进行"))
         coordinator2.finish()
         flow2.startPairing()

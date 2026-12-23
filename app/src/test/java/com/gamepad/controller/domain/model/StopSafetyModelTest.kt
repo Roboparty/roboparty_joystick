@@ -157,6 +157,120 @@ class StopSafetyModelTest {
     }
 
     @Test
+    fun confirmedStopSurvivesLaterDisconnectWithoutTurningIntoUnreachable() {
+        var state = StopSafetyReducer.reduce(
+            StopFeedbackState(),
+            StopEvent.Requested("s1", 100L)
+        )
+        state = StopSafetyReducer.reduce(state, StopEvent.ServerReceived("s1", 200L))
+        state = StopSafetyReducer.reduce(state, StopEvent.Confirmed("s1", 300L))
+        val disconnected = StopSafetyReducer.reduce(state, StopEvent.Disconnected(400L))
+        assertEquals(StopStage.CONFIRMED, disconnected.stage)
+        assertTrue(disconnected.unreachable)
+        assertTrue(disconnected.stoppedLocked)
+        assertTrue(StopSafetyPolicy.isConfirmed(disconnected))
+        assertFalse(StopSafetyPolicy.isPending(disconnected))
+        assertFalse(StopSafetyPolicy.isUnconfirmed(disconnected))
+        // Confirmed stop must not become "无法送达".
+        assertEquals("已确认停止", StopSafetyPolicy.stopButtonLabel(false, disconnected))
+        assertEquals("已确认停止", StopSafetyPolicy.stopButtonLabel(false, state.copy(unreachable = true)))
+
+        val ui = StopFeedbackUiFactory.derive(disconnected, connected = false)
+        assertEquals(StopFeedbackMode.CONFIRMED, ui.mode)
+        assertTrue(ui.confirmed)
+        assertFalse(ui.unreachable)
+        assertTrue(ui.connectionInterrupted)
+        assertTrue(ui.title!!.contains("已确认停止"))
+        assertEquals(StopStepStatus.DONE, ui.steps[0].status)
+        assertEquals(StopStepStatus.DONE, ui.steps[1].status)
+        assertEquals(StopStepStatus.DONE, ui.steps[2].status)
+        assertEquals(StopStepStatus.PENDING, ui.steps[3].status)
+
+        // Same result when connected flag is still true while state.unreachable is set.
+        val uiTransient = StopFeedbackUiFactory.derive(disconnected, connected = true)
+        assertEquals(StopFeedbackMode.CONFIRMED, uiTransient.mode)
+        assertTrue(uiTransient.confirmed)
+        assertFalse(uiTransient.unreachable)
+        assertTrue(uiTransient.connectionInterrupted)
+
+        // Reconnect clears the separate connection-interrupted truth, keeps confirmed stop.
+        val restored = StopSafetyReducer.reduce(
+            disconnected,
+            StopEvent.ConnectionRestored(500L)
+        )
+        assertFalse(restored.unreachable)
+        val uiRestored = StopFeedbackUiFactory.derive(restored, connected = true)
+        assertEquals(StopFeedbackMode.CONFIRMED, uiRestored.mode)
+        assertFalse(uiRestored.connectionInterrupted)
+        assertEquals("停止运动", StopSafetyPolicy.stopButtonLabel(true, restored))
+    }
+
+    @Test
+    fun onlyUnconfirmedOrPendingRequestStagesBecomeUnreachableOnDisconnect() {
+        data class Case(
+            val stage: StopStage,
+            val expectedDisconnectedMode: StopFeedbackMode,
+            val expectedLabel: String
+        )
+
+        val cases = listOf(
+            Case(StopStage.IDLE, StopFeedbackMode.UNREACHABLE, "无法送达"),
+            Case(StopStage.REQUEST_SENT, StopFeedbackMode.UNREACHABLE, "无法送达"),
+            Case(StopStage.RECEIVED, StopFeedbackMode.UNREACHABLE, "无法送达"),
+            Case(StopStage.UNCONFIRMED, StopFeedbackMode.UNREACHABLE, "无法送达"),
+            Case(StopStage.CONFIRMED, StopFeedbackMode.CONFIRMED, "已确认停止")
+        )
+        cases.forEach { case ->
+            val base = StopFeedbackState(
+                stage = case.stage,
+                requestId = if (case.stage == StopStage.IDLE) null else "s1",
+                stoppedLocked = case.stage == StopStage.CONFIRMED
+            )
+            val disconnected = StopSafetyReducer.reduce(base, StopEvent.Disconnected(10L))
+            assertTrue("stage=${case.stage}", disconnected.unreachable)
+            val ui = StopFeedbackUiFactory.derive(disconnected, connected = false)
+            assertEquals("stage=${case.stage}", case.expectedDisconnectedMode, ui.mode)
+            assertTrue("stage=${case.stage}", ui.connectionInterrupted)
+            assertEquals("stage=${case.stage}", case.expectedLabel, StopSafetyPolicy.stopButtonLabel(false, disconnected))
+            if (case.stage == StopStage.CONFIRMED) {
+                assertTrue(ui.confirmed)
+                assertFalse(ui.unreachable)
+                assertEquals(StopStepStatus.DONE, ui.steps[0].status)
+                assertEquals(StopStepStatus.DONE, ui.steps[1].status)
+                assertEquals(StopStepStatus.DONE, ui.steps[2].status)
+            } else {
+                assertFalse(ui.confirmed)
+                assertTrue(ui.unreachable)
+                assertTrue(ui.title!!.contains("无法送达"))
+                if (case.stage == StopStage.IDLE) {
+                    assertEquals(StopStepStatus.ERROR, ui.steps[0].status)
+                    assertEquals(StopStepStatus.PENDING, ui.steps[1].status)
+                } else {
+                    assertEquals(StopStepStatus.DONE, ui.steps[0].status)
+                    assertEquals(
+                        if (case.stage == StopStage.RECEIVED) StopStepStatus.DONE
+                        else StopStepStatus.ERROR,
+                        ui.steps[1].status
+                    )
+                    assertEquals(StopStepStatus.ERROR, ui.steps[2].status)
+                }
+            }
+            // Reconnect never fakes confirmation for unreceived/pending stages.
+            val restored = StopSafetyReducer.reduce(
+                disconnected,
+                StopEvent.ConnectionRestored(20L)
+            )
+            assertFalse(restored.unreachable)
+            val restoredStage = when (case.stage) {
+                StopStage.CONFIRMED -> StopStage.CONFIRMED
+                StopStage.IDLE -> StopStage.IDLE
+                else -> StopStage.UNCONFIRMED
+            }
+            assertEquals("stage=${case.stage}", restoredStage, restored.stage)
+        }
+    }
+
+    @Test
     fun stopTimeoutIsLongerThanServerSigtermPlusSigkill() {
         // PolicyDriver.stop waits 5s for SIGTERM before SIGKILL; timeout must
         // cover that real flow plus margin.

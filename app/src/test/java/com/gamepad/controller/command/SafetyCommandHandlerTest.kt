@@ -34,7 +34,8 @@ class SafetyCommandHandlerTest {
         canConfirm: Boolean = false,
         state: RobotBodyState = RobotBodyState.DISABLED,
         connected: Boolean = true,
-        busy: Boolean = false
+        busy: Boolean = false,
+        protectFailed: Boolean = false
     ) = SafetyCommandSnapshot(
         robotId = "SN-1",
         robotName = "rdk-x5",
@@ -46,7 +47,7 @@ class SafetyCommandHandlerTest {
         connected = connected,
         bodyState = state,
         busy = busy,
-        protectFailed = false
+        protectFailed = protectFailed
     )
 
     @Test
@@ -96,6 +97,12 @@ class SafetyCommandHandlerTest {
             "safety status"
         ).resultData()
         assertTrue(busy.contains("cancel=block_wait_confirm"))
+
+        val protectFailed = dispatch(
+            FakeBackend(snapshot(state = RobotBodyState.UNKNOWN, protectFailed = true)),
+            "safety status"
+        ).resultData()
+        assertTrue(protectFailed.contains("cancel=block_protect_failed"))
     }
 
     @Test

@@ -298,7 +298,7 @@ object ControlWorkspacePolicy {
                 action = ControlTransitionAction.EXIT_INFERENCE,
                 targetStep = target,
                 pulseButton = GamepadButton.B,
-                confirmKind = null,
+                confirmKind = ControlConfirmKind.RESET_CLEAR,
                 expectedBody = setOf(RobotBodyState.RESET),
                 requestLabel = "退出推理",
                 successToast = "已退出推理",
@@ -356,6 +356,48 @@ object ControlWorkspacePolicy {
         val yaw = maxOf(abs(axes.lt), abs(axes.rt))
         return move > MOTION_DEADZONE || yaw > MOTION_DEADZONE
     }
+
+    /**
+     * 统一构造控制工作台输入（页面与 ViewModel 共用）：
+     * 服务端真实停止锁存 `controlStopLatched` 与本地 `stoppedLocked` 合并为
+     * stoppedLocked，避免重连/重启后页面与 VM 门禁不一致。
+     */
+    fun workspaceInput(
+        connected: Boolean,
+        skillState: SkillState?,
+        leaseState: LeaseState,
+        stopFeedback: StopFeedbackState,
+        controlStopLatched: Boolean,
+        appBlocked: Boolean = false,
+        safetyModalVisible: Boolean = false,
+        inSession: Boolean = true,
+        requestPendingLabel: String? = null,
+        protectFailed: Boolean = false,
+        protectionState: ProtectionState = ProtectionState.NONE,
+        stateUnknown: Boolean = false,
+        skillLocked: Boolean = false,
+        skillBusy: Boolean = false,
+        movingInput: Boolean = false,
+        view: ControlCameraView = ControlCameraView.THIRD
+    ): ControlWorkspaceInput = ControlWorkspaceInput(
+        connected = connected,
+        skillState = skillState,
+        leaseState = leaseState,
+        appBlocked = appBlocked,
+        safetyModalVisible = safetyModalVisible,
+        inSession = inSession,
+        requestPendingLabel = requestPendingLabel,
+        stopPending = StopSafetyPolicy.isPending(stopFeedback),
+        stopUnconfirmed = StopSafetyPolicy.isUnconfirmed(stopFeedback),
+        protectFailed = protectFailed,
+        protectionState = protectionState,
+        stateUnknown = stateUnknown,
+        stoppedLocked = stopFeedback.stoppedLocked || controlStopLatched,
+        skillLocked = skillLocked,
+        skillBusy = skillBusy,
+        movingInput = movingInput,
+        view = view
+    )
 
     fun derive(input: ControlWorkspaceInput): ControlWorkspaceUi {
         val body = RobotBodyStateMapper.map(input.skillState)

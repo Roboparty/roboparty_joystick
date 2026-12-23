@@ -129,3 +129,26 @@ class HapticsEngine(
         )
     }
 }
+
+/**
+ * 我的设备切换/断开的阻断操作反馈映射：
+ * 与 HTML `requestSwitchToRobot` / `handleDisconnectClick` 一致，仅安全门禁拦截时
+ * 触发短促 `FAIL_OR_BLOCK`；正常确认框/直接连接不触发，避免与对话框重复振动。
+ */
+object MyDevicesHapticPolicy {
+    fun eventFor(decision: DeviceSwitchDecision): HapticsEvent? = when (decision) {
+        DeviceSwitchDecision.BLOCK_DISCONNECTED,
+        DeviceSwitchDecision.BLOCK_UNSAFE,
+        DeviceSwitchDecision.BLOCK_NOT_DISABLED -> HapticsEvent.FAIL_OR_BLOCK
+        DeviceSwitchDecision.CONNECT,
+        DeviceSwitchDecision.CONFIRM_SWITCH -> null
+    }
+
+    fun eventFor(decision: DeviceDisconnectDecision): HapticsEvent? = when (decision) {
+        DeviceDisconnectDecision.BLOCK_DISCONNECTED,
+        DeviceDisconnectDecision.BLOCK_UNSAFE,
+        DeviceDisconnectDecision.BLOCK_NOT_DISABLED -> HapticsEvent.FAIL_OR_BLOCK
+        DeviceDisconnectDecision.NONE,
+        DeviceDisconnectDecision.CONFIRM -> null
+    }
+}

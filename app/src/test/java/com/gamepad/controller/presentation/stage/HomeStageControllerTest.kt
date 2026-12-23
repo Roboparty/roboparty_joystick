@@ -105,21 +105,128 @@ class HomeStageControllerTest {
     }
 
     @Test
-    fun detailModeChangesBaseZoomAndDoubleTapResetsThere() {
+    fun detailModeCentersOnEnterAndRestoresSavedPoseOnExit() {
         val (c, stage) = controller()
         c.setDetailMode(true, 100L)
-        assertEquals(HomeStageController.DETAIL_ZOOM, c.view.zoom, 1e-6)
-        assertEquals(HomeStageController.DETAIL_ZOOM, stage.views.last().zoom, 1e-6)
+        assertTrue(c.isDetailMode)
+        assertEquals(StageView(yaw = 0.0, pitch = 0.0, zoom = HomeStageController.DETAIL_ZOOM, pan = 0.0), c.view)
+        assertEquals(c.view, stage.views.last())
 
+        // 幂等：重复进入不会覆盖已保存姿态或重复推送视图。
+        val viewsAfterEnter = stage.views.size
+        c.setDetailMode(true, 110L)
+        assertEquals(viewsAfterEnter, stage.views.size)
+
+        c.setDetailMode(false, 120L)
+        assertFalse(c.isDetailMode)
+        assertEquals(StageView(), c.view)
+        assertEquals(StageView(), stage.views.last())
+        assertEquals(1.0, c.baseZoom, 1e-9)
+
+        // 退出后恢复普通手势。
+        c.onDown(StagePointer(0, 100f, 100f), 200L)
+        c.onMove(listOf(StagePointer(0, 200f, 150f)), 210L)
+        assertTrue(c.view.yaw != StageView.DEFAULT_YAW)
+    }
+
+    @Test
+    fun detailModeBlocksRotatePinchAndDoubleTapReset() {
+        val (c, stage) = controller()
+        // 先在普通模式旋转/缩放出一个非默认姿态。
         c.onDown(StagePointer(0, 100f, 100f), 1000L)
-        c.onMove(listOf(StagePointer(0, 200f, 120f)), 1010L)
-        c.onUp(StagePointer(0, 200f, 120f), 1020L)
-        c.onDown(StagePointer(0, 100f, 100f), 1100L)
-        assertFalse(c.onUp(StagePointer(0, 100f, 100f), 1110L))
+        c.onMove(listOf(StagePointer(0, 220f, 180f)), 1010L)
+        c.onPointerDown(StagePointer(1, 300f, 100f), 1020L)
+        c.onMove(listOf(StagePointer(0, 220f, 180f), StagePointer(1, 380f, 100f)), 1030L)
+        c.onPointerUp(1, 1040L)
+        c.onUp(StagePointer(0, 220f, 180f), 1050L)
+        val savedPose = c.view
+        assertTrue(savedPose.yaw != StageView.DEFAULT_YAW)
+        assertTrue(savedPose.zoom != 1.0)
+
+        c.setDetailMode(true, 1100L)
+        val detailView = c.view
+        val viewsAfterEnter = stage.views.size
+        assertEquals(0.0, detailView.yaw, 1e-9)
+        assertEquals(0.0, detailView.pitch, 1e-9)
+        assertEquals(HomeStageController.DETAIL_ZOOM, detailView.zoom, 1e-9)
+
+        // 单指旋转无效。
         c.onDown(StagePointer(0, 100f, 100f), 1200L)
-        assertTrue(c.onUp(StagePointer(0, 100f, 100f), 1210L))
-        assertFalse(c.advanceReset(1210L + 300L))
-        assertEquals(HomeStageController.DETAIL_ZOOM, c.view.zoom, 1e-9)
-        assertEquals(0.0, c.view.yaw, 1e-9)
+        c.onMove(listOf(StagePointer(0, 300f, 260f)), 1210L)
+        c.onUp(StagePointer(0, 300f, 260f), 1220L)
+        assertEquals(viewsAfterEnter, stage.views.size)
+
+        // 双指缩放无效。
+        c.onDown(StagePointer(0, 100f, 100f), 1300L)
+        c.onPointerDown(StagePointer(1, 300f, 100f), 1310L)
+        c.onMove(listOf(StagePointer(0, 0f, 100f), StagePointer(1, 400f, 100f)), 1320L)
+        c.onPointerUp(1, 1330L)
+        c.onUp(StagePointer(0, 0f, 100f), 1340L)
+        assertEquals(viewsAfterEnter, stage.views.size)
+
+        // 双击回正无效。
+        c.onDown(StagePointer(0, 150f, 150f), 1400L)
+        assertFalse(c.onUp(StagePointer(0, 150f, 150f), 1410L))
+        c.onDown(StagePointer(0, 150f, 150f), 1500L)
+        assertFalse(c.onUp(StagePointer(0, 150f, 150f), 1510L))
+        assertFalse(c.isResetAnimating)
+        assertEquals(viewsAfterEnter, stage.views.size)
+        assertEquals(detailView, c.view)
+
+        // 退出详情模式恢复进入前姿态，手势重新可用。
+        c.setDetailMode(false, 1600L)
+        assertFalse(c.isDetailMode)
+        assertEquals(savedPose, c.view)
+        assertEquals(savedPose, stage.views.last())
+        val viewsAfterExit = stage.views.size
+        c.onDown(StagePointer(0, 100f, 100f), 1700L)
+        c.onMove(listOf(StagePointer(0, 200f, 150f)), 1710L)
+        assertTrue(stage.views.size > viewsAfterExit)
+        assertTrue(c.view.yaw != savedPose.yaw)
+    }
+
+    @Test
+    fun centerViewExitsDetailAndResetsView() {
+        val (c, stage) = controller()
+        c.setDetailMode(true, 100L)
+        assertTrue(c.isDetailMode)
+
+        assertTrue(c.centerView(200L))
+        assertFalse(c.isDetailMode)
+        assertEquals(1.0, c.baseZoom, 1e-9)
+        assertTrue(c.isResetAnimating)
+        assertTrue(c.advanceReset(200L + 150L))
+        assertFalse(c.advanceReset(200L + 300L))
+        assertEquals(StageView(yaw = 0.0, pitch = 0.0, zoom = 1.0, pan = 0.0), c.view)
+        assertEquals(c.view, stage.views.last())
+
+        // 普通模式旋转后 centerView 同样回正。
+        c.onDown(StagePointer(0, 100f, 100f), 1000L)
+        c.onMove(listOf(StagePointer(0, 220f, 180f)), 1010L)
+        c.onUp(StagePointer(0, 220f, 180f), 1020L)
+        assertTrue(c.centerView(1100L))
+        assertFalse(c.advanceReset(1100L + 300L))
+        assertEquals(StageView(yaw = 0.0, pitch = 0.0, zoom = 1.0, pan = 0.0), c.view)
+    }
+
+    @Test
+    fun enteringDetailCancelsInProgressGestureAndReset() {
+        val (c, stage) = controller()
+        c.onDown(StagePointer(0, 100f, 100f), 1000L)
+        c.onMove(listOf(StagePointer(0, 220f, 150f)), 1010L)
+        val movedPose = c.view
+        c.setDetailMode(true, 1020L)
+        assertTrue(c.isDetailMode)
+        assertEquals(StageView(yaw = 0.0, pitch = 0.0, zoom = HomeStageController.DETAIL_ZOOM), c.view)
+
+        // 进入前未抬起的触点不应在退出后继续影响视图。
+        val viewsAfterEnter = stage.views.size
+        c.onMove(listOf(StagePointer(0, 400f, 400f)), 1030L)
+        c.onUp(StagePointer(0, 400f, 400f), 1040L)
+        assertEquals(viewsAfterEnter, stage.views.size)
+        assertEquals(StageView(yaw = 0.0, pitch = 0.0, zoom = HomeStageController.DETAIL_ZOOM), c.view)
+
+        c.setDetailMode(false, 1050L)
+        assertEquals(movedPose, c.view)
     }
 }

@@ -3,6 +3,8 @@
 
 package com.gamepad.controller.domain.model
 
+import com.gamepad.controller.data.model.enums.ConnectionStatus
+
 /** 首次控制安全须知的文案版本；机器人 + 内容版本共同决定是否需要再次确认。 */
 const val SAFETY_NOTICE_VERSION = "v2.3"
 
@@ -20,6 +22,7 @@ object SafetyNoticeCopy {
     const val BLOCK_WAIT_CONFIRM = "正在等待机器人确认，请稍候"
     const val BLOCK_DISCONNECTED = "连接已中断，请确认机器人已处于安全状态"
     const val BLOCK_NOT_DISABLED = "当前机器人未处于失能态，请先确保安全后再退出"
+    const val BLOCK_PROTECT_FAILED = "机器人处于保护失败状态，请先排查现场并重新同步状态，暂不能退出安全须知"
     const val CONFIRM_DISABLED_TOAST = "请先逐项勾选全部安全须知条件"
 
     val items: List<SafetyChecklistItem> = listOf(
@@ -46,6 +49,7 @@ sealed interface SafetyCancelDecision {
     data object BlockDisconnected : SafetyCancelDecision
     data object BlockWaitConfirm : SafetyCancelDecision
     data object BlockNotDisabled : SafetyCancelDecision
+    data object BlockProtectFailed : SafetyCancelDecision
 }
 
 data class SafetyCancelInput(
@@ -56,10 +60,23 @@ data class SafetyCancelInput(
 )
 
 /**
+ * 从共享 UI/机器人状态映射安全须知取消输入（ViewModel 唯一读取入口，便于 JVM 覆盖）。
+ *
+ * `protectFailed` 来自 [UiState.protectFailed] 显式状态 seam：当前协议还没有独立的
+ * 保护失败字段，默认 false；后续票 09 接入真实协议/通知后更新该字段，不在真机伪造 true。
+ */
+fun UiState.toSafetyCancelInput(bodyState: RobotBodyState): SafetyCancelInput = SafetyCancelInput(
+    connected = connectionStatus == ConnectionStatus.CONNECTED,
+    bodyState = bodyState,
+    busy = isEstopping || estopStatus == EstopStatus.SENDING || estopStatus == EstopStatus.WAITING,
+    protectFailed = protectFailed
+)
+
+/**
  * 安全须知确认/取消规则：
  * - 三项全部勾选才允许确认；
- * - 只有机器人明确处于失能态且通信/请求都稳定时才允许取消返回 T-03；
- * - 断连、等待确认、非失能/状态未知/过期、保护失败都拦截并提示原因。
+ * - 只有机器人明确处于失能态且通信/请求都稳定、未保护失败时才允许取消返回 T-03；
+ * - 断连、等待确认、非失能/状态未知/过期、保护失败都拦截并提示各自原因。
  */
 object SafetyNoticePolicy {
 
@@ -69,7 +86,7 @@ object SafetyNoticePolicy {
     fun cancelDecision(input: SafetyCancelInput): SafetyCancelDecision = when {
         !input.connected -> SafetyCancelDecision.BlockDisconnected
         input.busy -> SafetyCancelDecision.BlockWaitConfirm
-        input.protectFailed -> SafetyCancelDecision.BlockNotDisabled
+        input.protectFailed -> SafetyCancelDecision.BlockProtectFailed
         input.bodyState != RobotBodyState.DISABLED -> SafetyCancelDecision.BlockNotDisabled
         else -> SafetyCancelDecision.AllowReturnConfirm
     }
@@ -79,6 +96,7 @@ object SafetyNoticePolicy {
         SafetyCancelDecision.BlockDisconnected -> SafetyNoticeCopy.BLOCK_DISCONNECTED
         SafetyCancelDecision.BlockWaitConfirm -> SafetyNoticeCopy.BLOCK_WAIT_CONFIRM
         SafetyCancelDecision.BlockNotDisabled -> SafetyNoticeCopy.BLOCK_NOT_DISABLED
+        SafetyCancelDecision.BlockProtectFailed -> SafetyNoticeCopy.BLOCK_PROTECT_FAILED
     }
 }
 

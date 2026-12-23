@@ -242,35 +242,45 @@ fun RpSecondaryButton(
     }
 }
 
-/** 返回按钮：掌机带 B 键帽。 */
+/** 返回按钮：默认带「返回」文字，流程页可用仅箭头 + 掌机 B 键帽的紧凑形态。 */
 @Composable
 fun RpBackButton(
     onClick: () -> Unit,
     metrics: RpLayoutMetrics,
     modifier: Modifier = Modifier,
-    label: String = "返回"
+    label: String = "返回",
+    enabled: Boolean = true,
+    showLabel: Boolean = true,
+    showKeycap: Boolean = true
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy((metrics.baseSp * 0.5f).dp),
+        horizontalArrangement = Arrangement.spacedBy(
+            if (showLabel) (metrics.baseSp * 0.5f).dp else 6.dp
+        ),
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .clickable { onClick() }
+            .clickable(enabled = enabled) { onClick() }
+            .alpha(if (enabled) 1f else 0.45f)
             .padding(horizontal = 6.dp, vertical = 6.dp)
     ) {
         Icon(
             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
             contentDescription = label,
             tint = RpColors.TextPrimary,
-            modifier = Modifier.size(metrics.iconSizeDp.dp)
+            modifier = Modifier.size(
+                (metrics.iconSizeDp + if (showLabel) 0f else 2f * metrics.scale).dp
+            )
         )
-        Text(
-            text = label,
-            color = RpColors.TextPrimary,
-            fontSize = metrics.baseSp.sp,
-            fontWeight = FontWeight.Medium
-        )
-        if (metrics.terminal == TerminalType.HANDHELD) {
+        if (showLabel) {
+            Text(
+                text = label,
+                color = RpColors.TextPrimary,
+                fontSize = metrics.baseSp.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        if (showKeycap && metrics.terminal == TerminalType.HANDHELD) {
             RpKeycap(label = "B", sizeDp = metrics.keycapSizeDp)
         }
     }

@@ -61,6 +61,7 @@ object SafetyStatusFormatter {
                 SafetyCancelDecision.BlockDisconnected -> "block_disconnected"
                 SafetyCancelDecision.BlockWaitConfirm -> "block_wait_confirm"
                 SafetyCancelDecision.BlockNotDisabled -> "block_not_disabled"
+                SafetyCancelDecision.BlockProtectFailed -> "block_protect_failed"
             }
         )
     }

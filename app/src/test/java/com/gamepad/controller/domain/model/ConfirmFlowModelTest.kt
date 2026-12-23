@@ -324,10 +324,16 @@ class ConfirmFlowModelTest {
         assertEquals(ConfirmPageMode.CURRENT_DEVICE, openedCurrent.mode)
 
         // 未开始会话时不能直接结束控制
-        val invalidEnd = ConfirmFlowReducer.reduce(before, ConfirmFlowEvent.SessionEnded)
+        val invalidEnd = ConfirmFlowReducer.reduce(
+            before,
+            ConfirmFlowEvent.SessionEnded(RobotBodyState.DISABLED)
+        )
         assertEquals(before, invalidEnd)
 
-        state = ConfirmFlowReducer.reduce(state, ConfirmFlowEvent.SessionEnded)
+        state = ConfirmFlowReducer.reduce(
+            state,
+            ConfirmFlowEvent.SessionEnded(RobotBodyState.DISABLED)
+        )
         assertEquals(ConfirmPageMode.SESSION_ENDED, state.mode)
         assertFalse(state.inSession)
         assertTrue(state.sessionEnded)
@@ -359,12 +365,213 @@ class ConfirmFlowModelTest {
     fun sessionEndedSubtitleDoesNotClaimDisabledWhenRobotStateIsNotDisabled() {
         var state = connectedState()
         state = ConfirmFlowReducer.reduce(state, ConfirmFlowEvent.StartControl)
-        state = ConfirmFlowReducer.reduce(state, ConfirmFlowEvent.SessionEnded)
+        state = ConfirmFlowReducer.reduce(
+            state,
+            ConfirmFlowEvent.SessionEnded(RobotBodyState.DISABLED)
+        )
         val ui = ConfirmUiModelFactory.derive(state, body(RobotBodyState.ENABLED, "已使能"))
         assertEquals("控制已结束", ui.title)
         assertTrue(ui.subtitle.contains("已使能"))
         assertFalse(ui.subtitle.contains("机器人已失能"))
         assertEquals("已使能", ui.currentStateLabel)
+    }
+
+    @Test
+    fun reconnectValidationPreservesInSessionAndSessionEndedState() {
+        val fresh = connectedState()
+        val inSession = ConfirmFlowReducer.reduce(fresh, ConfirmFlowEvent.StartControl)
+        val revalidatedSession = ConfirmFlowReducer.reduce(
+            inSession,
+            ConfirmFlowEvent.ValidationCompleted(
+                connected = true,
+                failure = null,
+                speedSync = SpeedSyncState.Unavailable
+            )
+        )
+        assertTrue(revalidatedSession.inSession)
+        assertTrue(revalidatedSession.confirmedInCurrentConnection)
+        assertFalse(revalidatedSession.sessionEnded)
+        assertEquals(ConfirmPageMode.CURRENT_DEVICE, revalidatedSession.mode)
+        assertTrue(revalidatedSession.validated)
+        assertNull(revalidatedSession.failure)
+
+        val ended = ConfirmFlowReducer.reduce(
+            inSession,
+            ConfirmFlowEvent.SessionEnded(RobotBodyState.DISABLED)
+        )
+        val revalidatedEnded = ConfirmFlowReducer.reduce(
+            ended,
+            ConfirmFlowEvent.ValidationCompleted(
+                connected = true,
+                failure = null,
+                speedSync = SpeedSyncState.Unavailable
+            )
+        )
+        assertTrue(revalidatedEnded.sessionEnded)
+        assertFalse(revalidatedEnded.inSession)
+        assertTrue(revalidatedEnded.confirmedInCurrentConnection)
+        assertEquals(ConfirmPageMode.SESSION_ENDED, revalidatedEnded.mode)
+
+        val freshRevalidated = ConfirmFlowReducer.reduce(
+            fresh,
+            ConfirmFlowEvent.ValidationCompleted(
+                connected = true,
+                failure = null,
+                speedSync = SpeedSyncState.Unavailable
+            )
+        )
+        assertEquals(ConfirmPageMode.FIRST_CONFIRM, freshRevalidated.mode)
+        assertFalse(freshRevalidated.inSession)
+        assertFalse(freshRevalidated.sessionEnded)
+
+        val failed = ConfirmFlowReducer.reduce(
+            inSession,
+            ConfirmFlowEvent.ValidationCompleted(
+                connected = true,
+                failure = RobotGateFailures.protocolIncompatible(1),
+                speedSync = SpeedSyncState.Unavailable
+            )
+        )
+        assertEquals(ConfirmPageMode.VALIDATION_ERROR, failed.mode)
+        assertFalse(failed.inSession)
+        assertFalse(failed.sessionEnded)
+        assertFalse(failed.confirmedInCurrentConnection)
+        assertFalse(failed.canStartControl)
+    }
+
+    @Test
+    fun reconnectSessionFlowPolicyKeepsControlRouteAndFreshConnectRoutesToConfirm() {
+        val fresh = connectedState()
+        val inSession = ConfirmFlowReducer.reduce(fresh, ConfirmFlowEvent.StartControl)
+        val ended = ConfirmFlowReducer.reduce(
+            inSession,
+            ConfirmFlowEvent.SessionEnded(RobotBodyState.DISABLED)
+        )
+        val failure = RobotGateFailures.protocolIncompatible(1)
+
+        assertFalse(
+            ConfirmSessionFlowPolicy.shouldRouteToConfirmAfterValidation(
+                route = AppRoute.CONTROL,
+                failure = null,
+                state = inSession
+            )
+        )
+        assertTrue(
+            ConfirmSessionFlowPolicy.shouldRouteToConfirmAfterValidation(
+                route = AppRoute.CONTROL,
+                failure = failure,
+                state = inSession.copy(failure = failure, validated = false)
+            )
+        )
+        assertTrue(
+            ConfirmSessionFlowPolicy.shouldRouteToConfirmAfterValidation(
+                route = AppRoute.CONTROL,
+                failure = null,
+                state = fresh
+            )
+        )
+        assertTrue(
+            ConfirmSessionFlowPolicy.shouldRouteToConfirmAfterValidation(
+                route = AppRoute.HOME,
+                failure = null,
+                state = fresh
+            )
+        )
+        assertFalse(
+            ConfirmSessionFlowPolicy.shouldRouteToConfirmAfterValidation(
+                route = AppRoute.HOME,
+                failure = null,
+                state = ended
+            )
+        )
+        assertFalse(
+            ConfirmSessionFlowPolicy.shouldRouteToConfirmAfterValidation(
+                route = AppRoute.CONFIRM,
+                failure = null,
+                state = inSession
+            )
+        )
+        assertFalse(
+            ConfirmSessionFlowPolicy.shouldRouteToConfirmAfterValidation(
+                route = AppRoute.SETTINGS,
+                failure = null,
+                state = fresh
+            )
+        )
+    }
+
+    @Test
+    fun endControlGuardRequiresConfirmedDisabledRobot() {
+        val fresh = connectedState()
+        val inSession = ConfirmFlowReducer.reduce(fresh, ConfirmFlowEvent.StartControl)
+
+        for ((blockedState, label) in listOf(
+            RobotBodyState.ENABLED to "已使能",
+            RobotBodyState.RESETTING to "复位中",
+            RobotBodyState.RESET to "已复位（待开始推理）",
+            RobotBodyState.INFERENCE to "推理中",
+            RobotBodyState.UNKNOWN to "状态未知",
+            RobotBodyState.STALE to "状态过期"
+        )) {
+            val decision = EndControlSessionPolicy.decide(inSession, blockedState)
+            assertTrue("expected block for $blockedState", decision != EndControlDecision.ALLOW)
+            val message = EndControlSessionPolicy.message(decision, body(blockedState, label))
+            assertTrue(message.contains(label))
+            assertTrue(message.contains("失能"))
+            val next = ConfirmFlowReducer.reduce(
+                inSession,
+                ConfirmFlowEvent.SessionEnded(blockedState)
+            )
+            assertEquals(inSession, next)
+            assertFalse(next.sessionEnded)
+            assertEquals(ConfirmPageMode.CURRENT_DEVICE, next.mode)
+        }
+
+        assertEquals(
+            EndControlDecision.ALLOW,
+            EndControlSessionPolicy.decide(inSession, RobotBodyState.DISABLED)
+        )
+        val ended = ConfirmFlowReducer.reduce(
+            inSession,
+            ConfirmFlowEvent.SessionEnded(RobotBodyState.DISABLED)
+        )
+        assertEquals(ConfirmPageMode.SESSION_ENDED, ended.mode)
+        assertTrue(ended.sessionEnded)
+
+        assertEquals(
+            EndControlDecision.BLOCK_NOT_IN_SESSION,
+            EndControlSessionPolicy.decide(fresh, RobotBodyState.DISABLED)
+        )
+        assertEquals(
+            EndControlDecision.BLOCK_DISCONNECTED,
+            EndControlSessionPolicy.decide(
+                inSession.copy(connected = false),
+                RobotBodyState.DISABLED
+            )
+        )
+        val errorState = ConfirmFlowReducer.reduce(
+            ConfirmFlowState(),
+            ConfirmFlowEvent.ValidationCompleted(
+                connected = true,
+                failure = RobotGateFailures.protocolIncompatible(1),
+                speedSync = SpeedSyncState.Unavailable
+            )
+        )
+        assertEquals(
+            EndControlDecision.BLOCK_VALIDATION_ERROR,
+            EndControlSessionPolicy.decide(errorState, RobotBodyState.DISABLED)
+        )
+        val enabledMessage = EndControlSessionPolicy.message(
+            EndControlSessionPolicy.decide(inSession, RobotBodyState.ENABLED),
+            body(RobotBodyState.ENABLED, "已使能")
+        )
+        assertTrue(enabledMessage.contains("已使能"))
+        assertTrue(enabledMessage.contains("失能"))
+        val unknownMessage = EndControlSessionPolicy.message(
+            EndControlSessionPolicy.decide(inSession, RobotBodyState.UNKNOWN),
+            body(RobotBodyState.UNKNOWN, "状态未知")
+        )
+        assertTrue(unknownMessage.contains("状态未知"))
     }
 
     // ==================== 断开策略 ====================

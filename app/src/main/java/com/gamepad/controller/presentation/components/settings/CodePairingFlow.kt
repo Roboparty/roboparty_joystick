@@ -193,7 +193,7 @@ class CodePairingFlow internal constructor(
         if (!current.canSubmit) return
         val code = PairingCode.normalize(current.code) ?: return
         if (!coordinator.tryBegin(PairingOwner.UI, "pair-code-submit", allowActiveSession = true)) {
-            _state.value = current.copy(error = "已有配对任务正在进行，请稍后再试", errorCode = "PAIR_BUSY")
+            _state.value = current.copy(error = "已有配对任务正在进行，请稍后再试", errorCode = null)
             return
         }
         _state.value = current.copy(
@@ -330,7 +330,7 @@ class CodePairingFlow internal constructor(
         if (current.stage == CodePairingStage.ENTERING && session != null) {
             if (!coordinator.tryBegin(PairingOwner.UI, "pair-code-cancel", allowActiveSession = true)) {
                 val message = "已有配对任务正在进行，请稍后再试"
-                _state.value = current.copy(error = message, errorCode = "PAIR_BUSY")
+                _state.value = current.copy(error = message, errorCode = null)
                 return CodePairingCloseResult(closed = false, message = message)
             }
             _state.value = current.copy(

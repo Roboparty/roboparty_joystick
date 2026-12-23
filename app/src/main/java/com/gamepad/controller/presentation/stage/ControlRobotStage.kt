@@ -183,8 +183,9 @@ private class ControlStageSurfaceView(
             val frames = (stats.framesRendered - prevStatsFrames).coerceAtLeast(0L)
             if (elapsedSec > 0.05) {
                 val nextTier = degradeTracker?.observe(frames.toInt(), elapsedSec)
-                if (nextTier != null) {
-                    applyQualityTier(nextTier, observedFps = frames / elapsedSec)
+                if (nextTier != null && applyQualityTier(nextTier, observedFps = frames / elapsedSec)) {
+                    // 降档后舞台重挂，基线已在 applyQualityTier 内重置，保留完整下一观察窗口。
+                    return
                 }
             }
         }
@@ -192,9 +193,9 @@ private class ControlStageSurfaceView(
         prevStatsNs = nowNs
     }
 
-    private fun applyQualityTier(nextTier: QualityTier, observedFps: Double) {
+    private fun applyQualityTier(nextTier: QualityTier, observedFps: Double): Boolean {
         val from = selectedTier
-        if (from == nextTier) return
+        if (from == nextTier) return false
         selectedTier = nextTier
         val base = stage.config.value
         val config = StageQualityPolicy.applyControlTier(
@@ -228,11 +229,12 @@ private class ControlStageSurfaceView(
             )
             stage.setSceneState(latestSceneState)
             attached = true
-            prevStatsFrames = stage.stats.value.framesRendered
-            prevStatsNs = System.nanoTime()
         } else {
             stage.configure(config)
         }
+        prevStatsFrames = stage.stats.value.framesRendered
+        prevStatsNs = System.nanoTime()
+        return true
     }
 
     private fun readRefreshRateHz(): Double {

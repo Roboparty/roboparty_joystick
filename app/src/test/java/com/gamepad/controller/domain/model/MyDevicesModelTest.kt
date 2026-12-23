@@ -24,16 +24,19 @@ class MyDevicesModelTest {
         hostname: String = "",
         model: String = "",
         firmware: String = "",
-        boundAt: Long = 0L
+        boundAt: Long = 0L,
+        lastUsedAt: Long = 0L,
+        tlsPin: String = "tls-$serial"
     ) = RobotBindingStore.Binding(
         serial = serial,
         softwareSn = "SW-$serial",
         machineId = "M-$serial",
         spkiSha256 = "dev-$serial",
-        tlsSpkiSha256 = "tls-$serial",
+        tlsSpkiSha256 = tlsPin,
         host = host,
         port = port,
         boundAt = boundAt,
+        lastUsedAt = lastUsedAt,
         hostname = hostname,
         model = model,
         firmwareVersion = firmware
@@ -102,6 +105,75 @@ class MyDevicesModelTest {
     }
 
     @Test
+    fun `history tags distinguish recent used, history paired and untrusted record truthfully`() {
+        val bindings = listOf(
+            binding("SN-1", host = "192.168.50.1", boundAt = 10, lastUsedAt = 500),
+            binding("SN-2", host = "192.168.60.2", boundAt = 20, lastUsedAt = 0),
+            binding("SN-3", host = "192.168.60.3", boundAt = 15, lastUsedAt = 0, tlsPin = "")
+        )
+        val state = MyDevicesPolicy.buildState(
+            connected = false,
+            currentSummary = null,
+            currentBinding = bindings[0],
+            bindings = bindings
+        )
+        assertEquals(listOf("SN-1", "SN-2", "SN-3"), state.history.map { it.key })
+        assertEquals("最近使用", state.history[0].tag)
+        assertTrue(state.history[0].isRecent)
+        assertEquals("历史已配对", state.history[1].tag)
+        assertFalse(state.history[1].isRecent)
+        assertTrue(state.history[1].trusted)
+        assertEquals("历史记录", state.history[2].tag)
+        assertFalse(state.history[2].trusted)
+    }
+
+    @Test
+    fun `disconnected in session keeps current device visible with interrupted tag`() {
+        val bindings = listOf(
+            binding("SN-1", host = "192.168.50.1", hostname = "rdk-x5", boundAt = 20, lastUsedAt = 100),
+            binding("SN-2", host = "192.168.60.2", boundAt = 10)
+        )
+        val state = MyDevicesPolicy.buildState(
+            connected = false,
+            currentSummary = currentSummary(),
+            currentBinding = bindings[0],
+            bindings = bindings,
+            disconnectedInSession = true
+        )
+        assertTrue(state.disconnectedInSession)
+        assertNotNull(state.current)
+        assertEquals("SN-1", state.current?.key)
+        assertEquals("连接已中断", state.current?.tag)
+        assertFalse(state.current?.connected == true)
+        assertTrue(state.current?.disconnectedInSession == true)
+        assertEquals(listOf("SN-2"), state.history.map { it.key })
+        assertEquals("当前连接已中断 rdk-x5", state.subtitle)
+        assertEquals(
+            MyDevicesPrimaryActionUi("返回控制", MyDevicesPrimaryAction.RETURN_CONTROL),
+            MyDevicesPolicy.currentPrimary(
+                connected = false,
+                validationError = false,
+                inSession = true,
+                confirmedInCurrentConnection = true,
+                disconnectedInSession = true
+            )
+        )
+    }
+
+    @Test
+    fun `current card meta reports speed only as shared unsynced UI label`() {
+        val record = MyDevicesPolicy.currentRecord(
+            summary = currentSummary(),
+            binding = binding("SN-1", host = "192.168.50.1", hostname = "rdk-x5", model = "RDK X5"),
+            connected = true
+        )
+        val meta = MyDevicesPolicy.currentCardMeta(record, "未同步")
+        assertTrue(meta.contains("最大速度 未同步"))
+        assertFalse(meta.contains("0.8 m/s"))
+        assertEquals(record.metaLine, MyDevicesPolicy.currentCardMeta(record, null))
+    }
+
+    @Test
     fun `missing metadata is unreported and never invented`() {
         val record = MyDevicesPolicy.recordFromBinding(binding("SN-9", host = "", port = 9000))
         assertEquals("SW-SN-9", record.identifier)
@@ -167,6 +239,12 @@ class MyDevicesModelTest {
             DeviceSwitchDecision.BLOCK_DISCONNECTED,
             MyDevicesPolicy.switchDecision(disabled.copy(disconnectedInSession = true))
         )
+        assertEquals(
+            DeviceSwitchDecision.BLOCK_DISCONNECTED,
+            MyDevicesPolicy.switchDecision(
+                DeviceSafetySnapshot(connected = false, disconnectedInSession = true)
+            )
+        )
         for (unsafe in listOf(
             disabled.copy(stateUnknown = true),
             disabled.copy(requestPending = true),
@@ -222,6 +300,12 @@ class MyDevicesModelTest {
             DeviceDisconnectDecision.BLOCK_DISCONNECTED,
             MyDevicesPolicy.disconnectDecision(disabled.copy(disconnectedInSession = true))
         )
+        assertEquals(
+            DeviceDisconnectDecision.BLOCK_DISCONNECTED,
+            MyDevicesPolicy.disconnectDecision(
+                DeviceSafetySnapshot(connected = false, disconnectedInSession = true)
+            )
+        )
     }
 
     @Test
@@ -268,6 +352,34 @@ class MyDevicesModelTest {
         assertTrue(blockedDisconnect.message.contains("已使能"))
         assertEquals("留在当前页", blockedDisconnect.secondaryLabel)
         assertEquals(MyDevicesDialogAction.OPEN_CONTROL, blockedDisconnect.primaryAction)
+        val disconnectedSwitch = MyDevicesPolicy.dialogForSwitch(
+            DeviceSwitchDecision.BLOCK_DISCONNECTED,
+            targetName = "B",
+            currentName = "A"
+        )!!
+        assertEquals("机器人连接已中断", disconnectedSwitch.title)
+        assertEquals("留在当前页", disconnectedSwitch.secondaryLabel)
+        assertEquals("退出控制页", disconnectedSwitch.primaryLabel)
+        assertEquals(MyDevicesDialogAction.PROMPT_EXIT_CONTROL, disconnectedSwitch.primaryAction)
+        assertTrue(disconnectedSwitch.primaryDanger)
+
+        val disconnected = MyDevicesPolicy.dialogForDisconnect(
+            DeviceDisconnectDecision.BLOCK_DISCONNECTED
+        )!!
+        assertEquals("机器人连接已中断", disconnected.title)
+        assertTrue(disconnected.message.contains("不代表机器人已停止、已失能或已释放控制权"))
+        assertEquals("留在当前页", disconnected.secondaryLabel)
+        assertEquals(MyDevicesDialogAction.DISMISS, disconnected.secondaryAction)
+        assertEquals("退出控制页", disconnected.primaryLabel)
+        assertEquals(MyDevicesDialogAction.PROMPT_EXIT_CONTROL, disconnected.primaryAction)
+
+        val exitConfirm = MyDevicesPolicy.exitControlConfirmDialog()
+        assertEquals("确认退出控制页", exitConfirm.title)
+        assertTrue(exitConfirm.message.contains("请务必先确认现场物理安全后再继续"))
+        assertEquals("取消", exitConfirm.secondaryLabel)
+        assertEquals("已确认现场安全，返回列表", exitConfirm.primaryLabel)
+        assertEquals(MyDevicesDialogAction.CONFIRM_EXIT_CONTROL, exitConfirm.primaryAction)
+        assertTrue(exitConfirm.primaryDanger)
         assertNull(MyDevicesPolicy.dialogForDisconnect(DeviceDisconnectDecision.NONE))
     }
 

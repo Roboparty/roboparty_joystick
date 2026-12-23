@@ -10,7 +10,12 @@ import com.gamepad.controller.data.network.WifiNetworkInfo
 /** 当前真实支持的连接方式：只有 AP 直连（蓝牙未实现，不展示入口）。 */
 enum class DiscoveryLink { AP }
 
-/** 扫描到的一个机器人热点候选（真实 Wi-Fi 扫描结果，不做假设备）。 */
+/**
+ * 扫描到的一个 Wi-Fi 热点候选（真实扫描结果）。
+ *
+ * 扫描阶段无法确认该热点是否属于机器人：在连接并通过身份校验前只作为候选热点
+ * 展示，不冒充已验证机器人名称/记录。
+ */
 data class DiscoveredAp(
     val ssid: String,
     val rssi: Int,
@@ -47,6 +52,27 @@ object DiscoveryCopy {
     const val CONNECTED_BLOCKED = "当前已连接机器人，请先断开连接"
     const val SAVED_PASSWORD_INVALID = "已保存的密码无效，请重新输入"
     const val WIFI_UNSUPPORTED = "当前设备不支持 Wi-Fi 热点直连"
+
+    // T-02/T-03a 文案：扫描结果只代表候选 Wi-Fi 热点，不冒充已验证机器人。
+    const val TITLE = "附近的 Wi-Fi 热点"
+    const val AP_TITLE = "连接机器人"
+    const val AP_SUBTITLE = "输入机器人热点 Wi-Fi 密码"
+    const val TARGET_HOTSPOT_LABEL = "目标热点"
+    const val CANDIDATE_NOTICE =
+        "扫描结果仅为附近 Wi-Fi 热点候选，连接并通过身份校验后才会确认机器人。"
+    const val SCANNING_DESCRIPTION = "正在扫描附近的 Wi-Fi 热点，请稍候…"
+    const val EMPTY_TITLE = "暂未发现候选热点"
+    const val EMPTY_DESCRIPTION = "请确认机器人已开机并开启热点，再点击下方「重新搜索」"
+    const val ERROR_TITLE = "搜索附近热点失败"
+
+    fun scanStatus(phase: DiscoveryScanPhase, count: Int): String = when (phase) {
+        DiscoveryScanPhase.IDLE, DiscoveryScanPhase.SCANNING -> "正在扫描附近 Wi-Fi 热点…"
+        DiscoveryScanPhase.DONE -> "发现 $count 个候选热点"
+        DiscoveryScanPhase.EMPTY -> "未发现候选热点"
+        DiscoveryScanPhase.ERROR -> "搜索失败"
+    }
+
+    fun candidateMeta(signalLabel: String): String = "信号$signalLabel · 候选热点"
 }
 
 fun scanErrorMessage(reason: WifiFailureReason, detail: String = ""): String = when (reason) {

@@ -75,6 +75,38 @@ class StopCommandHandlerTest {
     }
 
     @Test
+    fun statusKeepsConfirmedStopWhenConnectionDropsLater() {
+        val snapshot = StopCommandSnapshot(
+            connected = false,
+            leaseState = LeaseState.IDLE,
+            bodyState = RobotBodyState.UNKNOWN,
+            stop = StopFeedbackState(
+                stage = StopStage.CONFIRMED,
+                requestId = "stop-1",
+                unreachable = true,
+                stoppedLocked = true
+            ),
+            endControl = EndControlState(),
+            protectionState = ProtectionState.NONE,
+            protectFailed = false,
+            stateUnknown = true,
+            resyncPending = false,
+            foreground = true,
+            requiresRecenter = true,
+            serverStopLatched = true
+        )
+        val reply = dispatch(FakeBackend(snapshot), "stop status")
+        assertEquals(CommandReply.OK, reply.code)
+        val data = reply.resultData()
+        assertTrue(data.contains("stop_stage=confirmed"))
+        assertTrue(data.contains("stop_mode=confirmed"))
+        assertTrue(data.contains("stopped_locked=1"))
+        assertTrue(data.contains("stop_unreachable=0"))
+        assertTrue(data.contains("connection_interrupted=1"))
+        assertTrue(!data.contains("stop_mode=unreachable"))
+    }
+
+    @Test
     fun abCommandParsesHoldMsAndDefaultsToLongEnoughForCombo() {
         val holds = mutableListOf<Long>()
         val reply = dispatch(FakeBackend(holdMsResult = holds), "stop ab --hold-ms 1200")

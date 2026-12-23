@@ -169,9 +169,10 @@ class ControlWorkspaceModelTest {
         assertEquals(GamepadButton.B, inference.pulseButton)
         assertNull(inference.confirmKind)
 
+        // 退出推理会让关节回到站立准备姿态，同样必须确认周围无人后再发 B 脉冲。
         val exitInference = ControlWorkspacePolicy.transitionPlan(RobotBodyState.INFERENCE, ControlStep.RESET)!!
         assertEquals(GamepadButton.B, exitInference.pulseButton)
-        assertNull(exitInference.confirmKind)
+        assertEquals(ControlConfirmKind.RESET_CLEAR, exitInference.confirmKind)
 
         val disableEnabled = ControlWorkspacePolicy.transitionPlan(RobotBodyState.ENABLED, ControlStep.DISABLED)!!
         assertEquals(GamepadButton.X, disableEnabled.pulseButton)
@@ -184,6 +185,52 @@ class ControlWorkspaceModelTest {
         val disableInference = ControlWorkspacePolicy.transitionPlan(RobotBodyState.INFERENCE, ControlStep.DISABLED)!!
         assertEquals(GamepadButton.X, disableInference.pulseButton)
         assertEquals(ControlConfirmKind.DISABLE_HANG_SUPPORT, disableInference.confirmKind)
+    }
+
+    @Test
+    fun serverStopLatchDrivesStoppedLockedGateMaskAndUnlockEntry() {
+        val inference = skill(state = "inference")
+        val unlatched = ControlWorkspacePolicy.workspaceInput(
+            connected = true,
+            skillState = inference,
+            leaseState = LeaseState.HELD,
+            stopFeedback = StopFeedbackState(),
+            controlStopLatched = false
+        )
+        assertFalse(unlatched.stoppedLocked)
+        assertTrue(ControlWorkspacePolicy.derive(unlatched).canDrive)
+
+        val latched = ControlWorkspacePolicy.workspaceInput(
+            connected = true,
+            skillState = inference,
+            leaseState = LeaseState.HELD,
+            stopFeedback = StopFeedbackState(),
+            controlStopLatched = true
+        )
+        assertTrue(latched.stoppedLocked)
+        val ui = ControlWorkspacePolicy.derive(latched)
+        assertTrue(ui.input.stoppedLocked)
+        assertFalse(ui.canDrive)
+        assertEquals("机器人已停止并锁定操控，请先解除停止", ui.rejectReason)
+        assertFalse(ui.canRequestState)
+        assertFalse(ui.canReturnHome)
+        assertFalse(ui.viewSwitchEnabled)
+        assertEquals("已停止 · 操控已锁定", ui.alert)
+        assertTrue(ui.stage.frozen)
+        assertTrue(ui.stage.anomaly)
+        ControlStep.entries.filter { it != ControlStep.INFERENCE }.forEach { step ->
+            assertEquals(ControlStepperRole.LOCKED, ui.roles[step])
+        }
+
+        val locallyLocked = ControlWorkspacePolicy.workspaceInput(
+            connected = true,
+            skillState = inference,
+            leaseState = LeaseState.HELD,
+            stopFeedback = StopFeedbackState(stoppedLocked = true),
+            controlStopLatched = false
+        )
+        assertTrue(locallyLocked.stoppedLocked)
+        assertTrue(ControlWorkspacePolicy.derive(locallyLocked).input.stoppedLocked)
     }
 
     @Test

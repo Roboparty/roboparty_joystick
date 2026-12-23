@@ -34,8 +34,8 @@ object WifiCommandParser {
         if (args.positional.size > 1) {
             throw CommandBadArgs("多余位置参数（SSID 含空格请用引号包裹）")
         }
-        validateSsid(ssid)
-        val password = args.flag("password")?.let { validatePassword(it) }
+        WifiInputRules.requireValidSsid(ssid)
+        val password = args.flag("password")?.let { WifiInputRules.requireValidPassword(it) }
         val timeout = parseTimeout(
             args.flag("timeout"),
             DEFAULT_CONNECT_TIMEOUT_SECONDS
@@ -64,27 +64,6 @@ object WifiCommandParser {
         return seconds
     }
 
-    private fun validateSsid(ssid: String) {
-        if (ssid.isBlank()) throw CommandBadArgs("SSID 不能为空或全空白")
-        if (ssid.any { it.code < 0x20 || it.code == 0x7f }) {
-            throw CommandBadArgs("SSID 不能包含控制字符")
-        }
-        val bytes = ssid.toByteArray(Charsets.UTF_8).size
-        if (bytes > 32) throw CommandBadArgs("SSID 最长 32 字节（当前 ${bytes} 字节）")
-    }
-
-    private fun validatePassword(password: String): String {
-        if (password.isEmpty()) {
-            throw CommandBadArgs("密码不能为空（开放网络请省略 --password）")
-        }
-        if (password.any { it.code < 0x20 || it.code == 0x7f }) {
-            throw CommandBadArgs("密码不能包含控制字符")
-        }
-        if (password.length !in 8..63) {
-            throw CommandBadArgs("WPA 密码长度需为 8..63 个字符")
-        }
-        return password
-    }
 }
 
 /**

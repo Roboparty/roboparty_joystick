@@ -31,7 +31,10 @@ class PairingPageModelTest {
     fun `occupied codes map to reason page without takeover or retry`() {
         assertTrue(PairingEntryPolicy.isOccupiedCode("PAIR_BUSY_CONTROLLING"))
         assertTrue(PairingEntryPolicy.isOccupiedCode("PAIR_SESSION_ACTIVE"))
+        assertTrue(PairingEntryPolicy.isOccupiedCode("CONTROL_BUSY"))
         assertFalse(PairingEntryPolicy.isOccupiedCode("PAIR_CODE_INVALID"))
+        assertTrue(PairingEntryPolicy.isBusyCode("PAIR_BUSY"))
+        assertFalse(PairingEntryPolicy.isOccupiedCode("PAIR_BUSY"))
 
         val controlling = PairingEntryPolicy.occupiedInfo(
             "PAIR_BUSY_CONTROLLING",
@@ -41,13 +44,40 @@ class PairingPageModelTest {
         assertTrue(controlling.reason.contains("释放控制权"))
         assertTrue(controlling.reason.contains("超时"))
 
+        val trustedBusy = PairingEntryPolicy.occupiedInfo("CONTROL_BUSY", "robo-ap")!!
+        assertTrue(trustedBusy.reason.contains("释放控制权"))
         val pairing = PairingEntryPolicy.occupiedInfo("PAIR_SESSION_ACTIVE", "robo-ap")!!
         assertTrue(pairing.reason.contains("配对"))
         assertNull(PairingEntryPolicy.occupiedInfo("PAIR_BLOCKED", "robo-ap"))
     }
 
     @Test
-    fun `blocked modal shows two hour ban and only return action`() {
+    fun `local pairing busy gets a specific no-retry state`() {
+        val busy = PairingModalFactory.errorModal(
+            method = PairingMethod.COLOR,
+            errorCode = "PAIR_BUSY",
+            message = "已有配对任务正在进行，请稍后再试",
+            colorSupported = true
+        )!!
+        assertEquals("配对正在进行中", busy.title)
+        assertTrue(busy.message.contains("已有配对任务正在进行"))
+        assertEquals("返回设备列表", busy.primaryLabel)
+        assertEquals(PairingModalAction.RETURN_LIST, busy.primaryAction)
+        assertNull(busy.secondaryLabel)
+
+        val controlBusy = PairingModalFactory.errorModal(
+            method = PairingMethod.CODE,
+            errorCode = "CONTROL_BUSY",
+            message = "上一个掌机正在操控，请先在上一个掌机上释放控制权后再连接",
+            colorSupported = false
+        )!!
+        assertEquals("设备已被占用", controlBusy.title)
+        assertEquals(PairingModalAction.RETURN_LIST, controlBusy.primaryAction)
+        assertNull(controlBusy.secondaryLabel)
+    }
+
+    @Test
+    fun `blocked modal shows two hour ban and only return action with truthful alert copy`() {
         val modal = PairingModalFactory.errorModal(
             method = PairingMethod.CODE,
             errorCode = "PAIR_BLOCKED",
@@ -57,7 +87,8 @@ class PairingPageModelTest {
         )!!
         assertEquals("已禁止配对", modal.title)
         assertTrue(modal.message.contains("2小时0分0秒"))
-        assertTrue(modal.message.contains("历史安全告警"))
+        assertTrue(modal.message.contains("已记录本次封禁的安全告警"))
+        assertFalse(modal.message.contains("下次连接设备"))
         assertEquals("返回设备列表", modal.primaryLabel)
         assertEquals(PairingModalAction.RETURN_LIST, modal.primaryAction)
         assertNull(modal.secondaryLabel)

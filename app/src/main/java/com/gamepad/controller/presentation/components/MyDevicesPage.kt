@@ -44,7 +44,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.R
+import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.domain.model.DeviceSummary
+import com.gamepad.controller.domain.model.GlobalStatusTone
+import com.gamepad.controller.domain.model.GlobalStatusUi
+import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.MyDeviceRecord
 import com.gamepad.controller.domain.model.MyDevicesPolicy
 import com.gamepad.controller.domain.model.MyDevicesPrimaryActionUi
@@ -55,6 +59,7 @@ import com.gamepad.controller.domain.model.TrustedDevicesState
 import com.gamepad.controller.presentation.components.rp.DeviceDetailDialog
 import com.gamepad.controller.presentation.components.rp.RpActionDialog
 import com.gamepad.controller.presentation.components.rp.RpKeycap
+import com.gamepad.controller.presentation.components.rp.accentColor
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 
@@ -72,6 +77,9 @@ fun MyDevicesRoute(
     primaryAction: MyDevicesPrimaryActionUi,
     currentSummary: DeviceSummary?,
     appVersion: String,
+    globalStatus: GlobalStatusUi,
+    home: HomeUiModel,
+    speedLabel: String,
     metrics: RpLayoutMetrics,
     onBack: () -> Unit,
     onSearchNew: () -> Unit,
@@ -105,6 +113,11 @@ fun MyDevicesRoute(
     ) {
         MyDevicesHeader(
             subtitle = state.subtitle,
+            globalStatus = globalStatus,
+            home = home,
+            current = state.current,
+            connected = state.connected,
+            disconnectedInSession = state.disconnectedInSession,
             metrics = metrics,
             onBack = onBack,
             onSearchNew = onSearchNew
@@ -121,10 +134,11 @@ fun MyDevicesRoute(
             verticalArrangement = Arrangement.spacedBy((metrics.contentPaddingDp * 1.65f).dp)
         ) {
             MyDevicesSection(title = "当前设备", metrics = metrics) {
-                if (state.connected && state.current != null) {
+                if (state.current != null) {
                     CurrentDeviceCard(
                         record = state.current,
                         primaryAction = primaryAction,
+                        speedLabel = speedLabel,
                         metrics = metrics,
                         onDetail = { detailRecord = state.current },
                         onDisconnect = onRequestDisconnect,
@@ -208,6 +222,11 @@ fun MyDevicesRoute(
 @Composable
 private fun MyDevicesHeader(
     subtitle: String,
+    globalStatus: GlobalStatusUi,
+    home: HomeUiModel,
+    current: MyDeviceRecord?,
+    connected: Boolean,
+    disconnectedInSession: Boolean,
     metrics: RpLayoutMetrics,
     onBack: () -> Unit,
     onSearchNew: () -> Unit
@@ -296,12 +315,147 @@ private fun MyDevicesHeader(
                 )
             }
         }
+        MyDevicesGlobalStatusBar(
+            globalStatus = globalStatus,
+            home = home,
+            current = current,
+            connected = connected,
+            disconnectedInSession = disconnectedInSession,
+            metrics = metrics,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = (metrics.contentPaddingDp * 1.45f).dp,
+                    end = (metrics.contentPaddingDp * 1.45f).dp,
+                    bottom = (metrics.contentPaddingDp * 0.5f).dp
+                )
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(1.dp)
                 .background(RpColors.Line)
         )
+    }
+}
+
+@Composable
+private fun MyDevicesGlobalStatusBar(
+    globalStatus: GlobalStatusUi,
+    home: HomeUiModel,
+    current: MyDeviceRecord?,
+    connected: Boolean,
+    disconnectedInSession: Boolean,
+    metrics: RpLayoutMetrics,
+    modifier: Modifier = Modifier
+) {
+    val alert = globalStatus.alert
+    val fallbackAlert = home.alert
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.3f).dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.42f).dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            val dotColor = when {
+                disconnectedInSession || globalStatus.stateFault -> RpColors.DangerHover
+                connected -> RpColors.OkFg
+                else -> RpColors.TextMuted
+            }
+            GsbStatusDot(color = dotColor, sizeDp = (6f * metrics.scale).coerceAtLeast(5f))
+            when {
+                connected -> {
+                    Text(
+                        text = home.deviceTitle,
+                        color = RpColors.TextPrimary,
+                        fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = home.linkLabel,
+                        color = RpColors.TextSecondary,
+                        fontSize = metrics.smallSp.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    globalStatus.battery?.let { battery ->
+                        GsbBatteryPill(
+                            percent = battery.percent,
+                            level = battery.level,
+                            metrics = metrics
+                        )
+                    }
+                    Text(
+                        text = globalStatus.stateLabelOverride ?: home.bodyLabel,
+                        color = if (globalStatus.stateFault) RpColors.DangerFg else home.bodyState.accentColor(),
+                        fontSize = metrics.smallSp.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                disconnectedInSession -> {
+                    Text(
+                        text = current?.displayName ?: home.deviceTitle,
+                        color = RpColors.TextPrimary,
+                        fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "连接已中断",
+                        color = RpColors.DangerFg,
+                        fontSize = metrics.smallSp.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = globalStatus.stateLabelOverride ?: home.bodyLabel,
+                        color = RpColors.DangerFg,
+                        fontSize = metrics.smallSp.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                else -> {
+                    Text(
+                        text = "未连接设备",
+                        color = RpColors.TextSecondary,
+                        fontSize = metrics.smallSp.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        if (alert != null || fallbackAlert != null) {
+            val fallbackTone = if (home.connectionStatus == ConnectionStatus.CONNECTED) {
+                GlobalStatusTone.WARN
+            } else {
+                GlobalStatusTone.DANGER
+            }
+            if (alert != null) {
+                GsbAlertBanner(
+                    alert = alert,
+                    metrics = metrics,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                GsbAlertBanner(
+                    text = fallbackAlert.orEmpty(),
+                    tone = fallbackTone,
+                    metrics = metrics,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 
@@ -372,6 +526,7 @@ private fun TagPill(
 private fun CurrentDeviceCard(
     record: MyDeviceRecord,
     primaryAction: MyDevicesPrimaryActionUi,
+    speedLabel: String,
     metrics: RpLayoutMetrics,
     onDetail: () -> Unit,
     onDisconnect: () -> Unit,
@@ -414,18 +569,18 @@ private fun CurrentDeviceCard(
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     TagPill(
-                        text = "已连接",
-                        color = RpColors.OkFg,
-                        background = RpColors.OkSoft,
+                        text = record.tag,
+                        color = if (record.connected) RpColors.OkFg else RpColors.DangerFg,
+                        background = if (record.connected) RpColors.OkSoft else RpColors.DangerSoft,
                         metrics = metrics
                     )
                 }
                 Text(
-                    text = record.metaLine,
+                    text = MyDevicesPolicy.currentCardMeta(record, speedLabel),
                     color = RpColors.TextSecondary,
                     fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
                     lineHeight = ((metrics.smallSp + 1f) * 1.4f * metrics.scale).sp,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -637,8 +792,8 @@ private fun HistoryDeviceRow(
                 )
                 TagPill(
                     text = record.tag,
-                    color = RpColors.TextSoft,
-                    background = RpColors.Control,
+                    color = if (record.isRecent) RpColors.BrandText else RpColors.TextSoft,
+                    background = if (record.isRecent) RpColors.BrandSoft else RpColors.Control,
                     metrics = metrics
                 )
             }

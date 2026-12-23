@@ -98,12 +98,18 @@ object StopSafetyPolicy {
         !state.unreachable && state.stage == StopStage.UNCONFIRMED
 
     fun isConfirmed(state: StopFeedbackState): Boolean =
-        !state.unreachable && state.stage == StopStage.CONFIRMED
+        state.stage == StopStage.CONFIRMED
 
-    fun stopButtonLabel(connected: Boolean, state: StopFeedbackState): String = when {
-        !connected || state.unreachable -> "无法送达"
-        isPending(state) -> "停止中…"
-        else -> "停止运动"
+    fun stopButtonLabel(connected: Boolean, state: StopFeedbackState): String {
+        val connectionLost = !connected || state.unreachable
+        return when {
+            // A confirmed stop stays confirmed even if the link drops later.
+            state.stage == StopStage.CONFIRMED ->
+                if (connectionLost) "已确认停止" else "停止运动"
+            connectionLost -> "无法送达"
+            isPending(state) -> "停止中…"
+            else -> "停止运动"
+        }
     }
 }
 
@@ -225,40 +231,42 @@ data class StopFeedbackUi(
     val unconfirmed: Boolean = false,
     val confirmed: Boolean = false,
     val unreachable: Boolean = false,
+    val connectionInterrupted: Boolean = false,
     val stoppedLocked: Boolean = false
 )
 
 object StopFeedbackUiFactory {
 
     fun derive(state: StopFeedbackState, connected: Boolean): StopFeedbackUi {
-        val unreachable = !connected || state.unreachable
+        val connectionLost = !connected || state.unreachable
         val activeStage = state.stage
         val mode = when {
-            unreachable -> if (activeStage == StopStage.IDLE && state.requestId == null) {
-                StopFeedbackMode.UNREACHABLE
-            } else StopFeedbackMode.UNREACHABLE
+            // Once the robot has confirmed stop, a later link loss must not turn
+            // it into "unreachable / 无法送达": show confirmed stop + connection truth.
+            activeStage == StopStage.CONFIRMED -> StopFeedbackMode.CONFIRMED
+            connectionLost -> StopFeedbackMode.UNREACHABLE
             activeStage == StopStage.REQUEST_SENT -> StopFeedbackMode.REQUEST_SENT
             activeStage == StopStage.RECEIVED -> StopFeedbackMode.RECEIVED
-            activeStage == StopStage.CONFIRMED -> StopFeedbackMode.CONFIRMED
             activeStage == StopStage.UNCONFIRMED -> StopFeedbackMode.UNCONFIRMED
             else -> StopFeedbackMode.NONE
         }
+        val requestUnreachable = connectionLost && activeStage != StopStage.CONFIRMED
         val steps = listOf(
             StopStep(
                 label = StopSafetyPolicy.STEP_REQUESTED,
                 status = when {
                     activeStage != StopStage.IDLE -> StopStepStatus.DONE
-                    unreachable -> StopStepStatus.ERROR
+                    connectionLost -> StopStepStatus.ERROR
                     else -> StopStepStatus.PENDING
                 },
-                detail = if (unreachable && activeStage == StopStage.IDLE) "无法送达" else null
+                detail = if (connectionLost && activeStage == StopStage.IDLE) "无法送达" else null
             ),
             StopStep(
                 label = StopSafetyPolicy.STEP_RECEIVED,
                 status = when {
-                    unreachable && activeStage != StopStage.IDLE -> StopStepStatus.ERROR
                     activeStage == StopStage.RECEIVED ||
                         activeStage == StopStage.CONFIRMED -> StopStepStatus.DONE
+                    requestUnreachable && activeStage != StopStage.IDLE -> StopStepStatus.ERROR
                     activeStage == StopStage.REQUEST_SENT -> StopStepStatus.ACTIVE
                     activeStage == StopStage.UNCONFIRMED -> StopStepStatus.ERROR
                     else -> StopStepStatus.PENDING
@@ -268,7 +276,9 @@ object StopFeedbackUiFactory {
                 label = StopSafetyPolicy.STEP_CONFIRMED,
                 status = when {
                     activeStage == StopStage.CONFIRMED -> StopStepStatus.DONE
-                    activeStage == StopStage.UNCONFIRMED || unreachable -> StopStepStatus.ERROR
+                    activeStage == StopStage.UNCONFIRMED ||
+                        (requestUnreachable && activeStage != StopStage.IDLE) ->
+                        StopStepStatus.ERROR
                     else -> StopStepStatus.PENDING
                 }
             ),
@@ -300,7 +310,8 @@ object StopFeedbackUiFactory {
             description = desc,
             steps = steps,
             guideHardware = mode == StopFeedbackMode.UNREACHABLE ||
-                mode == StopFeedbackMode.UNCONFIRMED,
+                mode == StopFeedbackMode.UNCONFIRMED ||
+                (mode == StopFeedbackMode.CONFIRMED && connectionLost),
             canRetry = mode == StopFeedbackMode.UNCONFIRMED,
             canResync = mode == StopFeedbackMode.UNCONFIRMED ||
                 mode == StopFeedbackMode.UNREACHABLE,
@@ -309,6 +320,7 @@ object StopFeedbackUiFactory {
             unconfirmed = mode == StopFeedbackMode.UNCONFIRMED,
             confirmed = mode == StopFeedbackMode.CONFIRMED,
             unreachable = mode == StopFeedbackMode.UNREACHABLE,
+            connectionInterrupted = connectionLost,
             stoppedLocked = state.stoppedLocked
         )
     }

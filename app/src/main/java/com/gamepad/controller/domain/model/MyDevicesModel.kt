@@ -19,9 +19,11 @@ data class MyDeviceRecord(
     val host: String = "",
     val port: Int = RobotBindingStore.DEFAULT_PORT,
     val boundAt: Long = 0L,
+    val lastUsedAt: Long = 0L,
     val trusted: Boolean = true,
     val current: Boolean = false,
-    val connected: Boolean = false
+    val connected: Boolean = false,
+    val disconnectedInSession: Boolean = false
 ) {
     val displayName: String
         get() = name?.takeIf { it.isNotBlank() }
@@ -41,9 +43,14 @@ data class MyDeviceRecord(
     val tag: String
         get() = when {
             current && connected -> "已连接"
-            trusted -> "已配对"
+            current && disconnectedInSession -> "连接已中断"
+            lastUsedAt > 0L -> "最近使用"
+            trusted -> "历史已配对"
             else -> "历史记录"
         }
+
+    val isRecent: Boolean
+        get() = !(current && connected) && lastUsedAt > 0L
 
     val metaLine: String
         get() = "型号 $displayModel · 标识 $displayIdentifier · 固件 $displayFirmware"
@@ -55,6 +62,7 @@ data class MyDeviceRecord(
 /** 我的设备页一次渲染状态：当前设备与历史设备严格分离，不伪造未绑定设备。 */
 data class MyDevicesState(
     val connected: Boolean = false,
+    val disconnectedInSession: Boolean = false,
     val current: MyDeviceRecord? = null,
     val history: List<MyDeviceRecord> = emptyList(),
     val bindings: List<MyDeviceRecord> = emptyList(),
@@ -107,14 +115,17 @@ enum class MyDevicesDialogKind {
     DISCONNECT_CONFIRM,
     DISCONNECT_BLOCK_DISCONNECTED,
     DISCONNECT_BLOCK_UNSAFE,
-    DISCONNECT_BLOCK_NOT_DISABLED
+    DISCONNECT_BLOCK_NOT_DISABLED,
+    DISCONNECT_EXIT_CONFIRM
 }
 
 enum class MyDevicesDialogAction {
     DISMISS,
     CONFIRM_SWITCH,
     CONFIRM_DISCONNECT,
-    OPEN_CONTROL
+    OPEN_CONTROL,
+    PROMPT_EXIT_CONTROL,
+    CONFIRM_EXIT_CONTROL
 }
 
 data class MyDevicesDialogState(
@@ -163,7 +174,8 @@ object MyDevicesPolicy {
     fun recordFromBinding(
         binding: RobotBindingStore.Binding,
         current: Boolean = false,
-        connected: Boolean = false
+        connected: Boolean = false,
+        disconnectedInSession: Boolean = false
     ): MyDeviceRecord {
         val identifier = listOf(binding.softwareSn, binding.serial, binding.machineId)
             .firstOrNull { it.isNotBlank() }
@@ -181,16 +193,19 @@ object MyDevicesPolicy {
             host = binding.host,
             port = binding.port,
             boundAt = binding.boundAt,
-            trusted = true,
+            lastUsedAt = binding.lastUsedAt,
+            trusted = binding.tlsSpkiSha256.isNotBlank(),
             current = current,
-            connected = connected
+            connected = connected,
+            disconnectedInSession = disconnectedInSession && !connected
         )
     }
 
     fun currentRecord(
         summary: DeviceSummary,
         binding: RobotBindingStore.Binding?,
-        connected: Boolean
+        connected: Boolean,
+        disconnectedInSession: Boolean = false
     ): MyDeviceRecord {
         val unreported = DeviceSummaryFactory.UNREPORTED
         val identifier = listOf(
@@ -215,9 +230,11 @@ object MyDevicesPolicy {
             host = summary.host,
             port = summary.port,
             boundAt = binding?.boundAt ?: 0L,
-            trusted = summary.bindingPresent || binding != null,
-            current = connected,
-            connected = connected
+            lastUsedAt = binding?.lastUsedAt ?: 0L,
+            trusted = binding?.let { it.tlsSpkiSha256.isNotBlank() } ?: summary.bindingPresent,
+            current = connected || disconnectedInSession,
+            connected = connected,
+            disconnectedInSession = disconnectedInSession && !connected
         )
     }
 
@@ -225,21 +242,34 @@ object MyDevicesPolicy {
         connected: Boolean,
         currentSummary: DeviceSummary?,
         currentBinding: RobotBindingStore.Binding?,
-        bindings: List<RobotBindingStore.Binding>
+        bindings: List<RobotBindingStore.Binding>,
+        disconnectedInSession: Boolean = false
     ): MyDevicesState {
+        val showCurrent = connected || disconnectedInSession
         val bindingRecords = bindings.map { binding ->
             val isCurrentBinding = currentBinding != null &&
                 RobotBindingStore.bindingKey(binding) == RobotBindingStore.bindingKey(currentBinding)
             recordFromBinding(
                 binding = binding,
-                current = connected && isCurrentBinding,
-                connected = connected && isCurrentBinding
+                current = showCurrent && isCurrentBinding,
+                connected = connected && isCurrentBinding,
+                disconnectedInSession = disconnectedInSession && isCurrentBinding
             )
         }
-        val current = if (connected) {
+        val current = if (showCurrent) {
             when {
-                currentSummary != null -> currentRecord(currentSummary, currentBinding, true)
-                currentBinding != null -> recordFromBinding(currentBinding, true, true)
+                currentSummary != null -> currentRecord(
+                    summary = currentSummary,
+                    binding = currentBinding,
+                    connected = connected,
+                    disconnectedInSession = disconnectedInSession
+                )
+                currentBinding != null -> recordFromBinding(
+                    binding = currentBinding,
+                    current = true,
+                    connected = connected,
+                    disconnectedInSession = disconnectedInSession
+                )
                 else -> null
             }
         } else {
@@ -247,16 +277,21 @@ object MyDevicesPolicy {
         }
         val history = bindingRecords
             .filterNot { record -> current != null && isSameDevice(record, current) }
-            .sortedByDescending { it.boundAt }
-        val subtitle = if (connected && current != null) {
-            "当前已连接 ${current.displayName}"
-        } else {
-            "查看设备信息与历史连接记录"
+            .sortedWith(
+                compareByDescending<MyDeviceRecord> { it.lastUsedAt > 0L }
+                    .thenByDescending { it.lastUsedAt }
+                    .thenByDescending { it.boundAt }
+            )
+        val subtitle = when {
+            connected && current != null -> "当前已连接 ${current.displayName}"
+            disconnectedInSession && current != null -> "当前连接已中断 ${current.displayName}"
+            else -> "查看设备信息与历史连接记录"
         }
         val activeKey = currentBinding?.let { RobotBindingStore.bindingKey(it) }
             ?.takeIf { key -> bindingRecords.any { it.key == key } }
         return MyDevicesState(
             connected = connected,
+            disconnectedInSession = disconnectedInSession && !connected,
             current = current,
             history = history,
             bindings = bindingRecords,
@@ -275,8 +310,12 @@ object MyDevicesPolicy {
         connected: Boolean,
         validationError: Boolean,
         inSession: Boolean,
-        confirmedInCurrentConnection: Boolean
+        confirmedInCurrentConnection: Boolean,
+        disconnectedInSession: Boolean = false
     ): MyDevicesPrimaryActionUi {
+        if (disconnectedInSession) {
+            return MyDevicesPrimaryActionUi("返回控制", MyDevicesPrimaryAction.RETURN_CONTROL)
+        }
         if (!connected) {
             return MyDevicesPrimaryActionUi("连接机器人", MyDevicesPrimaryAction.OPEN_CONFIRM)
         }
@@ -301,8 +340,9 @@ object MyDevicesPolicy {
     }
 
     fun switchDecision(snapshot: DeviceSafetySnapshot): DeviceSwitchDecision = when {
-        !snapshot.connected -> DeviceSwitchDecision.CONNECT
+        // 会话中断时传输已离线（connected=false），但仍必须按 HTML 先进入中断处置弹窗。
         snapshot.disconnectedInSession -> DeviceSwitchDecision.BLOCK_DISCONNECTED
+        !snapshot.connected -> DeviceSwitchDecision.CONNECT
         snapshot.stateUnknown || snapshot.requestPending ||
             snapshot.stopPending || snapshot.stopUnconfirmed -> DeviceSwitchDecision.BLOCK_UNSAFE
         snapshot.bodyState != RobotBodyState.DISABLED -> DeviceSwitchDecision.BLOCK_NOT_DISABLED
@@ -310,8 +350,9 @@ object MyDevicesPolicy {
     }
 
     fun disconnectDecision(snapshot: DeviceSafetySnapshot): DeviceDisconnectDecision = when {
-        !snapshot.connected -> DeviceDisconnectDecision.NONE
+        // 先判断会话中断：此时 connected=false 不代表可以静默当作“无需断开”。
         snapshot.disconnectedInSession -> DeviceDisconnectDecision.BLOCK_DISCONNECTED
+        !snapshot.connected -> DeviceDisconnectDecision.NONE
         snapshot.stateUnknown || snapshot.requestPending ||
             snapshot.stopPending || snapshot.stopUnconfirmed -> DeviceDisconnectDecision.BLOCK_UNSAFE
         snapshot.bodyState != RobotBodyState.DISABLED -> DeviceDisconnectDecision.BLOCK_NOT_DISABLED
@@ -335,13 +376,8 @@ object MyDevicesPolicy {
             secondaryLabel = "取消",
             targetKey = targetKey
         )
-        DeviceSwitchDecision.BLOCK_DISCONNECTED -> MyDevicesDialogState(
+        DeviceSwitchDecision.BLOCK_DISCONNECTED -> disconnectInterruptedDialog(
             kind = MyDevicesDialogKind.SWITCH_BLOCK_DISCONNECTED,
-            title = "无法切换设备",
-            message = "当前连接已中断，无法确认机器人状态，请先确认现场安全或重新连接当前机器人。",
-            primaryLabel = "我知道了",
-            primaryDanger = true,
-            primaryAction = MyDevicesDialogAction.DISMISS,
             targetKey = targetKey
         )
         DeviceSwitchDecision.BLOCK_UNSAFE -> MyDevicesDialogState(
@@ -378,13 +414,9 @@ object MyDevicesPolicy {
             primaryAction = MyDevicesDialogAction.CONFIRM_DISCONNECT,
             secondaryLabel = "取消"
         )
-        DeviceDisconnectDecision.BLOCK_DISCONNECTED -> MyDevicesDialogState(
+        DeviceDisconnectDecision.BLOCK_DISCONNECTED -> disconnectInterruptedDialog(
             kind = MyDevicesDialogKind.DISCONNECT_BLOCK_DISCONNECTED,
-            title = "机器人连接已中断",
-            message = "通信已中断，无法安全断开或确认机器人状态；请先确认现场物理安全。",
-            primaryLabel = "我知道了",
-            primaryDanger = true,
-            primaryAction = MyDevicesDialogAction.DISMISS
+            targetKey = null
         )
         DeviceDisconnectDecision.BLOCK_UNSAFE -> MyDevicesDialogState(
             kind = MyDevicesDialogKind.DISCONNECT_BLOCK_UNSAFE,
@@ -403,6 +435,45 @@ object MyDevicesPolicy {
             secondaryLabel = "留在当前页"
         )
     }
+
+    private fun disconnectInterruptedDialog(
+        kind: MyDevicesDialogKind,
+        targetKey: String?
+    ): MyDevicesDialogState = MyDevicesDialogState(
+        kind = kind,
+        title = "机器人连接已中断",
+        message = "通信已中断，无法确认机器人当前状态，停止请求无法送达。\n" +
+            "请立即使用现场独立硬件急停或吊绳确保安全。\n" +
+            "退出本地控制页仅关闭当前界面，不代表机器人已停止、已失能或已释放控制权。",
+        primaryLabel = "退出控制页",
+        primaryDanger = true,
+        primaryAction = MyDevicesDialogAction.PROMPT_EXIT_CONTROL,
+        secondaryLabel = "留在当前页",
+        secondaryAction = MyDevicesDialogAction.DISMISS,
+        targetKey = targetKey
+    )
+
+    /** 退出本地控制页前的二次确认（与 HTML confirmExitAfterDisconnect 一致）。 */
+    fun exitControlConfirmDialog(): MyDevicesDialogState = MyDevicesDialogState(
+        kind = MyDevicesDialogKind.DISCONNECT_EXIT_CONFIRM,
+        title = "确认退出控制页",
+        message = "通信中断后机器人状态未知。\n" +
+            "退出本地控制页仅返回设备列表，不代表机器人已停止、已失能或已释放控制权。" +
+            "请务必先确认现场物理安全后再继续。",
+        primaryLabel = "已确认现场安全，返回列表",
+        primaryDanger = true,
+        primaryAction = MyDevicesDialogAction.CONFIRM_EXIT_CONTROL,
+        secondaryLabel = "取消",
+        secondaryAction = MyDevicesDialogAction.DISMISS
+    )
+
+    /** 当前设备卡信息行：接入真实速度状态文案；未同步时不显示伪装的 0.8 m/s。 */
+    fun currentCardMeta(record: MyDeviceRecord, speedLabel: String?): String =
+        if (speedLabel.isNullOrBlank()) {
+            record.metaLine
+        } else {
+            "${record.metaLine} · 最大速度 $speedLabel"
+        }
 
     fun detailModel(
         record: MyDeviceRecord,

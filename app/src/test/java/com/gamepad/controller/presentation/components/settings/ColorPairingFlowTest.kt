@@ -468,6 +468,7 @@ class ColorPairingFlowTest {
 
         flow.startPairing()
         assertEquals(ColorPairingStage.ERROR, flow.state.value.stage)
+        assertEquals("PAIR_BUSY", flow.state.value.errorCode)
         assertTrue(flow.state.value.error.orEmpty().contains("已有配对任务正在进行"))
         assertEquals(0, backend.startCalls)
         assertFalse(coordinator.lastResult()?.ok == true)

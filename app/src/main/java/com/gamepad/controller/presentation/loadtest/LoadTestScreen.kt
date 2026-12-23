@@ -28,8 +28,8 @@ import com.gamepad.controller.presentation.stage.NativeRobotStage
 import com.gamepad.controller.presentation.stage.QualityTier
 import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.stage.StageConfig
+import com.gamepad.controller.presentation.stage.StageFramePacer
 import com.gamepad.controller.presentation.stage.StageMotionMode
-import com.gamepad.controller.presentation.stage.StageQualityPolicy
 import com.gamepad.controller.presentation.stage.StageScene
 import com.gamepad.controller.presentation.stage.StageSceneState
 import java.util.concurrent.atomic.AtomicReference
@@ -140,27 +140,11 @@ private class LoadTestStageSurface(
     private var width = 0
     private var height = 0
     private var refreshHz = 60.0
-    private var nextTickNs = 0L
-    private var pacingActive = false
-
-    private val paceCallback = object : Choreographer.FrameCallback {
-        override fun doFrame(frameTimeNanos: Long) {
-            if (!attached || !pacingActive) return
-            val c = config
-            if (c != null && c.scene == StageScene.CONTROL) {
-                val policy = StageQualityPolicy.pacingFor(c.targetFps, refreshHz)
-                if (policy.paced) {
-                    if (nextTickNs == 0L) nextTickNs = frameTimeNanos
-                    if (frameTimeNanos + 1_500_000L >= nextTickNs) {
-                        stage.requestVsyncTick()
-                        nextTickNs += policy.periodNanos
-                        if (nextTickNs < frameTimeNanos) nextTickNs = frameTimeNanos + policy.periodNanos
-                    }
-                }
-            }
-            Choreographer.getInstance().postFrameCallback(this)
-        }
-    }
+    private val pacer = StageFramePacer(
+        stage = stage,
+        configProvider = { stage.config.value },
+        refreshHzProvider = { refreshHz }
+    )
 
     init {
         holder.addCallback(this)
@@ -192,8 +176,7 @@ private class LoadTestStageSurface(
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         attached = false
         attachedRevision = -1
-        pacingActive = false
-        Choreographer.getInstance().removeFrameCallback(paceCallback)
+        pacer.stop()
         stage.detach()
     }
 
@@ -213,12 +196,8 @@ private class LoadTestStageSurface(
         )
         attached = true
         attachedRevision = revision
-        nextTickNs = 0L
         applySceneState(c)
-        if (!pacingActive) {
-            pacingActive = true
-            Choreographer.getInstance().postFrameCallback(paceCallback)
-        }
+        pacer.start()
     }
 
     private fun applySceneState(c: StageConfig) {

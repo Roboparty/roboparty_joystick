@@ -29,7 +29,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -125,10 +124,11 @@ fun RpFlowScaffold(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy((metrics.baseSp * 0.35f).dp)
             ) {
-                RpFlowBackButton(
+                RpBackButton(
                     onClick = onBack,
                     metrics = metrics,
                     enabled = backEnabled,
+                    showLabel = false,
                     showKeycap = showBackKeycap && metrics.terminal == TerminalType.HANDHELD
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -182,37 +182,6 @@ fun RpFlowScaffold(
                     bottom = verticalPad
                 )
         )
-    }
-}
-
-/** 流程页头部返回按钮：仅箭头图标，掌机追加 B 键帽。 */
-@Composable
-fun RpFlowBackButton(
-    onClick: () -> Unit,
-    metrics: RpLayoutMetrics,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    showKeycap: Boolean = true
-) {
-    val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = modifier
-            .clip(shape)
-            .clickable(enabled = enabled) { onClick() }
-            .alpha(if (enabled) 1f else 0.45f)
-            .padding(horizontal = 6.dp, vertical = 6.dp)
-    ) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "返回",
-            tint = RpColors.TextPrimary,
-            modifier = Modifier.size((metrics.iconSizeDp + 2f * metrics.scale).dp)
-        )
-        if (showKeycap) {
-            RpKeycap(label = "B", sizeDp = metrics.keycapSizeDp)
-        }
     }
 }
 

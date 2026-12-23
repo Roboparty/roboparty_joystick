@@ -37,10 +37,10 @@ object StopStatusFormatter {
         append(" stop_stage=").append(stop.stage.name.lowercase(Locale.ROOT))
         append(" stop_mode=").append(
             when {
+                stop.stage == StopStage.CONFIRMED -> "confirmed"
                 !snapshot.connected || stop.unreachable -> "unreachable"
                 stop.stage == StopStage.REQUEST_SENT -> "request_sent"
                 stop.stage == StopStage.RECEIVED -> "received"
-                stop.stage == StopStage.CONFIRMED -> "confirmed"
                 stop.stage == StopStage.UNCONFIRMED -> "unconfirmed"
                 else -> "none"
             }
@@ -51,7 +51,13 @@ object StopStatusFormatter {
         )
         append(" server_stop_latched=").append(if (snapshot.serverStopLatched) 1 else 0)
         append(" stop_unconfirmed=").append(if (stop.stage == StopStage.UNCONFIRMED) 1 else 0)
-        append(" stop_unreachable=").append(if (!snapshot.connected || stop.unreachable) 1 else 0)
+        append(" stop_unreachable=").append(
+            if (stop.stage != StopStage.CONFIRMED &&
+                (!snapshot.connected || stop.unreachable)) 1 else 0
+        )
+        append(" connection_interrupted=").append(
+            if (!snapshot.connected || stop.unreachable) 1 else 0
+        )
         append(" protection=").append(snapshot.protectionState.name.lowercase(Locale.ROOT))
         append(" protect_failed=").append(if (snapshot.protectFailed) 1 else 0)
         append(" state_unknown=").append(if (snapshot.stateUnknown) 1 else 0)

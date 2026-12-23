@@ -171,7 +171,7 @@ object PairingModalFactory {
                 PairingModalUi(
                     title = "已禁止配对",
                     message = text + banLine +
-                        "\n连续 6 次验证失败后需等待 2 小时才能再次配对；下次连接设备会收到历史安全告警。",
+                        "\n连续 6 次验证失败后需等待 2 小时才能再次配对；机器人已记录本次封禁的安全告警。",
                     primaryLabel = "返回设备列表",
                     primaryAction = PairingModalAction.RETURN_LIST
                 )
@@ -232,7 +232,13 @@ object PairingModalFactory {
                     primaryAction = PairingModalAction.RETURN_LIST
                 )
             }
-            "PAIR_SESSION_ACTIVE", "PAIR_BUSY_CONTROLLING" -> PairingModalUi(
+            "PAIR_BUSY" -> PairingModalUi(
+                title = "配对正在进行中",
+                message = text,
+                primaryLabel = "返回设备列表",
+                primaryAction = PairingModalAction.RETURN_LIST
+            )
+            "PAIR_SESSION_ACTIVE", "PAIR_BUSY_CONTROLLING", "CONTROL_BUSY" -> PairingModalUi(
                 title = "设备已被占用",
                 message = text,
                 primaryLabel = "返回设备列表",

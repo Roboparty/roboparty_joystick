@@ -83,6 +83,7 @@ import com.gamepad.controller.domain.model.DeviceSafetySnapshot
 import com.gamepad.controller.domain.model.DeviceSwitchDecision
 import com.gamepad.controller.domain.model.MyDevicesDialogAction
 import com.gamepad.controller.domain.model.MyDevicesDialogState
+import com.gamepad.controller.domain.model.MyDevicesHapticPolicy
 import com.gamepad.controller.domain.model.MyDevicesPolicy
 import com.gamepad.controller.domain.model.MyDevicesPrimaryAction
 import com.gamepad.controller.domain.model.OtaState
@@ -1518,9 +1519,14 @@ class RobotControlViewModel @Inject constructor(
 
     private fun onConnectionEstablished() {
         val ui = _uiState.value
+        val identity = controlChannel.identity.value
+        val marked = bindingStore.markUsedForConnection(
+            host = ui.serverHost,
+            port = ui.serverPort,
+            serial = identity?.serial.orEmpty()
+        )
         _bindings.value = bindingStore.loadAll()
-        _robotBinding.value = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
-            ?: bindingStore.load()
+        _robotBinding.value = marked ?: bindingStore.bindingFor(ui.serverHost, ui.serverPort)
         val route = _sessionState.value.route
         val failure = runConnectionValidation(connected = true, navigate = false)
         if (failure == null) triggerHaptic(HapticsEvent.CONNECT_SUCCESS)
@@ -1610,7 +1616,14 @@ class RobotControlViewModel @Inject constructor(
                 enterControlSession(cinematic = true)
             }
             MyDevicesPrimaryAction.RETURN_CONTROL -> {
-                enterControlSession(cinematic = false)
+                val ui = _uiState.value
+                val state = _confirmState.value
+                if (!ui.isConnected && state.inSession) {
+                    // 连接中断但会话仍存在：直接回控制页查看安全遮罩/退出入口，不伪造重连或清除会话。
+                    dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONTROL))
+                } else {
+                    enterControlSession(cinematic = false)
+                }
             }
         }
     }
@@ -1618,6 +1631,7 @@ class RobotControlViewModel @Inject constructor(
     fun onMyDevicesRequestDisconnect() {
         val snapshot = currentDeviceSafetySnapshot()
         val decision = MyDevicesPolicy.disconnectDecision(snapshot)
+        MyDevicesHapticPolicy.eventFor(decision)?.let { triggerHaptic(it) }
         _myDevicesDialog.value = MyDevicesPolicy.dialogForDisconnect(decision, snapshot.bodyLabel)
     }
 
@@ -1641,6 +1655,7 @@ class RobotControlViewModel @Inject constructor(
             connectBindingNow(binding)
             return
         }
+        MyDevicesHapticPolicy.eventFor(decision)?.let { triggerHaptic(it) }
         val targetName = MyDevicesPolicy.recordFromBinding(binding).displayName
         val currentName = if (connected) {
             MyDevicesPolicy.currentRecord(
@@ -1671,6 +1686,13 @@ class RobotControlViewModel @Inject constructor(
                 dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
             }
             MyDevicesDialogAction.OPEN_CONTROL -> openControlAfterDeviceGuard()
+            MyDevicesDialogAction.PROMPT_EXIT_CONTROL -> {
+                _myDevicesDialog.value = MyDevicesPolicy.exitControlConfirmDialog()
+            }
+            MyDevicesDialogAction.CONFIRM_EXIT_CONTROL -> {
+                // 复用票 09 的安全退出控制页流程：仅退出本地页面，不宣称已停止/失能/释放控制权。
+                onControlWorkspaceExitAfterDisconnect()
+            }
         }
     }
 

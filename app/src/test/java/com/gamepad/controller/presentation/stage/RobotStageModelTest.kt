@@ -54,6 +54,30 @@ class RobotStageModelTest {
     }
 
     @Test
+    fun homeAdaptiveTierPreservesExplicitTargetFpsAndHighRefreshPacing() {
+        val base30 = StageConfig(scene = StageScene.HOME, targetFps = 30, renderNice = 7)
+        val config = StageQualityPolicy.applyHomeTier(
+            base = base30,
+            tier = QualityTier.HIGH_RES,
+            displayRefreshHz = 120.0,
+            configRevision = 4
+        )
+        assertEquals(StageScene.HOME, config.scene)
+        assertEquals(30, config.targetFps)
+        assertEquals(7, config.renderNice)
+        assertEquals(4, config.configRevision)
+        val native = config.nativeConfigString(1920)
+        assertTrue(native.contains("scene=home"))
+        assertTrue(native.contains("homeRes=768"))
+        assertTrue(native.contains("msaa=2"))
+        assertTrue(native.contains("fps=30"))
+        assertTrue(native.contains("paced=1"))
+        assertTrue(StageQualityPolicy.pacingFor(30, 120.0).paced)
+        assertTrue(StageQualityPolicy.pacingFor(60, 90.0).paced)
+        assertTrue(!StageQualityPolicy.pacingFor(60, 60.0).paced)
+    }
+
+    @Test
     fun sceneStateEncodesFreezeAnomalyAndMotionForJni() {
         val frozen = StageSceneState()
         assertTrue(frozen.frozen)
