@@ -238,7 +238,9 @@ adb shell am broadcast \
 `help` 列出全部命令（`pair`、`connect`、`input`、`status`、`about` 等），ordered
 broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3 现在做不了 /
 4 release 不开放 / 5 忙 / 6 执行失败）。配对、配置、状态、熄屏不需要界面；
-`connect` / `disconnect` / `input` 需要 App 在运行（控制循环在 App 里）；
+`screen timeout` 直接写系统 `Settings.System.SCREEN_OFF_TIMEOUT`，需要 `WRITE_SETTINGS`
+（`adb shell appops set com.gamepad.controller.debug WRITE_SETTINGS allow`）；
+`off` 只让 App 在前台常亮。`connect` / `disconnect` / `input` 需要 App 在运行（控制循环在 App 里）；
 `about [refresh]` 返回最近一次读取的机器人关于信息（`refresh` 触发重新读取，
 未配对时读取 `/public/about` 受限公开信息，连接后读取 `/api/about` 完整信息）。
 
@@ -341,6 +343,7 @@ broadcast 的 `result` 就是退出码（0 ok / 1 参数错 / 2 未知命令 / 3
 
 | 权限 | 用途 |
 |------|------|
+| WRITE_SETTINGS | 将熄屏超时直接写入系统设置 |
 | INTERNET | WSS 网络通信 |
 | ACCESS_NETWORK_STATE | 网络状态检测 |
 | CHANGE_NETWORK_STATE | 网络连接变更 |

@@ -20,11 +20,23 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /** 熄屏超时（毫秒），[SCREEN_OFF_ALWAYS_ON] 表示常亮。 */
-    var screenOffTimeoutMs: Long
-        get() = prefs.getLong(KEY_SCREEN_OFF_TIMEOUT_MS, DEFAULT_SCREEN_OFF_TIMEOUT_MS)
+    init {
+        // 旧版 App 自有的熄屏时长已废弃，现在以系统 SCREEN_OFF_TIMEOUT 为准。
+        prefs.edit().remove(KEY_LEGACY_SCREEN_OFF_TIMEOUT_MS).apply()
+    }
+
+    /** 熄屏选项“关（常亮）”：只让 App 前台持有常亮标志，不改系统超时。 */
+    var screenAlwaysOn: Boolean
+        get() = prefs.getBoolean(KEY_SCREEN_ALWAYS_ON, false)
         set(value) {
-            prefs.edit().putLong(KEY_SCREEN_OFF_TIMEOUT_MS, value).apply()
+            prefs.edit().putBoolean(KEY_SCREEN_ALWAYS_ON, value).apply()
+        }
+
+    /** 进入常亮档时的系统超时快照；系统值被外部改动后据此退出常亮档。 */
+    var screenAlwaysOnSystemMs: Int
+        get() = prefs.getInt(KEY_SCREEN_ALWAYS_ON_SYSTEM_MS, 0)
+        set(value) {
+            prefs.edit().putInt(KEY_SCREEN_ALWAYS_ON_SYSTEM_MS, value).apply()
         }
 
     /** 机器人控制地址的本地覆盖；null 表示仍用 assets 里的默认值。 */
@@ -68,11 +80,10 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
     }
 
     companion object {
-        const val SCREEN_OFF_ALWAYS_ON = 0L
-        const val DEFAULT_SCREEN_OFF_TIMEOUT_MS = 5 * 60 * 1000L
-
         private const val PREFS_NAME = "app_settings"
-        private const val KEY_SCREEN_OFF_TIMEOUT_MS = "screen_off_timeout_ms"
+        private const val KEY_SCREEN_ALWAYS_ON = "screen_always_on"
+        private const val KEY_SCREEN_ALWAYS_ON_SYSTEM_MS = "screen_always_on_system_ms"
+        private const val KEY_LEGACY_SCREEN_OFF_TIMEOUT_MS = "screen_off_timeout_ms"
         private const val KEY_SERVER_HOST = "server_host"
         private const val KEY_SERVER_PORT = "server_port"
         private const val KEY_OTA_HOST = "ota_host"

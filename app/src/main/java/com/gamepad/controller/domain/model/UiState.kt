@@ -6,6 +6,7 @@ package com.gamepad.controller.domain.model
 import androidx.compose.runtime.Immutable
 import com.gamepad.controller.data.model.DeviceIdentity
 import com.gamepad.controller.data.model.enums.ConnectionStatus
+import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.data.model.enums.GamepadButton
 import roboparty.v1.Status.InferenceStatus
 import roboparty.v1.Status.Notice
@@ -62,8 +63,10 @@ data class UiState(
     // 服务器配置
     val serverHost: String = "10.43.21.32",
     val serverPort: Int = 9000,
-    // 熄屏超时（毫秒），0 = 常亮
-    val screenOffTimeoutMs: Long = 5 * 60 * 1000L,
+    // 系统熄屏超时（毫秒），0 = 常亮
+    val screenOffTimeoutMs: Long = SystemScreenTimeout.DEFAULT_SCREEN_OFF_TIMEOUT_MS.toLong(),
+    // 是否已获 WRITE_SETTINGS 权限（未授权时无法改有限系统超时）
+    val screenTimeoutWritable: Boolean = true,
     // 姿态
     val posture: PostureMode = PostureMode.STAND,
     val pressedButtons: Set<GamepadButton> = emptySet(),

@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.data.model.enums.ConnectionStatus
+import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.domain.model.AboutState
 import com.gamepad.controller.domain.model.LeaseState
 import com.gamepad.controller.domain.model.OtaState
@@ -143,7 +144,8 @@ fun SettingsPanel(
     onCheckOtaUpdate: () -> Unit = {},
     onDownloadOta: () -> Unit = {},
     onInstallOta: () -> Unit = {},
-    screenOffTimeoutMs: Long = 5 * 60 * 1000L,
+    screenOffTimeoutMs: Long = SystemScreenTimeout.DEFAULT_SCREEN_OFF_TIMEOUT_MS.toLong(),
+    screenTimeoutWritable: Boolean = true,
     onScreenOffTimeoutChanged: (Long) -> Unit = {},
     settingsInputEvents: SharedFlow<RawInput>? = null,
     onSettingsModalActiveChanged: (Boolean) -> Unit = {},
@@ -510,6 +512,7 @@ fun SettingsPanel(
                         )
                         3 -> ScreenSettings(
                             timeoutMs = screenOffTimeoutMs,
+                            writable = screenTimeoutWritable,
                             onTimeoutChanged = onScreenOffTimeoutChanged
                         )
                         4 -> VoiceSettings()

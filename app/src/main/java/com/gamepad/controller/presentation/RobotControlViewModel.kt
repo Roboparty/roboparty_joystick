@@ -31,7 +31,7 @@ import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.data.service.WssControlChannel
 import com.gamepad.controller.data.settings.EndpointStore
-import com.gamepad.controller.data.settings.SettingsStore
+import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.domain.model.AboutState
 import com.gamepad.controller.domain.model.ControlSnapshot
 import com.gamepad.controller.domain.model.FieldGroup
@@ -107,7 +107,7 @@ class RobotControlViewModel @Inject constructor(
     private val controlChannel: ControlChannel,
     private val gamepadInputService: GamepadInputService,
     private val config: ConnectionConfig,
-    private val settingsStore: SettingsStore,
+    private val systemScreenTimeout: SystemScreenTimeout,
     private val endpoints: EndpointStore,
     private val gatewayLookup: GatewayLookup,
     private val commandBus: CommandBus
@@ -130,11 +130,15 @@ class RobotControlViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(
         UiState(
             serverHost = endpoints.serverHost,
-            serverPort = endpoints.serverPort,
-            screenOffTimeoutMs = settingsStore.screenOffTimeoutMs
-        )
+            serverPort = endpoints.serverPort
+        ).withScreenTimeout()
     )
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    private fun UiState.withScreenTimeout(): UiState = copy(
+        screenOffTimeoutMs = systemScreenTimeout.currentMs(),
+        screenTimeoutWritable = systemScreenTimeout.canWrite()
+    )
 
     /** 摇杆实时位置：UI 在绘制阶段直读，更新不触发重组 */
     val sticks = StickState()
@@ -210,9 +214,8 @@ class RobotControlViewModel @Inject constructor(
         override fun refreshConfig() {
             _uiState.value = _uiState.value.copy(
                 serverHost = endpoints.serverHost,
-                serverPort = endpoints.serverPort,
-                screenOffTimeoutMs = settingsStore.screenOffTimeoutMs
-            )
+                serverPort = endpoints.serverPort
+            ).withScreenTimeout()
         }
 
         override fun connect(host: String?, port: Int?): CommandReply {
@@ -1062,8 +1065,12 @@ class RobotControlViewModel @Inject constructor(
     }
 
     private fun handleScreenTimeoutChanged(intent: UiIntent.ScreenTimeoutChanged) {
-        settingsStore.screenOffTimeoutMs = intent.timeoutMs
-        _uiState.value = _uiState.value.copy(screenOffTimeoutMs = intent.timeoutMs)
+        if (!systemScreenTimeout.applyMs(intent.timeoutMs)) {
+            Log.w(TAG, "Screen timeout change rejected: WRITE_SETTINGS not granted")
+            _uiState.value = _uiState.value.copy(screenTimeoutWritable = false)
+            return
+        }
+        _uiState.value = _uiState.value.withScreenTimeout()
         Log.i(TAG, "Screen timeout changed: ${intent.timeoutMs}ms")
     }
 
@@ -1426,6 +1433,7 @@ class RobotControlViewModel @Inject constructor(
 
     fun onResume() {
         gamepadInputService.startListening()
+        _uiState.value = _uiState.value.withScreenTimeout()
     }
 
     override fun onCleared() {

@@ -242,7 +242,10 @@ adb shell am broadcast \
 The ordered broadcast's `result` is the exit code (0 ok, 1 bad args, 2 unknown,
 3 not ready, 4 release build, 5 busy, 6 failed). Pairing, config, status and
 screen timeout work without the UI; `connect` / `disconnect` / `input` need the
-app running because the control loop lives there.
+app running because the control loop lives there. `screen timeout` writes
+`Settings.System.SCREEN_OFF_TIMEOUT` directly and therefore needs `WRITE_SETTINGS`
+(grant with `adb shell appops set com.gamepad.controller.debug WRITE_SETTINGS allow`);
+`off` only keeps the screen on while the app is in the foreground.
 
 Pairing commands run as async jobs; poll `pair status` after the accepted reply:
 
@@ -360,6 +363,7 @@ Server → Client: { type: "auth_result", ok: true, token: "xxx" }
 
 | Permission | Purpose |
 |------------|---------|
+| WRITE_SETTINGS | Apply screen-off timeout to system settings |
 | INTERNET | WSS network communication |
 | ACCESS_NETWORK_STATE | Network state detection |
 | CHANGE_NETWORK_STATE | Network connection changes |

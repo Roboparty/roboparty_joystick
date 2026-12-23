@@ -21,6 +21,7 @@ import com.gamepad.controller.data.network.WifiScanOutcome
 import com.gamepad.controller.data.network.WifiStatusSnapshot
 import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.settings.SettingsStore
+import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.presentation.MainActivity
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -41,6 +42,7 @@ class CommandExecutor @Inject constructor(
     @ApplicationContext private val context: Context,
     private val endpoints: EndpointStore,
     private val settings: SettingsStore,
+    private val systemScreenTimeout: SystemScreenTimeout,
     private val channel: ControlChannel,
     private val bus: CommandBus,
     private val pairing: PairingUseCase,
@@ -145,7 +147,7 @@ class CommandExecutor @Inject constructor(
         CommandSpec(listOf("takeover", "reject"), "takeover reject [requestId]", "拒绝下一台掌机的接管请求") { takeover(false, it) },
         CommandSpec(listOf("inference", "start"), "inference start [--policy P]", "人工重启推理（等同界面按钮）") { inferenceStart(it) },
         CommandSpec(listOf("input"), "input key|stick|trigger|reset", "注入虚拟输入（需已连接）") { input(it) },
-        CommandSpec(listOf("screen", "timeout"), "screen timeout <sec|off>", "熄屏超时，off = 常亮") { screenTimeout(it) },
+        CommandSpec(listOf("screen", "timeout"), "screen timeout <sec|off>", "系统熄屏超时，off = 常亮") { screenTimeout(it) },
         CommandSpec(listOf("help"), "help [path]", "命令列表或某组用法") { help(it) }
     )
 
@@ -166,7 +168,12 @@ class CommandExecutor @Inject constructor(
 
     private fun status(): CommandReply {
         val binding = bindingStore.load()
-        val screenOff = settings.screenOffTimeoutMs
+        val screenOff = systemScreenTimeout.currentMs()
+        val screenOffText = when {
+            systemScreenTimeout.isAlwaysOn() || screenOff == 0L -> "off"
+            screenOff < 0L -> "system=${screenOff}ms"
+            else -> "${screenOff / 1000}s"
+        }
         val robotStatus = channel.status.value
         val inference = robotStatus?.inference
         val notice = channel.notices.value.firstOrNull()
@@ -183,7 +190,7 @@ class CommandExecutor @Inject constructor(
                 (if (inference != null && inference.policy.isNotEmpty()) "/${inference.policy}" else "") +
                 " notice=${notice?.code ?: "none"} notices=${channel.notices.value.size} " +
                 "paired=${binding?.serial ?: "no"} " +
-                "screen_off=${if (screenOff <= 0) "off" else "${screenOff / 1000}s"} " +
+                "screen_off=$screenOffText " +
                 "version=${versionName()}"
         )
     }
@@ -208,7 +215,7 @@ class CommandExecutor @Inject constructor(
                 .append(" source=").append(sourceOf(settings.otaHost))
             append('\n').append("ota.port=").append(endpoints.otaPort)
                 .append(" source=").append(sourceOf(settings.otaPort))
-            append('\n').append("screen.off_ms=").append(settings.screenOffTimeoutMs)
+            append('\n').append("screen.off_ms=").append(systemScreenTimeout.currentMs())
         }
         return CommandReply.ok(body)
     }
@@ -263,7 +270,12 @@ class CommandExecutor @Inject constructor(
             if (sec !in 0..86_400) throw CommandBadArgs("秒数范围是 0..86400")
             sec * 1000L
         }
-        settings.screenOffTimeoutMs = ms
+        if (!systemScreenTimeout.applyMs(ms)) {
+            return CommandReply.failed(
+                "无法写入系统熄屏时间：缺少 WRITE_SETTINGS；先 " +
+                    SystemScreenTimeout.grantCommand(context.packageName)
+            )
+        }
         notifySession()
         return CommandReply.ok(if (ms == 0L) "screen_off=off" else "screen_off=${ms / 1000}s")
     }

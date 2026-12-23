@@ -29,7 +29,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.gamepad.controller.data.model.DeviceProfile
 import com.gamepad.controller.data.model.packet.AxesState
 import com.gamepad.controller.data.service.GamepadInputManager
-import com.gamepad.controller.data.settings.SettingsStore
+import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.presentation.components.MainScreen
 import com.gamepad.controller.presentation.theme.GamepadControllerTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -43,7 +43,7 @@ import kotlin.math.abs
  * - 横屏模式
  * - 分发输入事件到 GamepadInputManager
  * - 管理生命周期（onPause/onResume → Fail-safe）
- * - 熄屏超时：闲置到期后释放 KEEP_SCREEN_ON
+ * - 熄屏超时：系统设置负责计时，App 只在操作中或常亮档持有 KEEP_SCREEN_ON
  */
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
     lateinit var gamepadInputManager: GamepadInputManager
 
     @Inject
-    lateinit var settingsStore: SettingsStore
+    lateinit var systemScreenTimeout: SystemScreenTimeout
 
     private val focusRequester = FocusRequester()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -85,9 +85,9 @@ class MainActivity : ComponentActivity() {
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
-        // 默认常亮；闲置超过设置时长后清掉标志，由系统显示超时熄灭。
-        // 注意：实际熄屏 = 配置时长 + 系统显示超时（系统超时通常 30 秒）。
-        // TODO(机器人使能状态接入后)：行驶/使能期间应禁止熄屏，目前只按时间。
+        // 有限超时直接写进了系统 SCREEN_OFF_TIMEOUT，由系统计时；
+        // 这里只负责操作中不熄屏，以及“关（常亮）”档在前台常亮。
+        // TODO(机器人使能状态接入后)：行驶/使能期间应禁止熄屏，目前只按输入。
         setKeepScreenOn(true)
 
         gamepadInputManager.startListening()
@@ -172,10 +172,7 @@ class MainActivity : ComponentActivity() {
 
     private fun updateKeepScreenOn() {
         val now = SystemClock.uptimeMillis()
-        val timeoutMs = settingsStore.screenOffTimeoutMs
-        val shouldKeepOn = timeoutMs <= SettingsStore.SCREEN_OFF_ALWAYS_ON ||
-            isUserActive(now) ||
-            now - lastInputUptimeMs < timeoutMs
+        val shouldKeepOn = systemScreenTimeout.isAlwaysOn() || isUserActive(now)
         setKeepScreenOn(shouldKeepOn)
     }
 

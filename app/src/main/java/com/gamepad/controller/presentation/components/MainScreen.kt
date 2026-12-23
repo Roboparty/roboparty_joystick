@@ -328,6 +328,7 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                     onDownloadOta = { viewModel.downloadOtaApk() },
                     onInstallOta = { viewModel.installOtaApk() },
                     screenOffTimeoutMs = uiState.screenOffTimeoutMs,
+                    screenTimeoutWritable = uiState.screenTimeoutWritable,
                     onScreenOffTimeoutChanged = { timeoutMs ->
                         viewModel.sendIntent(UiIntent.ScreenTimeoutChanged(timeoutMs))
                     },
