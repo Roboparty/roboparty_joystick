@@ -66,6 +66,7 @@ import com.gamepad.controller.domain.model.TakeoverStatus
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.presentation.RobotControlViewModel
+import com.gamepad.controller.presentation.components.ControlWorkspaceRoute
 import com.gamepad.controller.presentation.components.rp.DeviceDetailDialog
 import com.gamepad.controller.presentation.components.rp.RpBanner
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
@@ -256,9 +257,13 @@ fun MainScreen(
         )
     }
 
-    // 首页/流程/占位页期间物理输入只用于 UI 导航，不再发给机器人；既有广播注入不受影响。
+    // 控制工作台激活时物理输入进入控制链路（仍在安全门禁下），其他页面/安全须知期间只用于 UI 导航。
+    val controlInputActive = session.route == AppRoute.CONTROL && !safetyNotice.visible
+    DisposableEffect(controlInputActive) {
+        viewModel.setSettingsModalActive(!controlInputActive)
+        onDispose { }
+    }
     DisposableEffect(Unit) {
-        viewModel.setSettingsModalActive(true)
         onDispose { viewModel.setSettingsModalActive(false) }
     }
 
@@ -500,16 +505,16 @@ fun MainScreen(
                 onOpenDeviceDetail = { showDeviceDetail = true },
                 modifier = Modifier.fillMaxSize()
             )
-            AppRoute.CONTROL -> StubRoute(
-                title = "控制工作台",
-                description = "控制工作台将在后续版本提供；当前连接会保持。",
-                detail = if (homeUi.connected) {
-                    "当前已连接：${homeUi.deviceTitle}（${homeUi.linkLabel}）"
-                } else {
-                    "当前未连接机器人"
-                },
+            AppRoute.CONTROL -> ControlWorkspaceRoute(
+                viewModel = viewModel,
+                home = homeUi,
                 metrics = metrics,
-                onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) }
+                stage = robotStage,
+                safetyNotice = safetyNotice,
+                onSafetyToggle = viewModel::onSafetyToggle,
+                onSafetyConfirm = viewModel::onSafetyConfirm,
+                onSafetyCancel = viewModel::onSafetyCancel,
+                modifier = Modifier.fillMaxSize()
             )
         }
         }
@@ -631,26 +636,36 @@ fun MainScreen(
             )
         }
 
-        // ---- T-01 首次控制安全须知模态（位于控制页之上） ----
-        SafetyNoticeModal(
-            state = safetyNotice,
-            metrics = metrics,
-            onToggle = viewModel::onSafetyToggle,
-            onConfirm = viewModel::onSafetyConfirm,
-            onCancel = viewModel::onSafetyCancel,
-            modifier = Modifier.fillMaxSize()
-        )
+        // ---- T-01 首次控制安全须知模态：控制页内绘制在操作栏下方以保持停止按钮可点 ----
+        if (session.route != AppRoute.CONTROL) {
+            SafetyNoticeModal(
+                state = safetyNotice,
+                metrics = metrics,
+                onToggle = viewModel::onSafetyToggle,
+                onConfirm = viewModel::onSafetyConfirm,
+                onCancel = viewModel::onSafetyCancel,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // ---- 全局轻提示 ----
         uiToast?.let { message ->
+            val toastModifier = if (session.route == AppRoute.CONTROL) {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = (metrics.buttonHeightDp * 3.0f).dp)
+                    .zIndex(12f)
+            } else {
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
+                    .zIndex(12f)
+            }
             RpToast(
                 text = message,
                 metrics = metrics,
                 warning = uiToastWarning,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 12.dp)
-                    .zIndex(12f)
+                modifier = toastModifier
             )
         }
     }

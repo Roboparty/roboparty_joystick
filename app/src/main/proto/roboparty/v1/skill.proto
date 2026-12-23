@@ -40,6 +40,10 @@ message SkillState {
   repeated string executable_skills = 8;
   bool can_return = 9;
   bool stale = 10;
+  // Robot deploy active policy name (from /robot_status.active_policy, e.g. default/amp/soft).
+  string active_policy = 11;
+  // Policy names loaded by the current deploy policy catalog (empty when unknown).
+  repeated string available_policies = 12;
 }
 
 message SkillExecuteRequest {

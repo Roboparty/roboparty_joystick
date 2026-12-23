@@ -50,12 +50,14 @@ fun JoystickDisc(
     modifier: Modifier = Modifier,
     label: String = "",
     enabled: Boolean = true,
-    onBlockedInteraction: () -> Unit = {}
+    onBlockedInteraction: () -> Unit = {},
+    darkTheme: Boolean = false
 ) {
-    val activeColor = Color(0xFF2D7FF9)
-    val trackColor = Color(0xFFE2E8F0)
-    val knobColor = Color.White
-    val tickColor = Color(0xFFB0B8C4)
+    val activeColor = if (darkTheme) Color(0xFF60A5FA) else Color(0xFF2D7FF9)
+    val trackColor = if (darkTheme) Color.White.copy(alpha = 0.14f) else Color(0xFFE2E8F0)
+    val knobColor = if (darkTheme) Color(0xFF394865) else Color.White
+    val tickColor = if (darkTheme) Color.White.copy(alpha = 0.24f) else Color(0xFFB0B8C4)
+    val wellColor = if (darkTheme) Color(0xFF141C2B) else Color.White
 
     Canvas(
         modifier = modifier
@@ -131,21 +133,25 @@ fun JoystickDisc(
         drawLine(trackColor, Offset(cx - crossLen, cy), Offset(cx + crossLen, cy), 1.dp.toPx())
         drawLine(trackColor, Offset(cx, cy - crossLen), Offset(cx, cy + crossLen), 1.dp.toPx())
 
-        // ---- 毛玻璃效果层 ----
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.6f),
-                    Color.White.copy(alpha = 0.35f),
-                    Color.White.copy(alpha = 0.15f),
-                    Color.Transparent
+        // ---- 底盘/毛玻璃效果层 ----
+        if (darkTheme) {
+            drawCircle(color = wellColor, radius = radius - strokeW / 2f, center = Offset(cx, cy))
+        } else {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.6f),
+                        Color.White.copy(alpha = 0.35f),
+                        Color.White.copy(alpha = 0.15f),
+                        Color.Transparent
+                    ),
+                    center = Offset(cx, cy),
+                    radius = radius
                 ),
-                center = Offset(cx, cy),
-                radius = radius
-            ),
-            radius = radius - strokeW / 2f,
-            center = Offset(cx, cy)
-        )
+                radius = radius - strokeW / 2f,
+                center = Offset(cx, cy)
+            )
+        }
 
         // ---- 滑块 ----
         val maxDist = radius - knobRadius
@@ -160,7 +166,7 @@ fun JoystickDisc(
 
         // 滑块阴影
         drawCircle(
-            color = Color.Black.copy(alpha = 0.1f),
+            color = Color.Black.copy(alpha = if (darkTheme) 0.45f else 0.1f),
             radius = knobRadius + 3.dp.toPx(),
             center = Offset(knobCx, knobCy)
         )
@@ -168,8 +174,12 @@ fun JoystickDisc(
         // 滑块本体
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(knobColor, Color(0xFFF0F0F0)),
-                center = Offset(knobCx, knobCy),
+                colors = if (darkTheme) {
+                    listOf(Color(0xFF394865), Color(0xFF202B3F))
+                } else {
+                    listOf(knobColor, Color(0xFFF0F0F0))
+                },
+                center = Offset(knobCx, knobCy - knobRadius * 0.25f),
                 radius = knobRadius
             ),
             radius = knobRadius,

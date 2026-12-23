@@ -161,17 +161,33 @@ data class StageView(
 
 /**
  * 状态快照/冻结钩子。冻结时控制页保持当前画面；异常状态由上层置位。
+ * firstPerson 只影响控制场景相机（第三/第一视角）；HOME 场景忽略。
  */
 data class StageSceneState(
     val motion: StageMotionMode = StageMotionMode.IDLE,
     val frozen: Boolean = true,
-    val anomaly: Boolean = false
+    val anomaly: Boolean = false,
+    val firstPerson: Boolean = false
 ) {
     fun nativeCode(): Int =
         (if (frozen) 1 else 0) or
             (if (anomaly) 2 else 0) or
-            (motion.code shl 2)
+            (motion.code shl 2) or
+            (if (firstPerson) FIRST_PERSON_BIT else 0)
+
+    companion object {
+        const val FIRST_PERSON_BIT = 16
+    }
 }
+
+/** 控制工作台纯模型 → 原生舞台状态映射（amp/soft 复用行走动画；非运动冻结）。 */
+fun com.gamepad.controller.domain.model.ControlWorkspaceUi.toStageSceneState(): StageSceneState =
+    StageSceneState(
+        motion = if (stage.motionActive) StageMotionMode.WALK else StageMotionMode.IDLE,
+        frozen = stage.frozen,
+        anomaly = stage.anomaly,
+        firstPerson = input.view == com.gamepad.controller.domain.model.ControlCameraView.FIRST
+    )
 
 /** 25 关节遥测快照（P1 只预留接口与预分配 ring buffer，不用于 UI/动画消费）。 */
 class JointSnapshot(

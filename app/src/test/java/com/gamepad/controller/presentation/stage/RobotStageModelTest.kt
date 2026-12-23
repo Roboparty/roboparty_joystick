@@ -64,6 +64,85 @@ class RobotStageModelTest {
 
         val follow = StageSceneState(motion = StageMotionMode.FOLLOW, frozen = true, anomaly = false)
         assertEquals(1 or (3 shl 2), follow.nativeCode())
+
+        val firstPerson = StageSceneState(motion = StageMotionMode.WALK, frozen = false, firstPerson = true)
+        assertEquals((1 shl 2) or StageSceneState.FIRST_PERSON_BIT, firstPerson.nativeCode())
+    }
+
+    @Test
+    fun controlWorkspaceMapsDeployModeToWalkAndFreezesNonMotionStates() {
+        fun ui(
+            state: String,
+            policy: String = "default",
+            moving: Boolean = false,
+            connected: Boolean = true,
+            view: com.gamepad.controller.domain.model.ControlCameraView =
+                com.gamepad.controller.domain.model.ControlCameraView.THIRD
+        ) = com.gamepad.controller.domain.model.ControlWorkspacePolicy.derive(
+            com.gamepad.controller.domain.model.ControlWorkspaceInput(
+                connected = connected,
+                skillState = roboparty.v1.Skill.SkillState.newBuilder()
+                    .setState(state)
+                    .setActivePolicy(policy)
+                    .build(),
+                leaseState = com.gamepad.controller.domain.model.LeaseState.HELD,
+                movingInput = moving,
+                view = view
+            )
+        )
+
+        val disabled = ui("disabled").toStageSceneState()
+        assertTrue(disabled.frozen)
+        assertEquals(StageMotionMode.IDLE, disabled.motion)
+        assertFalse(disabled.anomaly)
+        assertFalse(disabled.firstPerson)
+
+        val walk = ui("inference", moving = true).toStageSceneState()
+        assertEquals(StageMotionMode.WALK, walk.motion)
+        assertFalse(walk.frozen)
+
+        // amp/soft 复用行走动画；第一视角编码到 native sceneState。
+        val amp = ui("inference", policy = "amp", moving = true, view = com.gamepad.controller.domain.model.ControlCameraView.FIRST)
+            .toStageSceneState()
+        assertEquals(StageMotionMode.WALK, amp.motion)
+        assertFalse(amp.frozen)
+        assertTrue(amp.firstPerson)
+
+        val soft = ui("inference", policy = "soft", moving = true).toStageSceneState()
+        assertEquals(StageMotionMode.WALK, soft.motion)
+        assertFalse(soft.frozen)
+
+        // 推理待机、未知策略冻结；断连/状态未知标异常。
+        val standby = ui("inference", moving = false).toStageSceneState()
+        assertTrue(standby.frozen)
+        assertEquals(StageMotionMode.IDLE, standby.motion)
+        val unknownPolicy = ui("inference", policy = "beyondmimic", moving = true).toStageSceneState()
+        assertTrue(unknownPolicy.frozen)
+        val disconnected = ui("inference", moving = true, connected = false).toStageSceneState()
+        assertTrue(disconnected.frozen)
+        assertTrue(disconnected.anomaly)
+    }
+
+    @Test
+    fun controlTierPreservesTargetFpsAndUsesControlScene() {
+        val base = StageConfig(scene = StageScene.HOME, targetFps = 30, renderNice = 4)
+        val config = StageQualityPolicy.applyControlTier(
+            base = base,
+            tier = QualityTier.BALANCED,
+            displayRefreshHz = 90.0,
+            configRevision = 7
+        )
+        assertEquals(StageScene.CONTROL, config.scene)
+        assertEquals(30, config.targetFps)
+        assertEquals(4, config.renderNice)
+        assertEquals(7, config.configRevision)
+        assertEquals(0.75f, config.quality.renderScale!!, 0.001f)
+        assertEquals(2, config.quality.renderMsaa)
+        val native = config.nativeConfigString(1920)
+        assertTrue(native.contains("scene=t14"))
+        assertTrue(native.contains("fps=30"))
+        assertTrue(native.contains("paced=1"))
+        assertTrue(native.contains("scale=0.75"))
     }
 
     @Test

@@ -54,6 +54,12 @@ Use the Obtainium badge above or open the latest GitHub Release. Tagged CI build
 - **Button mapping**: A/B/X/Y, LB/RB/LT/RT, D-pad, stick press (L3/R3)
 - **Emergency stop**: manual e-stop button with three-step confirmation protocol (request → accepted → received) and live status feedback (sending / waiting / confirmed / failed)
 
+### Control Workspace (T-10/T-10b/T-11b/T-13/T-14)
+- **Dark HUD + native 3D stage**: the control page reuses the native T14 `RobotStage` scene, picks a quality tier from device capabilities and locks to 60fps (or explicit 30fps) on high-refresh screens; non-motion/anomaly states freeze the current frame and always show the “状态示意” label. Third/first-person views can be switched.
+- **Four-state flow with real status**: the disabled/enabled/reset/inference stepper sends button pulses (X/A/B) over the existing control-frame path and waits for `SkillState` confirmation; reset requires the “area clear” confirmation and disable requires the hoist/support confirmation. Transitions the robot controller cannot perform (reset back to enabled) stay locked instead of faking state.
+- **Mode/strategy from deploy**: `SkillState.active_policy` maps `default`=walk, `amp`=run, `soft`=follow (run/follow reuse the walk animation); `available_policies` comes from the robot policy catalog, with no local hard-coded mode selection. Handheld shows keycap hints and LT/RT turn buttons; tablet shows the mode menu and horizontal virtual yaw stick.
+- **Input gating**: reuses the existing radial-deadzone stick shaping, `InputMerger`, `ControlSnapshot`, lease and skill-lock rules; motion input is disabled and zeroed while disconnected, without lease, in anomaly/modal/safety states.
+
 ### Authentication & Security
 - **Three-step authentication**: AuthRequest → Challenge → ChallengeResponse → Token
 - **Challenge-response auth**: ECDSA-P256 with an Android Keystore key, verified by the paired app key in-band on `/ws`

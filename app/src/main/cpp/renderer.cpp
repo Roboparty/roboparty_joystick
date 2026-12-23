@@ -1237,6 +1237,7 @@ public:
     JointStream joint;
     JointRing jointRing;
     std::atomic<int> sceneState{0};
+    bool sceneDirty = true;
     std::atomic<bool> benchSampling{false};
 
     int screenW = 0, screenH = 0;
@@ -1323,6 +1324,14 @@ public:
     void notifyVsync() {
         { std::lock_guard<std::mutex> g(vsyncMu); vsyncTicks++; }
         vsyncCv.notify_all();
+    }
+    void setSceneState(int state) {
+        sceneState.store(state, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> g(viewMu);
+            sceneDirty = true;
+        }
+        viewCv.notify_all();
     }
     void stop() {
         running.exchange(false);
@@ -1861,10 +1870,11 @@ public:
     }
 
     void renderT14(double dt) {
-        // timing gait: sceneState bit0=frozen, bits2..=motion (0 idle,1 walk,2 run,3 follow)
+        // timing gait: sceneState bit0=frozen, bits2..=motion (0 idle,1 walk,2 run,3 follow), bit4=firstPerson
         int ss = sceneState.load(std::memory_order_relaxed);
         bool frozen = (ss & 1) != 0;
         int motion = (ss >> 2) & 3;
+        bool firstPerson = (ss & 16) != 0;
         int64_t t0 = nowNs();
         if (!frozen) {
             Drive drive;
@@ -1889,20 +1899,30 @@ public:
         Mat4 base = Mat4::translation(pose.x, 0, pose.z) * Mat4::rotationY(pose.heading);
         Mat4 robotModel = base * Mat4::rotationY(M_PI);
 
-        double fov = 38.0;
+        double fov = firstPerson ? 61.0 : 38.0;
         double zoom = 1.0;
         double aspect = 1.0;
         int targetW = renderToDefault ? screenW : (msaaFbo.valid() ? msaaFbo.w : sceneFbo.w);
         int targetH = renderToDefault ? screenH : (msaaFbo.valid() ? msaaFbo.h : sceneFbo.h);
         aspect = (double)targetW / targetH;
         double normalYaw = pose.heading + 0.0;
-        double normalTilt = 0.118;
+        double normalTilt = firstPerson ? 0.34 : 0.118;
         double yaw = normalYaw, tilt = normalTilt;
         double dx = std::sin(yaw) * std::cos(tilt), dy = std::sin(tilt), dz = std::cos(yaw) * std::cos(tilt);
         double distance = 3.52;
         double aim = 0.732; // framingOffset(offset)=0
         Vec3 look = {pose.x, aim, pose.z};
         Vec3 camPos = {pose.x + distance * dx, aim + distance * dy, pose.z + distance * dz};
+        if (firstPerson) {
+            double pelvisY = gait.nodes[0].pos.y;
+            double lat = (gait.nodes[0].pos.x - 0.0030127) * 0.34;
+            double height = mesh.amax - mesh.amin;
+            double camX = pose.x - 0.065 * std::sin(pose.heading) - lat * std::cos(pose.heading);
+            double camY = height - 0.067 + 0.42 * (pelvisY + mesh.amin);
+            double camZ = pose.z - 0.065 * std::cos(pose.heading) + lat * std::sin(pose.heading);
+            camPos = {camX, camY, camZ};
+            look = {camX - dx, camY - dy, camZ - dz};
+        }
         Mat4 viewM = cameraViewMatrix(camPos, look);
         Mat4 projM = Mat4::perspective(fov, aspect, 0.025, 65.0, zoom);
 
@@ -1927,7 +1947,7 @@ public:
         }
 
         // shadow pass
-        if (cfg.shadow == "full") {
+        if (!firstPerson && cfg.shadow == "full") {
             glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo);
             glViewport(0, 0, shadowSize, shadowSize);
             glDisable(GL_DEPTH_TEST);
@@ -1962,28 +1982,30 @@ public:
         // route
         if (cfg.route) drawRoute(base, viewM, projM);
 
-        // body
-        glEnable(GL_DEPTH_TEST);
-        glDepthMask(GL_TRUE);
-        glEnable(GL_CULL_FACE);
-        glCullFace(GL_BACK);
-        glUseProgram(robotProg);
-        glUniformMatrix4fv(loc(robotProg, "uModel"), 1, GL_FALSE, robotModel.e);
-        glUniformMatrix4fv(loc(robotProg, "uView"), 1, GL_FALSE, viewM.e);
-        glUniformMatrix4fv(loc(robotProg, "uProj"), 1, GL_FALSE, projM.e);
-        glUniform2f(loc(robotProg, "uOrigin"), (float)pose.x, (float)pose.z);
-        glUniform3f(loc(robotProg, "uCamPos"), (float)camPos.x, (float)camPos.y, (float)camPos.z);
-        if (!cfg.ubo) glUniformMatrix4fv(loc(robotProg, "links"), 25, GL_FALSE, (const GLfloat*)gait.palette);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, shadowTex);
-        glUniform1i(loc(robotProg, "uProjected"), 0);
-        glBindVertexArray(mesh.vao);
-        glDrawElements(GL_TRIANGLES, mesh.indexCount, mesh.indexStride == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, nullptr);
-        glBindVertexArray(0);
+        if (!firstPerson) {
+            // body
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(GL_TRUE);
+            glEnable(GL_CULL_FACE);
+            glCullFace(GL_BACK);
+            glUseProgram(robotProg);
+            glUniformMatrix4fv(loc(robotProg, "uModel"), 1, GL_FALSE, robotModel.e);
+            glUniformMatrix4fv(loc(robotProg, "uView"), 1, GL_FALSE, viewM.e);
+            glUniformMatrix4fv(loc(robotProg, "uProj"), 1, GL_FALSE, projM.e);
+            glUniform2f(loc(robotProg, "uOrigin"), (float)pose.x, (float)pose.z);
+            glUniform3f(loc(robotProg, "uCamPos"), (float)camPos.x, (float)camPos.y, (float)camPos.z);
+            if (!cfg.ubo) glUniformMatrix4fv(loc(robotProg, "links"), 25, GL_FALSE, (const GLfloat*)gait.palette);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, shadowTex);
+            glUniform1i(loc(robotProg, "uProjected"), 0);
+            glBindVertexArray(mesh.vao);
+            glDrawElements(GL_TRIANGLES, mesh.indexCount, mesh.indexStride == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, nullptr);
+            glBindVertexArray(0);
 
-        // face (screen/backing) uses face group = palette[14]
-        Mat4 faceMatrix = robotModel * gait.palette[14];
-        drawFace(faceMatrix, viewM, projM);
+            // face (screen/backing) uses face group = palette[14]
+            Mat4 faceMatrix = robotModel * gait.palette[14];
+            drawFace(faceMatrix, viewM, projM);
+        }
 
         // present / blit
         if (!renderToDefault) {
@@ -2313,7 +2335,25 @@ public:
                 }
                 if (cfg.autoDrag) lastFrameTime = nowMs();
             } else {
-                if (cfg.fps == 30 || cfg.paced) {
+                int ssNow = sceneState.load(std::memory_order_relaxed);
+                bool activeNow = ((ssNow & 1) == 0) && (((ssNow >> 2) & 3) != 0);
+                if (!activeNow) {
+                    bool shouldRender = false;
+                    {
+                        std::unique_lock<std::mutex> lk(viewMu);
+                        if (!sceneDirty) {
+                            viewCv.wait_for(lk, std::chrono::milliseconds(1000), [&]() {
+                                return !running.load() || sceneDirty;
+                            });
+                        }
+                        if (!running.load()) break;
+                        int ssAfter = sceneState.load(std::memory_order_relaxed);
+                        bool activeAfter = ((ssAfter & 1) == 0) && (((ssAfter >> 2) & 3) != 0);
+                        shouldRender = sceneDirty || activeAfter;
+                        if (shouldRender && !activeAfter) sceneDirty = false;
+                    }
+                    if (!shouldRender) continue;
+                } else if (cfg.fps == 30 || cfg.paced) {
                     std::unique_lock<std::mutex> lk(vsyncMu);
                     uint64_t before = vsyncTicks;
                     vsyncCv.wait(lk, [&]() { return !running.load() || vsyncTicks != before; });
@@ -2484,7 +2524,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_gamepad_controller_presentation_stage_NativeGlSceneHost_nativeSetSceneState(
         JNIEnv*, jclass, jint state) {
     std::lock_guard<std::mutex> g(gMu);
-    if (gRenderer) gRenderer->sceneState.store((int)state, std::memory_order_relaxed);
+    if (gRenderer) gRenderer->setSceneState((int)state);
 }
 
 extern "C" JNIEXPORT void JNICALL
