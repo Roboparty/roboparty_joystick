@@ -20,7 +20,8 @@ class SkillExecutionModelTest {
         selected: String = "",
         executable: List<String> = listOf("wave/motion/wave", "dance0/motion/dance0"),
         stale: Boolean = false,
-        progress: Float = 0f
+        progress: Float = 0f,
+        canReturn: Boolean = true
     ): SkillState = SkillState.newBuilder()
         .setState(state)
         .setActiveSkill(active)
@@ -28,6 +29,7 @@ class SkillExecutionModelTest {
         .setPlaybackProgress(progress)
         .addAllExecutableSkills(executable)
         .setStale(stale)
+        .setCanReturn(canReturn)
         .build()
 
     private fun result(
@@ -174,6 +176,32 @@ class SkillExecutionModelTest {
         val fresh = state(stale = false)
         assertTrue(SkillExecutionPolicy.canExecute(fresh, "wave/motion/wave"))
         assertFalse(SkillExecutionPolicy.canExecute(fresh, "dance1/motion/dance1"))
+    }
+
+    @Test
+    fun abortRequiresCanReturnWhenActiveSkillExistsAndKeepsNoActivePriority() {
+        val activeNoReturn = state(active = "wave/motion/wave", canReturn = false)
+        assertTrue(SkillExecutionPolicy.isLocked(activeNoReturn))
+        assertFalse(SkillExecutionPolicy.canAbort(activeNoReturn))
+        assertEquals(
+            "当前状态不允许返回初始策略",
+            SkillExecutionPolicy.abortDisabledReason(activeNoReturn)
+        )
+
+        val activeReturnable = state(active = "wave/motion/wave", canReturn = true)
+        assertTrue(SkillExecutionPolicy.canAbort(activeReturnable))
+        assertNull(SkillExecutionPolicy.abortDisabledReason(activeReturnable))
+
+        // No active skill still reports the no-active reason, even if can_return is false.
+        val idleNoReturn = state(active = "", canReturn = false)
+        assertFalse(SkillExecutionPolicy.canAbort(idleNoReturn))
+        assertEquals("当前没有活动动作", SkillExecutionPolicy.abortDisabledReason(idleNoReturn))
+
+        // Stale remains the higher-priority lock over can_return.
+        val staleNoReturn = state(active = "wave/motion/wave", stale = true, canReturn = false)
+        assertTrue(
+            SkillExecutionPolicy.abortDisabledReason(staleNoReturn)!!.contains("桥不可用")
+        )
     }
 
     @Test

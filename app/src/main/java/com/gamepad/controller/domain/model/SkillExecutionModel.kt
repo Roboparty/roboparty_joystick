@@ -69,11 +69,12 @@ object SkillExecutionPolicy {
     fun canExecute(state: SkillState?, skillId: String): Boolean =
         disabledReason(state, skillId) == null
 
-    /** 返回/中止门禁：与执行一样，状态过期或桥不可用时锁定。 */
+    /** 返回/中止门禁：与执行一样，状态过期或桥不可用时锁定；并遵循机器人 can_return。 */
     fun abortDisabledReason(state: SkillState?): String? = when {
         state == null -> "等待机器人技能状态"
         state.stale -> "状态已过期或桥不可用，暂不能返回/中止"
         !isLocked(state) -> "当前没有活动动作"
+        !state.canReturn -> "当前状态不允许返回初始策略"
         else -> null
     }
 
