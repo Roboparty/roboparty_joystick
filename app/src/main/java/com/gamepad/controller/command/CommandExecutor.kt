@@ -13,12 +13,20 @@ import com.gamepad.controller.data.auth.PairTiming
 import com.gamepad.controller.data.auth.PairingSessionCoordinator
 import com.gamepad.controller.data.auth.PairingUseCase
 import com.gamepad.controller.data.auth.RobotBindingStore
+import com.gamepad.controller.data.network.WifiConnectOutcome
+import com.gamepad.controller.data.network.WifiConnectRequest
+import com.gamepad.controller.data.network.WifiConnector
+import com.gamepad.controller.data.network.WifiDisconnectOutcome
+import com.gamepad.controller.data.network.WifiScanOutcome
+import com.gamepad.controller.data.network.WifiStatusSnapshot
 import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.presentation.MainActivity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,6 +45,7 @@ class CommandExecutor @Inject constructor(
     private val bus: CommandBus,
     private val pairing: PairingUseCase,
     private val pairingCoordinator: PairingSessionCoordinator,
+    private val wifiConnector: WifiConnector,
     private val appScope: CoroutineScope
 ) {
 
@@ -93,13 +102,35 @@ class CommandExecutor @Inject constructor(
         log = { message -> Log.i(TAG, message) }
     )
 
+    private val wifiCommands = WifiCommandHandler(
+        backend = object : WifiCommandBackend {
+            override fun connect(request: WifiConnectRequest): WifiConnectOutcome =
+                wifiConnector.connect(request)
+
+            override fun scan(timeoutSeconds: Int): WifiScanOutcome =
+                wifiConnector.scan(timeoutSeconds)
+
+            override fun status(): WifiStatusSnapshot = wifiConnector.status()
+
+            override fun disconnect(): WifiDisconnectOutcome = wifiConnector.disconnect()
+        }
+    )
+
     private val router = CommandRouter(entry, specs())
 
     fun dispatch(line: String): CommandReply = router.dispatch(Argv.split(line))
 
+    /** 蓝牙/WiFi 等会等待系统回调的命令放到 IO 线程，避免阻塞广播主线程。 */
+    fun dispatchAsync(line: String, onResult: (CommandReply) -> Unit) {
+        appScope.launch(Dispatchers.IO) {
+            onResult(dispatch(line))
+        }
+    }
+
     // ==================== 命令表 ====================
 
-    private fun specs(): List<CommandSpec> = pairingCommands.specs() + listOf(
+    private fun specs(): List<CommandSpec> =
+        pairingCommands.specs() + wifiCommands.specs() + listOf(
         CommandSpec(listOf("app", "info"), "app info", "版本、进程、配对概况", acceptsArgs = false) { appInfo() },
         CommandSpec(listOf("status"), "status", "连接 / 租约 / 配对 / 熄屏", acceptsArgs = false) { status() },
         CommandSpec(listOf("about"), "about [refresh]", "机器人关于信息（about refresh 触发刷新）") { about(it) },
@@ -117,6 +148,7 @@ class CommandExecutor @Inject constructor(
         CommandSpec(listOf("screen", "timeout"), "screen timeout <sec|off>", "熄屏超时，off = 常亮") { screenTimeout(it) },
         CommandSpec(listOf("help"), "help [path]", "命令列表或某组用法") { help(it) }
     )
+
 
     // ==================== 本机命令 ====================
 

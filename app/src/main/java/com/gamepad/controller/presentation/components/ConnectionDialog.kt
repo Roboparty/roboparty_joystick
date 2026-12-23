@@ -69,7 +69,6 @@ fun ConnectionDialog(
     controlNotice: String? = null,
     onDismiss: () -> Unit,
     onConnect: (host: String, port: Int) -> Unit,
-    onDisconnect: () -> Unit,
     @Suppress("UNUSED_PARAMETER") modifier: Modifier = Modifier
 ) {
     var editHost by remember { mutableStateOf(serverHost) }
@@ -247,39 +246,21 @@ fun ConnectionDialog(
 
                 Spacer(modifier = Modifier.height(24.dp))
 
-                // 按钮区域
+                // 按钮区域：只负责配置并发起连接，不提供断开/取消操控入口
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // 断开按钮（已连接时显示）
-                    if (connectionStatus == ConnectionStatus.CONNECTED) {
-                        Button(
-                            onClick = onDisconnect,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFEF4444)
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                        ) {
-                            Text("断开连接")
-                        }
-                    }
-
-                    // 连接/取消按钮
                     Button(
                         onClick = {
-                            if (isConnecting) {
-                                onDisconnect()
-                            } else {
-                                val port = editPort.toIntOrNull() ?: 9000
-                                onConnect(editHost, port)
-                            }
+                            val port = editPort.toIntOrNull() ?: 9000
+                            onConnect(editHost, port)
                         },
+                        enabled = !isConnecting,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isConnecting)
-                                Color(0xFF666666) else Color(0xFF2D7FF9)
+                            containerColor = Color(0xFF2D7FF9),
+                            disabledContainerColor = Color(0xFF666666),
+                            disabledContentColor = Color.White
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -295,13 +276,10 @@ fun ConnectionDialog(
                                     color = Color.White,
                                     strokeWidth = 2.dp
                                 )
-                                Text("取消")
+                                Text("连接中")
                             }
                         } else {
-                            Text(
-                                text = if (connectionStatus == ConnectionStatus.CONNECTED)
-                                    "重新连接" else "连接"
-                            )
+                            Text("连接")
                         }
                     }
                 }

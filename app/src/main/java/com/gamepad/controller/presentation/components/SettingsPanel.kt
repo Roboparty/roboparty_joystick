@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.domain.model.AboutState
+import com.gamepad.controller.domain.model.LeaseState
 import com.gamepad.controller.domain.model.OtaState
 import com.gamepad.controller.domain.model.RawInput
 import com.gamepad.controller.presentation.components.settings.AboutSettings
@@ -133,6 +134,9 @@ fun SettingsPanel(
     serverPort: Int = 9000,
     onServerConfigChanged: (host: String, port: Int) -> Unit = { _, _ -> },
     connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
+    leaseState: LeaseState = LeaseState.IDLE,
+    onReleaseControl: () -> Unit = {},
+    onRequestControl: () -> Unit = {},
     aboutState: AboutState = AboutState(),
     onRefreshAbout: () -> Unit = {},
     otaState: OtaState = OtaState(),
@@ -492,7 +496,11 @@ fun SettingsPanel(
                         0 -> NetworkSettings(
                             serverHost = serverHost,
                             serverPort = serverPort,
-                            onServerConfigChanged = onServerConfigChanged
+                            onServerConfigChanged = onServerConfigChanged,
+                            connected = connectionStatus == ConnectionStatus.CONNECTED,
+                            leaseState = leaseState,
+                            onReleaseControl = onReleaseControl,
+                            onRequestControl = onRequestControl
                         )
                         1 -> AuthPasswordSettings()
                         2 -> MotionSettings(

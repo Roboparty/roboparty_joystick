@@ -127,10 +127,10 @@ interface ControlChannel {
     /** 当前控制者确认/拒绝下一台设备的接管请求。 */
     fun respondTakeover(requestId: String, accept: Boolean): Boolean
 
-    /** 手动取消操控：释放控制权并停止自动重新申请，直到再次请求操控。 */
+    /** 释放控制权：保持连接和遥测，停止发送控制帧并抑制自动重新申请，直到再次请求。 */
     fun releaseControl()
 
-    /** 手动请求/重试获取控制权（清除拒绝/取消操控后的本地抑制）。 */
+    /** 重新获取控制权（清除释放/拒绝后的本地抑制并申请租约）。 */
     fun requestControl()
 
     /**

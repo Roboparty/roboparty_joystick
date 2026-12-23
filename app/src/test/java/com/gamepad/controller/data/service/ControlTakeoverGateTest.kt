@@ -77,10 +77,10 @@ class ControlTakeoverGateTest {
 
         val rejected = TakeoverOutcome("r1", TakeoverStatus.REJECTED)
         assertTrue(rejected.displayMessage.contains("拒绝"))
-        assertTrue(rejected.displayMessage.contains("手动取消操控或断连"))
+        assertTrue(rejected.displayMessage.contains("释放控制权"))
         val waiting = TakeoverOutcome("r2", TakeoverStatus.WAITING)
         assertTrue(waiting.displayMessage.contains("上一个掌机正在操控"))
-        assertTrue(waiting.displayMessage.contains("手动取消操控或断连"))
+        assertTrue(waiting.displayMessage.contains("释放控制权"))
     }
 
     @Test

@@ -33,10 +33,10 @@ sealed class UiIntent {
     /** 请求机器人重启推理进程。 */
     data object RestartInference : UiIntent()
 
-    /** 手动取消操控并释放控制权，停止自动抢回。 */
+    /** 释放控制权：保持连接，停止发送控制帧并抑制自动抢回。 */
     data object ReleaseControl : UiIntent()
 
-    /** 手动请求/重试获取控制权。 */
+    /** 重新获取控制权（清除释放/拒绝后的本地抑制）。 */
     data object RequestControl : UiIntent()
 
     /** 当前控制者确认/拒绝下一台设备的接管请求。 */

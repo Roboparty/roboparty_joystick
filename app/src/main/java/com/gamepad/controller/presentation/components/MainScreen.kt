@@ -44,7 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.R
 import com.gamepad.controller.data.model.enums.ConnectionStatus
-import com.gamepad.controller.domain.model.LeaseState
+import com.gamepad.controller.domain.model.ControlLeaseBanner
+import com.gamepad.controller.domain.model.ControlLeaseUiPolicy
 import com.gamepad.controller.domain.model.SkillCatalogMapper
 import com.gamepad.controller.domain.model.TakeoverRequest
 import com.gamepad.controller.domain.model.TakeoverStatus
@@ -74,9 +75,21 @@ import roboparty.v1.Status.NoticeSeverity
 fun MainScreen(viewModel: RobotControlViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     val skillUiState by viewModel.skillUiState.collectAsState()
+    val skillState by viewModel.skillState.collectAsState()
     val motorsEnabled by viewModel.motorsEnabled.collectAsState()
-    // 技能活动（播放中/完成保持末帧）与请求等待期间锁定普通操控；急停/停止入口不受影响。
-    val controlsEnabled = !uiState.appBlocked && !skillUiState.locked && !skillUiState.busy
+    // 未持有控制权、手柄占用、技能活动/等待期间锁定普通操控；急停/停止入口不受影响。
+    val controlsEnabled = ControlLeaseUiPolicy.controlsEnabled(
+        leaseState = uiState.leaseState,
+        connected = uiState.isConnected,
+        appBlocked = uiState.appBlocked,
+        skillLocked = skillUiState.locked,
+        skillBusy = skillUiState.busy
+    )
+    val leaseBanner = ControlLeaseUiPolicy.mainBanner(
+        leaseState = uiState.leaseState,
+        connected = uiState.isConnected,
+        appBlocked = uiState.appBlocked
+    )
     var showCard by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showNotification by remember { mutableStateOf(false) }
@@ -140,38 +153,11 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                         }
                     )
 
-                    // 连接状态指示器 / 连接按钮
+                    // 连接状态指示器 / 连接按钮（已连接时只展示状态，不响应点击断开）
                     ConnectionStatusButton(
                         status = uiState.connectionStatus,
-                        serverHost = uiState.serverHost,
-                        serverPort = uiState.serverPort,
-                        onClick = {
-                            if (uiState.isConnected) {
-                                viewModel.disconnectRobot()
-                            } else {
-                                showConnectionDialog = true
-                            }
-                        }
+                        onClick = { showConnectionDialog = true }
                     )
-
-                    // 手动取消操控 / 重新请求操控
-                    if (uiState.isConnected) {
-                        when (uiState.leaseState) {
-                            LeaseState.HELD -> StatusBanner(
-                                text = "正在操控机器人",
-                                severity = NoticeSeverity.NOTICE_SEVERITY_INFO,
-                                actionLabel = "取消操控",
-                                onAction = { viewModel.sendIntent(UiIntent.ReleaseControl) }
-                            )
-                            LeaseState.IDLE -> StatusBanner(
-                                text = "未持有控制权",
-                                severity = NoticeSeverity.NOTICE_SEVERITY_WARNING,
-                                actionLabel = "请求操控",
-                                onAction = { viewModel.sendIntent(UiIntent.RequestControl) }
-                            )
-                            else -> Unit
-                        }
-                    }
 
                     // 机器人通知 / 控制权提示
                     val activeNotice = uiState.activeNotice
@@ -203,16 +189,15 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                             notice = activeNotice,
                             onDismiss = { id -> viewModel.sendIntent(UiIntent.DismissNotice(id)) }
                         )
-                        uiState.controlLost -> StatusBanner(
-                            text = "已失去控制权",
-                            severity = NoticeSeverity.NOTICE_SEVERITY_WARNING
-                        )
-                        // 手柄占用时租约也是 busy，但那由手柄提示表达，别再说"其他控制端"。
-                        uiState.controlBusy && !uiState.appBlocked -> StatusBanner(
-                            text = "控制权被其他控制端占用，请先在上一个掌机上手动取消操控或断连后再重试",
+                        leaseBanner == ControlLeaseBanner.BUSY_BY_OTHER -> StatusBanner(
+                            text = ControlLeaseUiPolicy.BUSY_BY_OTHER_MESSAGE,
                             severity = NoticeSeverity.NOTICE_SEVERITY_WARNING,
                             actionLabel = "重试",
                             onAction = { viewModel.sendIntent(UiIntent.RequestControl) }
+                        )
+                        leaseBanner == ControlLeaseBanner.NO_LEASE -> StatusBanner(
+                            text = ControlLeaseUiPolicy.NO_LEASE_MESSAGE,
+                            severity = NoticeSeverity.NOTICE_SEVERITY_WARNING
                         )
                     }
 
@@ -233,15 +218,21 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                         )
                     }
 
-                    // 推理状态
-                    InferenceCard(
-                        inference = uiState.inference,
-                        restartState = uiState.inferenceRestartState,
-                        motorsEnabled = motorsEnabled,
-                        inferenceReady = uiState.inferenceReady,
-                        onRestart = { viewModel.sendIntent(UiIntent.RestartInference) },
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
+                    // 推理进程状态卡与机器人本体状态独立展示，可同时出现（如推理运行中 + 机器人失能）
+                    Row(
+                        modifier = Modifier.padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        InferenceCard(
+                            inference = uiState.inference,
+                            restartState = uiState.inferenceRestartState,
+                            motorsEnabled = motorsEnabled,
+                            inferenceReady = uiState.inferenceReady,
+                            onRestart = { viewModel.sendIntent(UiIntent.RestartInference) }
+                        )
+                        RobotBodyStatusCard(state = skillState)
+                    }
 
                     // 机器人 Lottie — 填满剩余空间；设置面板打开时暂停动画，避免和滚动动画抢帧
                     RobotViewer(
@@ -327,6 +318,9 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                         viewModel.sendIntent(UiIntent.ServerConfigChanged(host, port))
                     },
                     connectionStatus = uiState.connectionStatus,
+                    leaseState = uiState.leaseState,
+                    onReleaseControl = { viewModel.sendIntent(UiIntent.ReleaseControl) },
+                    onRequestControl = { viewModel.sendIntent(UiIntent.RequestControl) },
                     aboutState = aboutState,
                     onRefreshAbout = { viewModel.refreshAbout() },
                     otaState = otaState,
@@ -367,11 +361,10 @@ fun MainScreen(viewModel: RobotControlViewModel) {
             if (showSkillLibrary) {
                 val features by viewModel.serverFeatures.collectAsState()
                 val catalog by viewModel.skillCatalog.collectAsState()
-                val state by viewModel.skillState.collectAsState()
 
                 SkillLibraryPanel(
                     catalog = catalog,
-                    state = state,
+                    state = skillState,
                     skillUi = skillUiState,
                     supported = SkillCatalogMapper.supportsSkillDirect(features),
                     onBack = { showSkillLibrary = false },
@@ -462,16 +455,13 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                 connectionStatus = uiState.connectionStatus,
                 connectionError = uiState.connectionError,
                 controlNotice = uiState.takeoverOutcome?.displayMessage
-                    ?: if (uiState.controlBusy && !uiState.appBlocked) {
-                        "控制权被其他控制端占用，请先在上一个掌机上手动取消操控或断连后再重试"
+                    ?: if (leaseBanner == ControlLeaseBanner.BUSY_BY_OTHER) {
+                        ControlLeaseUiPolicy.BUSY_BY_OTHER_MESSAGE
                     } else null,
                 onDismiss = { showConnectionDialog = false },
                 onConnect = { host, port ->
                     viewModel.sendIntent(UiIntent.ServerConfigChanged(host, port))
                     viewModel.connectRobot()
-                },
-                onDisconnect = {
-                    viewModel.disconnectRobot()
                 }
             )
         }
@@ -522,20 +512,18 @@ private fun TakeoverRequestBanner(
 /**
  * 连接状态按钮
  *
- * - 未连接/失败：显示"连接"按钮
+ * - 未连接/失败：显示"连接"按钮，点击打开连接对话框
  * - 连接中：显示加载状态
- * - 已连接：显示绿色状态点（点击断开）
+ * - 已连接：只显示绿色状态点，不响应点击（不在主界面断开连接）
  */
 @Composable
 private fun ConnectionStatusButton(
     status: ConnectionStatus,
-    @Suppress("UNUSED_PARAMETER") serverHost: String,
-    @Suppress("UNUSED_PARAMETER") serverPort: Int,
     onClick: () -> Unit
 ) {
     when (status) {
         ConnectionStatus.CONNECTED -> {
-            // 已连接：绿色小点，点击断开
+            // 已连接：只展示状态，点击不触发断开
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -543,7 +531,6 @@ private fun ConnectionStatusButton(
                     .padding(top = 8.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xFFE8F5E9))
-                    .clickable { onClick() }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Box(
