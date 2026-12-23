@@ -57,7 +57,17 @@ enum class HomeToolId { QUICKSTART, DETAIL, FAQ }
 
 enum class HomeFeatureId { DEVICES, GUIDE, SAFETY, SETTINGS, ABOUT }
 
-enum class DeviceDropdownKind { CURRENT, SEARCH }
+enum class DeviceDropdownKind { CURRENT, HISTORY, SEARCH }
+
+const val DROPDOWN_KEY_CURRENT = "current"
+const val DROPDOWN_KEY_SEARCH = "search"
+const val DROPDOWN_KEY_BINDING_PREFIX = "binding:"
+
+fun bindingDropdownKey(bindingKey: String): String = "$DROPDOWN_KEY_BINDING_PREFIX$bindingKey"
+
+fun bindingKeyFromDropdownKey(dropdownKey: String?): String? =
+    dropdownKey?.removePrefix(DROPDOWN_KEY_BINDING_PREFIX)
+        ?.takeIf { dropdownKey.startsWith(DROPDOWN_KEY_BINDING_PREFIX) && it.isNotBlank() }
 
 data class HomeCta(
     val label: String,
@@ -91,7 +101,12 @@ data class DeviceDropdownItem(
     val kind: DeviceDropdownKind,
     val name: String,
     val sub: String = "",
-    val badge: String? = null
+    val badge: String? = null,
+    val key: String = when (kind) {
+        DeviceDropdownKind.CURRENT -> DROPDOWN_KEY_CURRENT
+        DeviceDropdownKind.HISTORY -> DROPDOWN_KEY_BINDING_PREFIX
+        DeviceDropdownKind.SEARCH -> DROPDOWN_KEY_SEARCH
+    }
 )
 
 /** 首页展示模型：只由真实状态派生，不塞入假设备/假遥测。 */
@@ -143,7 +158,8 @@ data class HomeInput(
     val terminalType: TerminalType = TerminalType.HANDHELD,
     val detailMode: Boolean = false,
     val confirmStatus: HomeConfirmStatus? = null,
-    val confirmInSession: Boolean = false
+    val confirmInSession: Boolean = false,
+    val historyDevices: List<MyDeviceRecord> = emptyList()
 )
 
 object HomeUiModelFactory {
@@ -305,11 +321,20 @@ object HomeUiModelFactory {
             HomeTool(id = HomeToolId.FAQ, label = "常见问题")
         )
 
+        val historyRecords = input.historyDevices
+            .filter { !it.current && !it.connected }
+            .distinctBy { it.key }
         val features = listOf(
             HomeFeature(
                 id = HomeFeatureId.DEVICES,
                 label = "我的设备",
-                meta = if (connected) displayName else "暂无历史设备"
+                meta = if (connected) {
+                    displayName
+                } else if (historyRecords.isNotEmpty()) {
+                    "${historyRecords.size} 台历史设备"
+                } else {
+                    "暂无历史设备"
+                }
             ),
             HomeFeature(id = HomeFeatureId.GUIDE, label = "使用引导"),
             HomeFeature(id = HomeFeatureId.SAFETY, label = "安全须知"),
@@ -329,15 +354,32 @@ object HomeUiModelFactory {
                     DeviceDropdownItem(
                         kind = DeviceDropdownKind.CURRENT,
                         name = displayName,
-                        sub = listOfNotNull(connectionMode, hostPort).distinct().joinToString(" · "),
-                        badge = "当前连接"
+                        sub = listOfNotNull(
+                            connectionMode,
+                            hostPort,
+                            batteryLabel?.let { "电量 $it" }
+                        ).distinct().joinToString(" · "),
+                        badge = "当前连接",
+                        key = DROPDOWN_KEY_CURRENT
+                    )
+                )
+            }
+            historyRecords.forEach { record ->
+                add(
+                    DeviceDropdownItem(
+                        kind = DeviceDropdownKind.HISTORY,
+                        name = record.displayName,
+                        sub = "型号 ${record.displayModel} · ${record.displayIdentifier}",
+                        badge = if (record.trusted) "已配对" else "历史记录",
+                        key = bindingDropdownKey(record.key)
                     )
                 )
             }
             add(
                 DeviceDropdownItem(
                     kind = DeviceDropdownKind.SEARCH,
-                    name = "搜索附近机器人"
+                    name = "搜索附近机器人",
+                    key = DROPDOWN_KEY_SEARCH
                 )
             )
         }
@@ -359,7 +401,7 @@ object HomeUiModelFactory {
             callouts = callouts,
             tools = tools,
             features = features,
-            dropdownLabel = if (connected) "历史设备" else "暂无历史设备",
+            dropdownLabel = if (connected || historyRecords.isNotEmpty()) "历史设备" else "暂无历史设备",
             dropdownItems = dropdownItems,
             appVersion = input.appVersion
         )
@@ -376,6 +418,7 @@ data class AppSessionState(
     val overlay: AppOverlay = AppOverlay.NONE,
     val focus: HomeFocusKey = HomeFocusKey.PRIMARY_CTA,
     val dropdownFocus: DeviceDropdownKind = DeviceDropdownKind.SEARCH,
+    val dropdownFocusKey: String = DROPDOWN_KEY_SEARCH,
     val detailMode: Boolean = false
 )
 
@@ -396,7 +439,10 @@ sealed interface AppSessionEvent {
     data class CtaClick(val action: HomeCtaAction) : AppSessionEvent
     data class CalloutClick(val action: HomeCalloutAction) : AppSessionEvent
     data class ToolClick(val id: HomeToolId) : AppSessionEvent
-    data class DropdownItemClick(val kind: DeviceDropdownKind) : AppSessionEvent
+    data class DropdownItemClick(
+        val kind: DeviceDropdownKind,
+        val key: String? = null
+    ) : AppSessionEvent
     data class Focus(val key: HomeFocusKey) : AppSessionEvent
     data object ToggleDetail : AppSessionEvent
 }
@@ -456,16 +502,20 @@ object AppSessionReducer {
     ): AppSessionState {
         when (state.overlay) {
             AppOverlay.DEVICE_DROPDOWN -> {
-                val items = home?.dropdownItems.orEmpty()
+                val items = home?.dropdownItems.orEmpty().ifEmpty { listOf(SEARCH_DROPDOWN_ITEM) }
                 if (items.size <= 1) return state
-                val order = items.map { it.kind }
-                val index = order.indexOf(state.dropdownFocus).coerceAtLeast(0)
+                val currentKey = state.dropdownFocusKey
+                    .takeIf { key -> items.any { it.key == key } }
+                    ?: items.firstOrNull { it.kind == state.dropdownFocus }?.key
+                    ?: items.first().key
+                val index = items.indexOfFirst { it.key == currentKey }.coerceAtLeast(0)
                 val next = when (direction) {
                     SessionDirection.UP -> (index - 1).coerceAtLeast(0)
-                    SessionDirection.DOWN -> (index + 1).coerceAtMost(order.lastIndex)
+                    SessionDirection.DOWN -> (index + 1).coerceAtMost(items.lastIndex)
                     else -> index
                 }
-                return state.copy(dropdownFocus = order[next])
+                val item = items[next]
+                return state.copy(dropdownFocus = item.kind, dropdownFocusKey = item.key)
             }
             AppOverlay.CONNECTION_DIALOG, AppOverlay.NONE -> Unit
         }
@@ -501,10 +551,11 @@ object AppSessionReducer {
     private fun confirm(state: AppSessionState, home: HomeUiModel?): AppSessionState {
         return when (state.overlay) {
             AppOverlay.DEVICE_DROPDOWN -> {
-                val available = home?.dropdownItems?.map { it.kind }
-                    ?: listOf(DeviceDropdownKind.SEARCH)
-                val focus = state.dropdownFocus.takeIf { it in available } ?: available.first()
-                dropdownClick(state, focus)
+                val items = home?.dropdownItems.orEmpty().ifEmpty { listOf(SEARCH_DROPDOWN_ITEM) }
+                val selected = items.firstOrNull { it.key == state.dropdownFocusKey }
+                    ?: items.firstOrNull { it.kind == state.dropdownFocus }
+                    ?: items.first()
+                dropdownClick(state, selected.kind)
             }
             AppOverlay.CONNECTION_DIALOG -> state
             AppOverlay.NONE -> {
@@ -637,17 +688,30 @@ object AppSessionReducer {
         if (state.overlay == AppOverlay.DEVICE_DROPDOWN) {
             return state.copy(overlay = AppOverlay.NONE)
         }
-        val initial = if (home?.connected == true) DeviceDropdownKind.CURRENT else DeviceDropdownKind.SEARCH
+        val items = home?.dropdownItems.orEmpty()
+        val initial = items.firstOrNull() ?: SEARCH_DROPDOWN_ITEM
         return state.copy(
             overlay = AppOverlay.DEVICE_DROPDOWN,
-            dropdownFocus = initial
+            dropdownFocus = initial.kind,
+            dropdownFocusKey = initial.key
         )
     }
 
-    private fun dropdownClick(state: AppSessionState, kind: DeviceDropdownKind): AppSessionState = when (kind) {
+    private fun dropdownClick(
+        state: AppSessionState,
+        kind: DeviceDropdownKind
+    ): AppSessionState = when (kind) {
         DeviceDropdownKind.CURRENT -> state.copy(route = AppRoute.CONTROL, overlay = AppOverlay.NONE)
         DeviceDropdownKind.SEARCH -> state.copy(route = AppRoute.DISCOVER, overlay = AppOverlay.NONE)
+        // 历史设备连接由 ViewModel 用真实绑定/连接门禁处理；纯 reducer 只关闭菜单。
+        DeviceDropdownKind.HISTORY -> state.copy(overlay = AppOverlay.NONE)
     }
+
+    private val SEARCH_DROPDOWN_ITEM = DeviceDropdownItem(
+        kind = DeviceDropdownKind.SEARCH,
+        name = "搜索附近机器人",
+        key = DROPDOWN_KEY_SEARCH
+    )
 
     private fun featureClick(state: AppSessionState, feature: HomeFeatureId): AppSessionState {
         val route = when (feature) {

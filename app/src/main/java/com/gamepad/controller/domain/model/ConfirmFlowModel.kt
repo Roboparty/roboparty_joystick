@@ -597,11 +597,13 @@ object DeviceSummaryFactory {
         val model = firstNonBlank(
             fullIdentity?.model,
             input.identity?.model,
-            input.publicAbout?.model
+            input.publicAbout?.model,
+            input.binding?.model
         ) ?: UNREPORTED
         val name = firstNonBlank(
             fullIdentity?.hostname,
-            input.identity?.hostname
+            input.identity?.hostname,
+            input.binding?.hostname
         ) ?: UNREPORTED
         val serial = firstNonBlank(
             fullIdentity?.serial,
@@ -618,7 +620,10 @@ object DeviceSummaryFactory {
             input.binding?.machineId
         ).orEmpty()
         val identifier = firstNonBlank(softwareSn, serial, machineId) ?: UNREPORTED
-        val firmware = input.fullAbout?.firmwareVersion?.takeIf { it.isNotBlank() }
+        val firmware = firstNonBlank(
+            input.fullAbout?.firmwareVersion,
+            input.binding?.firmwareVersion
+        )
         val protocol = input.fullAbout?.protocolVersion
             ?: input.identity?.protocolVersion
             ?: input.publicAbout?.protocolVersion

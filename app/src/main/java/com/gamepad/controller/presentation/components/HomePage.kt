@@ -767,12 +767,12 @@ private fun DeviceDropdown(
         home.dropdownItems
             .filter { it.kind != com.gamepad.controller.domain.model.DeviceDropdownKind.SEARCH }
             .forEach { item ->
-                val focused = session.dropdownFocus == item.kind
+                val focused = session.dropdownFocusKey == item.key
                 DropdownRow(
                     item = item,
                     metrics = metrics,
                     focused = focused,
-                    onClick = { onEvent(AppSessionEvent.DropdownItemClick(item.kind)) }
+                    onClick = { onEvent(AppSessionEvent.DropdownItemClick(item.kind, item.key)) }
                 )
             }
         Box(
@@ -789,8 +789,8 @@ private fun DeviceDropdown(
             DropdownRow(
                 item = search,
                 metrics = metrics,
-                focused = session.dropdownFocus == com.gamepad.controller.domain.model.DeviceDropdownKind.SEARCH,
-                onClick = { onEvent(AppSessionEvent.DropdownItemClick(search.kind)) }
+                focused = session.dropdownFocusKey == search.key,
+                onClick = { onEvent(AppSessionEvent.DropdownItemClick(search.kind, search.key)) }
             )
         }
     }
@@ -811,7 +811,13 @@ private fun DropdownRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (item.badge != null) RpColors.BrandSoft else Color.Transparent)
+            .background(
+                if (item.kind == com.gamepad.controller.domain.model.DeviceDropdownKind.CURRENT) {
+                    RpColors.BrandSoft
+                } else {
+                    Color.Transparent
+                }
+            )
             .clickable { onClick() }
             .rpFocusRing(focused = focused, terminal = metrics.terminal, shape = shape)
             .padding(horizontal = 7.dp, vertical = (metrics.navPaddingVerticalDp * 0.55f).dp)
@@ -844,15 +850,16 @@ private fun DropdownRow(
             }
         }
         if (item.badge != null) {
+            val isCurrent = item.kind == com.gamepad.controller.domain.model.DeviceDropdownKind.CURRENT
             Text(
                 text = item.badge,
-                color = RpColors.OkFg,
+                color = if (isCurrent) RpColors.OkFg else RpColors.TextSoft,
                 fontSize = (metrics.smallSp - 0.5f).sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(RpColors.OkSoft)
+                    .background(if (isCurrent) RpColors.OkSoft else RpColors.Control)
                     .padding(horizontal = 7.dp, vertical = 3.dp)
             )
         }

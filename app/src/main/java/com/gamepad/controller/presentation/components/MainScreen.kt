@@ -59,6 +59,7 @@ import com.gamepad.controller.domain.model.HomeConfirmStatus
 import com.gamepad.controller.domain.model.HomeInput
 import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.HomeUiModelFactory
+import com.gamepad.controller.domain.model.MyDevicesPolicy
 import com.gamepad.controller.domain.model.ProtectionState
 import com.gamepad.controller.domain.model.RobotBodyStateMapper
 import com.gamepad.controller.domain.model.SettingsCenterPolicy
@@ -72,9 +73,9 @@ import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.presentation.RobotControlViewModel
 import com.gamepad.controller.presentation.components.ControlWorkspaceRoute
 import com.gamepad.controller.presentation.components.rp.DeviceDetailDialog
+import com.gamepad.controller.presentation.components.rp.RpActionDialog
 import com.gamepad.controller.presentation.components.rp.RpBanner
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
-import com.gamepad.controller.presentation.components.rp.RpStubPage
 import com.gamepad.controller.presentation.components.rp.RpToast
 import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
 import com.gamepad.controller.presentation.components.settings.navigation.NavGestureEvent
@@ -112,6 +113,9 @@ fun MainScreen(
     val confirmState by viewModel.confirmState.collectAsState()
     val robotIdentity by viewModel.robotIdentity.collectAsState()
     val robotBinding by viewModel.robotBinding.collectAsState()
+    val bindings by viewModel.bindings.collectAsState()
+    val myDevicesTrust by viewModel.myDevicesTrust.collectAsState()
+    val myDevicesDialog by viewModel.myDevicesDialog.collectAsState()
     val safetyNotice by viewModel.safetyNotice.collectAsState()
     val controlIntroToken by viewModel.controlIntroToken.collectAsState()
     val uiToast by viewModel.uiToast.collectAsState()
@@ -223,6 +227,28 @@ fun MainScreen(
         DeviceDetailModelFactory.from(deviceSummary)
     }
 
+    val myDevicesState = remember(
+        uiState.isConnected,
+        deviceSummary,
+        robotBinding,
+        bindings
+    ) {
+        MyDevicesPolicy.buildState(
+            connected = uiState.isConnected,
+            currentSummary = deviceSummary,
+            currentBinding = robotBinding,
+            bindings = bindings
+        )
+    }
+    val validationError = confirmState.failure != null ||
+        confirmState.mode == ConfirmPageMode.VALIDATION_ERROR
+    val myDevicesPrimary = MyDevicesPolicy.currentPrimary(
+        connected = uiState.isConnected,
+        validationError = validationError,
+        inSession = confirmState.inSession,
+        confirmedInCurrentConnection = confirmState.confirmedInCurrentConnection
+    )
+
     var showDeviceDetail by remember { mutableStateOf(false) }
 
     val homeUi = remember(
@@ -241,7 +267,8 @@ fun MainScreen(
         terminal,
         session.detailMode,
         homeConfirmStatus,
-        confirmState.inSession
+        confirmState.inSession,
+        myDevicesState.history
     ) {
         HomeUiModelFactory.derive(
             HomeInput(
@@ -260,7 +287,8 @@ fun MainScreen(
                 terminalType = terminal,
                 detailMode = session.detailMode,
                 confirmStatus = homeConfirmStatus,
-                confirmInSession = confirmState.inSession
+                confirmInSession = confirmState.inSession,
+                historyDevices = myDevicesState.history
             )
         )
     }
@@ -485,16 +513,24 @@ fun MainScreen(
                 onOverlayDismiss = { showDeviceDetail = false },
                 modifier = Modifier.fillMaxSize()
             )
-            AppRoute.MY_DEVICES -> StubRoute(
-                title = "我的设备",
-                description = "设备列表与历史记录将在后续版本提供。",
-                detail = if (homeUi.connected) {
-                    "当前已连接：${homeUi.deviceTitle}"
-                } else {
-                    "当前未连接机器人"
-                },
+            AppRoute.MY_DEVICES -> MyDevicesRoute(
+                state = myDevicesState,
+                trust = myDevicesTrust,
+                primaryAction = myDevicesPrimary,
+                currentSummary = deviceSummary.takeIf { uiState.isConnected },
+                appVersion = appVersion,
                 metrics = metrics,
-                onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) }
+                onBack = { viewModel.handleBack(homeUi) },
+                onSearchNew = {
+                    viewModel.dispatchSession(AppSessionEvent.OpenRoute(AppRoute.DISCOVER), homeUi)
+                },
+                onPrimaryAction = { viewModel.onMyDevicesPrimaryAction(myDevicesPrimary.action) },
+                onRequestDisconnect = viewModel::onMyDevicesRequestDisconnect,
+                onConnectBinding = viewModel::onMyDevicesConnectBinding,
+                onRefreshBindings = viewModel::refreshBindings,
+                onRefreshTrust = viewModel::refreshTrustDevices,
+                onRevokeTrust = viewModel::revokeTrustedDevice,
+                modifier = Modifier.fillMaxSize()
             )
             AppRoute.GUIDE -> GuideRoute(
                 session = session,
@@ -679,6 +715,22 @@ fun MainScreen(
             )
         }
 
+        // ---- 我的设备/历史设备切换与断开确认弹窗（首页下拉与我的设备页共用） ----
+        myDevicesDialog?.let { dialog ->
+            RpActionDialog(
+                title = dialog.title,
+                message = dialog.message,
+                primaryLabel = dialog.primaryLabel,
+                secondaryLabel = dialog.secondaryLabel,
+                primaryDanger = dialog.primaryDanger,
+                onPrimary = viewModel::onMyDevicesDialogPrimary,
+                onSecondary = viewModel::onMyDevicesDialogSecondary,
+                onDismiss = viewModel::dismissMyDevicesDialog,
+                metrics = metrics,
+                modifier = Modifier.fillMaxSize().zIndex(20f)
+            )
+        }
+
         // ---- T-01 首次控制安全须知模态：控制页内绘制在操作栏下方以保持停止按钮可点 ----
         if (session.route != AppRoute.CONTROL) {
             SafetyNoticeModal(
@@ -714,28 +766,6 @@ fun MainScreen(
             )
         }
     }
-}
-
-@Composable
-private fun StubRoute(
-    title: String,
-    description: String,
-    metrics: RpLayoutMetrics,
-    onBack: () -> Unit,
-    detail: String? = null,
-    actionContent: (@Composable () -> Unit)? = null
-) {
-    RpStubPage(
-        title = title,
-        description = description,
-        metrics = metrics,
-        onBack = onBack,
-        detail = detail,
-        modifier = Modifier.fillMaxSize(),
-        actionLabel = null,
-        onAction = null,
-        actionContent = actionContent
-    )
 }
 
 private fun NavDirection.toSessionDirection(): com.gamepad.controller.domain.model.SessionDirection =

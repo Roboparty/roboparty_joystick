@@ -182,4 +182,32 @@ class RobotBindingStoreTest {
         assertEquals(listOf("SN-LEGACY"), store.loadAll().map { it.serial })
         assertNull(storage.getString("serial", null))
     }
+
+    @Test
+    fun `updateAbout caches real metadata without changing binding identity or active selection`() {
+        val store = store()
+        store.savePairing("SN-1", "m1", "d1", "tls-1", "192.168.60.1", 9000, "SW-1")
+        store.savePairing("SN-2", "m2", "d2", "tls-2", "192.168.60.2", 9001, "SW-2")
+        store.select("SN-1")
+
+        val updated = store.updateAbout(
+            ref = "SN-1",
+            hostname = "rdk-x5",
+            model = "D-Robotics RDK X5 V1.0",
+            firmwareVersion = null
+        )
+        assertEquals("rdk-x5", updated?.hostname)
+        assertEquals("D-Robotics RDK X5 V1.0", updated?.model)
+        assertEquals("", updated?.firmwareVersion)
+        assertEquals("SN-1", store.load()?.serial)
+        assertEquals("rdk-x5", store.find("SN-1")?.hostname)
+        assertEquals("tls-1", store.find("SN-1")?.tlsSpkiSha256)
+
+        store.updateAbout(ref = "SN-1", hostname = null, model = "Updated Model", firmwareVersion = "2.0")
+        val reloaded = store.find("SN-1")!!
+        assertEquals("rdk-x5", reloaded.hostname)
+        assertEquals("Updated Model", reloaded.model)
+        assertEquals("2.0", reloaded.firmwareVersion)
+        assertNull(store.updateAbout(ref = "missing", hostname = "x"))
+    }
 }

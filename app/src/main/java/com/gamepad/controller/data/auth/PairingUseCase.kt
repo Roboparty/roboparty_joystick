@@ -166,6 +166,9 @@ class PairingUseCase internal constructor(
         val port: Int
     )
 
+    /** 当前本机 App 密钥标识（用于信任列表区分“本机”）。 */
+    fun appKeyId(): String = keys.appKeyId()
+
     /** 本机已配对机器人列表；每台各自保存 host/port/TLS pin。 */
     fun bindings(): List<RobotBindingStore.Binding> = bindingStore.loadAll()
 

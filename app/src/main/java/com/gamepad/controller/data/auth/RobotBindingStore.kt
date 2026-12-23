@@ -79,7 +79,11 @@ class RobotBindingStore internal constructor(
         val tlsSpkiSha256: String = "",
         val host: String = "",
         val port: Int = DEFAULT_PORT,
-        val boundAt: Long = 0L
+        val boundAt: Long = 0L,
+        /** 最近一次经鉴权 /api/about 读取到的真实设备信息，仅用于离线历史/详情展示。 */
+        val hostname: String = "",
+        val model: String = "",
+        val firmwareVersion: String = ""
     )
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -163,6 +167,28 @@ class RobotBindingStore internal constructor(
             host = host,
             port = port
         )
+    }
+
+    /** 缓存最近一次真实设备信息；只更新非空字段，不改绑定身份/当前选择。 */
+    fun updateAbout(
+        ref: String,
+        hostname: String? = null,
+        model: String? = null,
+        firmwareVersion: String? = null
+    ): Binding? {
+        val target = find(ref) ?: return null
+        val key = bindingKey(target)
+        val all = loadAll()
+        val index = all.indexOfFirst { bindingKey(it) == key }
+        if (index < 0) return null
+        val updated = all[index].copy(
+            hostname = hostname?.trim()?.takeIf { it.isNotEmpty() } ?: all[index].hostname,
+            model = model?.trim()?.takeIf { it.isNotEmpty() } ?: all[index].model,
+            firmwareVersion = firmwareVersion?.trim()?.takeIf { it.isNotEmpty() }
+                ?: all[index].firmwareVersion
+        )
+        writeStored(all.toMutableList().also { it[index] = updated })
+        return updated
     }
 
     /** 只解除本机某台机器人的绑定，保留当前选择（若删除的是当前项则切到剩余第一条）。 */

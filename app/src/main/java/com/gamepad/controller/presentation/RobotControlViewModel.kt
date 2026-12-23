@@ -76,6 +76,14 @@ import com.gamepad.controller.domain.model.ControlWorkspaceUi
 import com.gamepad.controller.domain.model.DeviceDiscoveryReducer
 import com.gamepad.controller.domain.model.DeviceDropdownKind
 import com.gamepad.controller.domain.model.DeviceInfoInput
+import com.gamepad.controller.domain.model.DeviceSafetySnapshot
+import com.gamepad.controller.domain.model.DeviceSwitchDecision
+import com.gamepad.controller.domain.model.MyDevicesDialogAction
+import com.gamepad.controller.domain.model.MyDevicesDialogState
+import com.gamepad.controller.domain.model.MyDevicesPolicy
+import com.gamepad.controller.domain.model.MyDevicesPrimaryAction
+import com.gamepad.controller.domain.model.TrustedDevicesState
+import com.gamepad.controller.domain.model.bindingKeyFromDropdownKey
 import com.gamepad.controller.domain.model.DeviceSummary
 import com.gamepad.controller.domain.model.DeviceSummaryFactory
 import com.gamepad.controller.domain.model.ConfirmSessionFlowPolicy
@@ -262,7 +270,20 @@ class RobotControlViewModel @Inject constructor(
     private val bindingStore = RobotBindingStore(appContext)
     private val _robotBinding = MutableStateFlow<RobotBindingStore.Binding?>(bindingStore.load())
     val robotBinding: StateFlow<RobotBindingStore.Binding?> = _robotBinding.asStateFlow()
+    private val _bindings = MutableStateFlow(bindingStore.loadAll())
+    val bindings: StateFlow<List<RobotBindingStore.Binding>> = _bindings.asStateFlow()
     val robotIdentity: StateFlow<DeviceIdentity?> = controlChannel.identity
+
+    // ==================== 我的设备 / 信任设备管理 ====================
+
+    private val _myDevicesDialog = MutableStateFlow<MyDevicesDialogState?>(null)
+    val myDevicesDialog: StateFlow<MyDevicesDialogState?> = _myDevicesDialog.asStateFlow()
+
+    private val _myDevicesTrust = MutableStateFlow(TrustedDevicesState())
+    val myDevicesTrust: StateFlow<TrustedDevicesState> = _myDevicesTrust.asStateFlow()
+    private var trustLoadJob: Job? = null
+    private var trustRevokeJob: Job? = null
+    private var myDevicesTrustTargetKey: String? = null
 
     private val _confirmState = MutableStateFlow(ConfirmFlowState())
     val confirmState: StateFlow<ConfirmFlowState> = _confirmState.asStateFlow()
@@ -358,6 +379,19 @@ class RobotControlViewModel @Inject constructor(
     )
 
     fun dispatchSession(event: AppSessionEvent, homeUi: HomeUiModel? = null) {
+        // 首页下拉历史/已配对设备：关闭菜单后按真实绑定、连接与安全门禁处理。
+        if (event is AppSessionEvent.DropdownItemClick &&
+            event.kind == DeviceDropdownKind.HISTORY
+        ) {
+            _sessionState.update { AppSessionReducer.reduce(it, AppSessionEvent.CloseOverlay, homeUi) }
+            val ref = bindingKeyFromDropdownKey(event.key)
+            if (ref != null) {
+                onMyDevicesConnectBinding(ref)
+            } else {
+                showUiToast("未找到已配对机器人记录", warn = true)
+            }
+            return
+        }
         // 首页下拉「当前连接」按 HTML 规则进入确认族对应状态（T-03x/T-03s/T-23/T-03）；
         // 未连接时代码不拦截，保持纯 reducer 的默认路由。
         if (event is AppSessionEvent.DropdownItemClick &&
@@ -386,6 +420,10 @@ class RobotControlViewModel @Inject constructor(
 
     /** 统一返回：安全须知 / 确认页 / T-02 搜索页先处理各自子状态，再退回会话路由。 */
     fun handleBack(homeUi: HomeUiModel? = null) {
+        if (_myDevicesDialog.value != null) {
+            _myDevicesDialog.value = null
+            return
+        }
         if (_safetyNotice.value.visible) {
             onSafetyCancel()
             return
@@ -1441,6 +1479,7 @@ class RobotControlViewModel @Inject constructor(
 
     private fun onConnectionEstablished() {
         val ui = _uiState.value
+        _bindings.value = bindingStore.loadAll()
         _robotBinding.value = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
             ?: bindingStore.load()
         val route = _sessionState.value.route
@@ -1478,6 +1517,290 @@ class RobotControlViewModel @Inject constructor(
                 batterySocPercent = _telemetry.value.batteryData?.soc
             )
         )
+    }
+
+    // ==================== 我的设备 / 历史设备 / 信任设备 ====================
+
+    /** 从本机绑定存储重新读取列表（配对/命令/连接后同步 UI）。 */
+    fun refreshBindings() {
+        _bindings.value = bindingStore.loadAll()
+        val ui = _uiState.value
+        _robotBinding.value = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
+    }
+
+    private fun currentBindingKey(): String? {
+        val ui = _uiState.value
+        val binding = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
+            ?: if (ui.isConnected) bindingStore.load() else null
+        return binding?.let { RobotBindingStore.bindingKey(it) }
+    }
+
+    private fun findBindingByKey(key: String): RobotBindingStore.Binding? {
+        val trimmed = key.trim()
+        if (trimmed.isEmpty()) return null
+        return bindingStore.loadAll().firstOrNull { RobotBindingStore.bindingKey(it) == trimmed }
+            ?: bindingStore.find(trimmed)
+            ?: pairingUseCase.findBinding(trimmed)
+    }
+
+    private fun currentDeviceSafetySnapshot(): DeviceSafetySnapshot {
+        val ui = _uiState.value
+        val connected = ui.connectionStatus == ConnectionStatus.CONNECTED
+        val body = currentBodyStatus()
+        val stop = _stopFeedback.value
+        return DeviceSafetySnapshot(
+            connected = connected,
+            disconnectedInSession = _confirmState.value.inSession && !connected,
+            stateUnknown = ui.stateUnknown,
+            requestPending = _controlWorkspacePending.value != null,
+            stopPending = StopSafetyPolicy.isPending(stop),
+            stopUnconfirmed = StopSafetyPolicy.isUnconfirmed(stop),
+            bodyState = body.state,
+            bodyLabel = body.label
+        )
+    }
+
+    fun onMyDevicesPrimaryAction(action: MyDevicesPrimaryAction) {
+        when (action) {
+            MyDevicesPrimaryAction.OPEN_VALIDATION_ERROR,
+            MyDevicesPrimaryAction.OPEN_CONFIRM -> {
+                openConfirmCurrentDevice()
+            }
+            MyDevicesPrimaryAction.ENTER_CONTROL -> {
+                enterControlSession(cinematic = true)
+            }
+            MyDevicesPrimaryAction.RETURN_CONTROL -> {
+                enterControlSession(cinematic = false)
+            }
+        }
+    }
+
+    fun onMyDevicesRequestDisconnect() {
+        val snapshot = currentDeviceSafetySnapshot()
+        val decision = MyDevicesPolicy.disconnectDecision(snapshot)
+        _myDevicesDialog.value = MyDevicesPolicy.dialogForDisconnect(decision, snapshot.bodyLabel)
+    }
+
+    fun onMyDevicesConnectBinding(ref: String) {
+        val binding = findBindingByKey(ref)
+        if (binding == null) {
+            refreshBindings()
+            showUiToast("未找到已配对机器人记录", warn = true)
+            return
+        }
+        val ui = _uiState.value
+        val connected = ui.connectionStatus == ConnectionStatus.CONNECTED
+        val bindingKey = RobotBindingStore.bindingKey(binding)
+        if (connected && currentBindingKey() == bindingKey) {
+            openConfirmCurrentDevice()
+            return
+        }
+        val snapshot = currentDeviceSafetySnapshot()
+        val decision = MyDevicesPolicy.switchDecision(snapshot)
+        if (decision == DeviceSwitchDecision.CONNECT) {
+            connectBindingNow(binding)
+            return
+        }
+        val targetName = MyDevicesPolicy.recordFromBinding(binding).displayName
+        val currentName = if (connected) {
+            MyDevicesPolicy.currentRecord(
+                summary = currentDeviceSummary(),
+                binding = _robotBinding.value,
+                connected = true
+            ).displayName
+        } else {
+            "当前机器人"
+        }
+        _myDevicesDialog.value = MyDevicesPolicy.dialogForSwitch(
+            decision = decision,
+            targetName = targetName,
+            currentName = currentName,
+            targetKey = bindingKey,
+            bodyLabel = snapshot.bodyLabel
+        )
+    }
+
+    fun onMyDevicesDialogPrimary() {
+        val dialog = _myDevicesDialog.value ?: return
+        _myDevicesDialog.value = null
+        when (dialog.primaryAction) {
+            MyDevicesDialogAction.DISMISS -> Unit
+            MyDevicesDialogAction.CONFIRM_SWITCH -> confirmSwitchToBinding(dialog.targetKey)
+            MyDevicesDialogAction.CONFIRM_DISCONNECT -> {
+                disconnectRobot()
+                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
+            }
+            MyDevicesDialogAction.OPEN_CONTROL -> openControlAfterDeviceGuard()
+        }
+    }
+
+    fun onMyDevicesDialogSecondary() {
+        val dialog = _myDevicesDialog.value ?: return
+        _myDevicesDialog.value = null
+        if (dialog.secondaryAction == MyDevicesDialogAction.OPEN_CONTROL) {
+            openControlAfterDeviceGuard()
+        }
+    }
+
+    fun dismissMyDevicesDialog() {
+        _myDevicesDialog.value = null
+    }
+
+    private fun openControlAfterDeviceGuard() {
+        val connected = _uiState.value.connectionStatus == ConnectionStatus.CONNECTED
+        if (!connected) return
+        if (_confirmState.value.inSession) {
+            enterControlSession(cinematic = false)
+        } else if (!openConfirmCurrentDevice()) {
+            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
+        }
+    }
+
+    private fun confirmSwitchToBinding(targetKey: String?) {
+        val binding = targetKey?.let { findBindingByKey(it) } ?: run {
+            showUiToast("未找到已配对机器人记录", warn = true)
+            return
+        }
+        // 先断开当前连接并释放控制权（disconnectRobot 会把真实断开协程排在 connect 之前）。
+        disconnectRobot()
+        connectBindingNow(binding)
+    }
+
+    private fun connectBindingNow(binding: RobotBindingStore.Binding) {
+        val key = RobotBindingStore.bindingKey(binding)
+        val selected = pairingUseCase.selectBinding(key) ?: run {
+            showUiToast("未找到已配对机器人记录", warn = true)
+            return
+        }
+        _aboutState.value = AboutState(appVersion = currentAppVersion())
+        _uiState.update {
+            it.copy(
+                serverHost = selected.host,
+                serverPort = selected.port,
+                connectionError = null
+            )
+        }
+        refreshBindings()
+        _robotBinding.value = selected
+        // 已知绑定的历史设备直接走真实 WSS 连接 + 确认校验门禁（成功/失败都进入 CONFIRM 族）。
+        if (_sessionState.value.route != AppRoute.HOME) {
+            _sessionState.update { AppSessionReducer.reduce(it, AppSessionEvent.OpenRoute(AppRoute.HOME), null) }
+        }
+        connectRobot()
+    }
+
+    /** 读取某台（默认当前/最近）机器人上的真实信任设备列表。 */
+    fun refreshTrustDevices(targetKey: String? = null) {
+        if (_myDevicesTrust.value.busyAppKeyId != null) return
+        val key = targetKey?.takeIf { it.isNotBlank() }
+            ?: myDevicesTrustTargetKey
+            ?: currentBindingKey()
+            ?: _bindings.value.firstOrNull()?.let { RobotBindingStore.bindingKey(it) }
+        if (key == null) {
+            _myDevicesTrust.value = TrustedDevicesState()
+            return
+        }
+        val binding = findBindingByKey(key)
+        if (binding == null) {
+            _myDevicesTrust.value = TrustedDevicesState(targetKey = key)
+            return
+        }
+        myDevicesTrustTargetKey = key
+        val targetName = MyDevicesPolicy.recordFromBinding(binding).displayName
+        trustLoadJob?.cancel()
+        _myDevicesTrust.value = TrustedDevicesState(
+            targetKey = key,
+            targetName = targetName,
+            loading = true,
+            loaded = false,
+            items = if (_myDevicesTrust.value.targetKey == key) _myDevicesTrust.value.items else emptyList(),
+            message = "正在读取已配对设备...",
+            error = null
+        )
+        trustLoadJob = viewModelScope.launch {
+            try {
+                val apps = pairingUseCase.listPairedDevices(binding)
+                if (myDevicesTrustTargetKey != key) return@launch
+                _myDevicesTrust.value = MyDevicesPolicy.trustFromApps(
+                    apps = apps,
+                    ownAppKeyId = pairingUseCase.appKeyId(),
+                    targetKey = key,
+                    targetName = targetName
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (myDevicesTrustTargetKey != key) return@launch
+                _myDevicesTrust.value = _myDevicesTrust.value.copy(
+                    loading = false,
+                    loaded = false,
+                    message = null,
+                    error = "读取已配对设备失败: ${e.message ?: "未知错误"}"
+                )
+            }
+        }
+    }
+
+    /** 真实吊销机器人上的一条信任记录并刷新列表；不伪造成功。 */
+    fun revokeTrustedDevice(appKeyId: String, targetKey: String? = null) {
+        if (appKeyId.isBlank() || _myDevicesTrust.value.busyAppKeyId != null) return
+        val key = targetKey?.takeIf { it.isNotBlank() } ?: myDevicesTrustTargetKey ?: return
+        val binding = findBindingByKey(key) ?: return
+        val before = _myDevicesTrust.value
+        val targetName = before.targetName ?: MyDevicesPolicy.recordFromBinding(binding).displayName
+        myDevicesTrustTargetKey = key
+        _myDevicesTrust.value = before.copy(
+            targetKey = key,
+            targetName = targetName,
+            busyAppKeyId = appKeyId,
+            error = null,
+            items = before.items.map { it.copy(canDelete = false) }
+        )
+        trustRevokeJob?.cancel()
+        trustRevokeJob = viewModelScope.launch {
+            val ownKey = pairingUseCase.appKeyId()
+            try {
+                pairingUseCase.revokePairedDevice(appKeyId, binding)
+                showUiToast(
+                    if (appKeyId == ownKey) {
+                        "已删除/吊销当前设备密钥 $appKeyId；后续认证将被拒绝"
+                    } else {
+                        "已删除/吊销设备 $appKeyId"
+                    }
+                )
+                val apps = pairingUseCase.listPairedDevices(binding)
+                if (myDevicesTrustTargetKey == key) {
+                    _myDevicesTrust.value = MyDevicesPolicy.trustFromApps(
+                        apps = apps,
+                        ownAppKeyId = ownKey,
+                        targetKey = key,
+                        targetName = targetName
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = "删除设备失败: ${e.message ?: "未知错误"}"
+                showUiToast(message, warn = true)
+                val apps = runCatching { pairingUseCase.listPairedDevices(binding) }.getOrNull()
+                if (myDevicesTrustTargetKey == key) {
+                    _myDevicesTrust.value = if (apps != null) {
+                        MyDevicesPolicy.trustFromApps(
+                            apps = apps,
+                            ownAppKeyId = ownKey,
+                            targetKey = key,
+                            targetName = targetName
+                        ).copy(error = message)
+                    } else {
+                        before.copy(
+                            busyAppKeyId = null,
+                            error = message,
+                            items = before.items.map { it.copy(canDelete = !it.revoked) }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // ==================== T-02 设备搜索 / T-03a AP 密码 / T-03c 配对 / T-04 占用 ====================
@@ -1766,6 +2089,8 @@ class RobotControlViewModel @Inject constructor(
             val trusted = pairingUseCase.probeTrustedBinding(reachableHost, port)
             if (trusted != null) {
                 pairingUseCase.activateBinding(trusted, reachableHost, port)
+                _bindings.value = bindingStore.loadAll()
+                _robotBinding.value = bindingStore.bindingFor(reachableHost, port) ?: trusted
                 endpoints.setServerHost(reachableHost)
                 endpoints.setServerPort(port)
                 _uiState.update {
@@ -2040,6 +2365,8 @@ class RobotControlViewModel @Inject constructor(
         _pairingPage.value = PairingPageState()
         endpoints.setServerHost(target.host)
         endpoints.setServerPort(target.port)
+        _bindings.value = bindingStore.loadAll()
+        _robotBinding.value = bindingStore.bindingFor(target.host, target.port) ?: bindingStore.load()
         _uiState.update {
             it.copy(
                 serverHost = target.host,
@@ -3102,6 +3429,19 @@ class RobotControlViewModel @Inject constructor(
                 connectionMode = connectionMode,
                 fetchedAtMs = System.currentTimeMillis()
             )
+            if (full != null) {
+                val ref = binding?.let { RobotBindingStore.bindingKey(it) }
+                    ?: bindingStore.bindingFor(host, port)?.let { RobotBindingStore.bindingKey(it) }
+                    ?: "$host:$port"
+                bindingStore.updateAbout(
+                    ref = ref,
+                    hostname = full.identity.hostname.takeIf { it.isNotBlank() },
+                    model = full.identity.model.takeIf { it.isNotBlank() } ?: publicInfo?.model,
+                    firmwareVersion = full.firmwareVersion
+                )
+                _bindings.value = bindingStore.loadAll()
+                _robotBinding.value = bindingStore.bindingFor(host, port) ?: bindingStore.load()
+            }
         }
     }
 
