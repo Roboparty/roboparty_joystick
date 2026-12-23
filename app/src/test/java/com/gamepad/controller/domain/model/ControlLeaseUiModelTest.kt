@@ -11,12 +11,23 @@ import org.junit.Test
 class ControlLeaseUiModelTest {
 
     @Test
-    fun mainBannerIsSilentForHeldIdleAndAutoReacquireLost() {
-        for (lease in listOf(LeaseState.HELD, LeaseState.IDLE, LeaseState.LOST)) {
+    fun heldIsSilentAndNoLeaseShowsExactWarning() {
+        assertEquals(
+            ControlLeaseBanner.NONE,
+            ControlLeaseUiPolicy.mainBanner(LeaseState.HELD, appBlocked = false)
+        )
+        for (lease in listOf(LeaseState.IDLE, LeaseState.LOST)) {
             assertEquals(
-                ControlLeaseBanner.NONE,
+                ControlLeaseBanner.NO_LEASE,
                 ControlLeaseUiPolicy.mainBanner(lease, appBlocked = false)
             )
+        }
+        assertEquals("未获取到控制权，不允许控制", ControlLeaseUiPolicy.NO_LEASE_MESSAGE)
+    }
+
+    @Test
+    fun physicalGamepadBlockUsesItsOwnNoticeWithoutLeaseBanner() {
+        for (lease in LeaseState.entries) {
             assertEquals(
                 ControlLeaseBanner.NONE,
                 ControlLeaseUiPolicy.mainBanner(lease, appBlocked = true)
@@ -25,7 +36,7 @@ class ControlLeaseUiModelTest {
     }
 
     @Test
-    fun busyByOtherShowsBannerUnlessPhysicalGamepadBlocks() {
+    fun busyByOtherShowsOccupiedBannerInsteadOfStackingNoLease() {
         assertEquals(
             ControlLeaseBanner.BUSY_BY_OTHER,
             ControlLeaseUiPolicy.mainBanner(LeaseState.BUSY, appBlocked = false)
@@ -36,6 +47,52 @@ class ControlLeaseUiModelTest {
             ControlLeaseUiPolicy.mainBanner(LeaseState.BUSY, appBlocked = true)
         )
         assertTrue(ControlLeaseUiPolicy.BUSY_BY_OTHER_MESSAGE.contains("释放控制权"))
+    }
+
+    @Test
+    fun controlsRequireHeldLeaseAndAllOtherGatesClear() {
+        assertTrue(
+            ControlLeaseUiPolicy.controlsEnabled(
+                LeaseState.HELD,
+                appBlocked = false,
+                skillLocked = false,
+                skillBusy = false
+            )
+        )
+        for (lease in listOf(LeaseState.IDLE, LeaseState.LOST, LeaseState.BUSY)) {
+            assertFalse(
+                ControlLeaseUiPolicy.controlsEnabled(
+                    lease,
+                    appBlocked = false,
+                    skillLocked = false,
+                    skillBusy = false
+                )
+            )
+        }
+        assertFalse(
+            ControlLeaseUiPolicy.controlsEnabled(
+                LeaseState.HELD,
+                appBlocked = true,
+                skillLocked = false,
+                skillBusy = false
+            )
+        )
+        assertFalse(
+            ControlLeaseUiPolicy.controlsEnabled(
+                LeaseState.HELD,
+                appBlocked = false,
+                skillLocked = true,
+                skillBusy = false
+            )
+        )
+        assertFalse(
+            ControlLeaseUiPolicy.controlsEnabled(
+                LeaseState.HELD,
+                appBlocked = false,
+                skillLocked = false,
+                skillBusy = true
+            )
+        )
     }
 
     @Test

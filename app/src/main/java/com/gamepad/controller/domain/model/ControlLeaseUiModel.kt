@@ -6,11 +6,13 @@ package com.gamepad.controller.domain.model
 /**
  * 主界面控制权提示。
  *
- * HELD 不再常驻“正在操控机器人”，IDLE 不再常驻“未持有控制权”，
- * 自动重取租约过程中的 LOST 也不提示；只有确实被其他控制端占用才提醒。
+ * HELD 不再常驻“正在操控机器人”；未持有控制权（IDLE/LOST）时明确提示
+ * “未获取到控制权，不允许控制”；被其他控制端占用时显示占用提示。
+ * 物理手柄占用由既有手柄提示单独表达，不叠加这里。
  */
 enum class ControlLeaseBanner {
     NONE,
+    NO_LEASE,
     BUSY_BY_OTHER
 }
 
@@ -35,6 +37,7 @@ object ControlLeaseUiPolicy {
 
     const val RELEASE_LABEL = "释放控制权"
     const val REQUEST_LABEL = "重新获取控制权"
+    const val NO_LEASE_MESSAGE = "未获取到控制权，不允许控制"
     const val BUSY_BY_OTHER_MESSAGE =
         "控制权被其他控制端占用，请先在上一个掌机上释放控制权后再重试"
 
@@ -46,15 +49,27 @@ object ControlLeaseUiPolicy {
         "未连接机器人；连接后可在本页释放或重新获取控制权。"
 
     /**
-     * 主界面只提示被其他控制端占用；物理手柄占用时租约也是 busy，
-     * 但那由手柄提示表达，不再显示“其他控制端”。
+     * 主界面控制权提示：
+     * - 物理手柄占用：由既有的手柄提示/弹窗单独表达，不叠加控制权横幅；
+     * - HELD：保持安静，不常驻操控/释放提示；
+     * - BUSY：显示“被其他控制端占用”，不再叠加一条未获取控制权；
+     * - IDLE/LOST（未持有控制权）：显示“未获取到控制权，不允许控制”。
      */
-    fun mainBanner(leaseState: LeaseState, appBlocked: Boolean): ControlLeaseBanner =
-        if (leaseState == LeaseState.BUSY && !appBlocked) {
-            ControlLeaseBanner.BUSY_BY_OTHER
-        } else {
-            ControlLeaseBanner.NONE
-        }
+    fun mainBanner(leaseState: LeaseState, appBlocked: Boolean): ControlLeaseBanner = when {
+        appBlocked -> ControlLeaseBanner.NONE
+        leaseState == LeaseState.HELD -> ControlLeaseBanner.NONE
+        leaseState == LeaseState.BUSY -> ControlLeaseBanner.BUSY_BY_OTHER
+        else -> ControlLeaseBanner.NO_LEASE
+    }
+
+    /** 主界面普通操控控件（摇杆/姿态/技能栏）是否可用：未持有控制权时一律禁用。 */
+    fun controlsEnabled(
+        leaseState: LeaseState,
+        appBlocked: Boolean,
+        skillLocked: Boolean,
+        skillBusy: Boolean
+    ): Boolean = leaseState == LeaseState.HELD &&
+        !appBlocked && !skillLocked && !skillBusy
 
     /**
      * 设置页控制权按钮：当前持有控制权时可释放；未持有（包括刚释放后的

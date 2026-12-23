@@ -77,8 +77,13 @@ fun MainScreen(viewModel: RobotControlViewModel) {
     val skillUiState by viewModel.skillUiState.collectAsState()
     val skillState by viewModel.skillState.collectAsState()
     val motorsEnabled by viewModel.motorsEnabled.collectAsState()
-    // 技能活动（播放中/完成保持末帧）与请求等待期间锁定普通操控；急停/停止入口不受影响。
-    val controlsEnabled = !uiState.appBlocked && !skillUiState.locked && !skillUiState.busy
+    // 未持有控制权、手柄占用、技能活动/等待期间锁定普通操控；急停/停止入口不受影响。
+    val controlsEnabled = ControlLeaseUiPolicy.controlsEnabled(
+        leaseState = uiState.leaseState,
+        appBlocked = uiState.appBlocked,
+        skillLocked = skillUiState.locked,
+        skillBusy = skillUiState.busy
+    )
     val leaseBanner = ControlLeaseUiPolicy.mainBanner(uiState.leaseState, uiState.appBlocked)
     var showCard by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -179,12 +184,15 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                             notice = activeNotice,
                             onDismiss = { id -> viewModel.sendIntent(UiIntent.DismissNotice(id)) }
                         )
-                        // HELD/IDLE/自动重取的 LOST 都保持安静；只有被其他控制端占用才提示。
                         leaseBanner == ControlLeaseBanner.BUSY_BY_OTHER -> StatusBanner(
                             text = ControlLeaseUiPolicy.BUSY_BY_OTHER_MESSAGE,
                             severity = NoticeSeverity.NOTICE_SEVERITY_WARNING,
                             actionLabel = "重试",
                             onAction = { viewModel.sendIntent(UiIntent.RequestControl) }
+                        )
+                        leaseBanner == ControlLeaseBanner.NO_LEASE -> StatusBanner(
+                            text = ControlLeaseUiPolicy.NO_LEASE_MESSAGE,
+                            severity = NoticeSeverity.NOTICE_SEVERITY_WARNING
                         )
                     }
 
