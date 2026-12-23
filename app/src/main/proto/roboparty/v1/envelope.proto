@@ -42,6 +42,8 @@ message Envelope {
     LeaseCommand lease_command = 22;
     SkillExecuteRequest skill_execute = 23;
     SkillAbortRequest skill_abort = 24;
+    // Ask for immediate RobotStatus/SkillState truth snapshots (resync).
+    StateSyncRequest state_sync = 25;
 
     // ---- server -> client (30..59) ----
     ConnResponse conn = 30;

@@ -131,6 +131,8 @@ data class ControlWorkspaceInput(
     val stopPending: Boolean = false,
     val stopUnconfirmed: Boolean = false,
     val protectFailed: Boolean = false,
+    val protectionState: ProtectionState = ProtectionState.NONE,
+    val stateUnknown: Boolean = false,
     val stoppedLocked: Boolean = false,
     val skillLocked: Boolean = false,
     val skillBusy: Boolean = false,
@@ -156,6 +158,7 @@ data class ControlWorkspaceUi(
     val returnHomeRejectReason: String?,
     val viewSwitchEnabled: Boolean,
     val stage: ControlStageAnimation,
+    val protection: ProtectionUi?,
     val alert: String?
 ) {
     val stateUnknown: Boolean
@@ -330,12 +333,22 @@ object ControlWorkspacePolicy {
         if (input.leaseState != LeaseState.HELD || input.appBlocked) return false
         if (input.safetyModalVisible || input.requestPendingLabel != null) return false
         if (input.stopPending || input.stopUnconfirmed || input.stoppedLocked) return false
-        if (input.protectFailed || input.skillLocked || input.skillBusy) return false
+        if (input.stateUnknown || protectionBlocked(input)) return false
+        if (input.skillLocked || input.skillBusy) return false
         val body = RobotBodyStateMapper.map(input.skillState).state
         if (body != RobotBodyState.INFERENCE) return false
         val active = input.skillState?.activePolicy.orEmpty()
         return ControlMotionKind.fromPolicy(active) != null
     }
+
+    private fun protectionFailed(input: ControlWorkspaceInput): Boolean =
+        input.protectFailed || ProtectionStatePolicy.protectFailed(input.protectionState)
+
+    private fun protectionBlocked(input: ControlWorkspaceInput): Boolean =
+        protectionFailed(input) || ProtectionStatePolicy.blocksMotion(input.protectionState)
+
+    private fun protectionActive(input: ControlWorkspaceInput): Boolean =
+        protectionBlocked(input) || input.protectionState == ProtectionState.DISABLED
 
     fun isMovingInput(snapshot: ControlSnapshot): Boolean {
         val axes = snapshot.effectiveAxes()
@@ -348,11 +361,14 @@ object ControlWorkspacePolicy {
         val body = RobotBodyStateMapper.map(input.skillState)
         val mode = modeUi(input.skillState)
         val step = stepOf(body.state)
-        val unknown = body.state == RobotBodyState.UNKNOWN || body.state == RobotBodyState.STALE
+        val unknown = input.stateUnknown ||
+            body.state == RobotBodyState.UNKNOWN || body.state == RobotBodyState.STALE
         val requestPending = input.requestPendingLabel != null
         val stoppedLike = input.stopPending || input.stopUnconfirmed || input.stoppedLocked
+        val protectionBlock = protectionBlocked(input)
+        val protectionAny = protectionActive(input) || protectionBlock
         val transitionBlocked = !input.connected || requestPending || stoppedLike ||
-            input.protectFailed || input.safetyModalVisible || unknown || input.movingInput ||
+            protectionBlock || input.safetyModalVisible || unknown || input.movingInput ||
             input.skillLocked || input.skillBusy
 
         val roles = ControlStep.entries.associateWith { target ->
@@ -388,7 +404,8 @@ object ControlWorkspacePolicy {
             !input.safetyModalVisible &&
             !requestPending &&
             !stoppedLike &&
-            !input.protectFailed &&
+            !protectionBlock &&
+            !unknown &&
             !input.skillLocked &&
             !input.skillBusy &&
             body.state == RobotBodyState.INFERENCE &&
@@ -398,7 +415,9 @@ object ControlWorkspacePolicy {
             input.safetyModalVisible -> "请先完成首次控制安全须知确认"
             !input.connected -> "连接已中断，无法控制移动"
             unknown -> "机器人状态未知，请先重新同步状态"
-            input.protectFailed -> "失能失败，请先排查现场并重新同步状态"
+            protectionFailed(input) -> "失能失败，请先排查现场并重新同步状态"
+            protectionBlock -> ProtectionStatePolicy.ui(input.protectionState)?.title
+                ?: "机器人正在执行保护，暂不能操控"
             input.stopPending -> "正在等待机器人停止确认"
             input.stopUnconfirmed -> "未收到停止确认，请再次停止或重新同步状态"
             input.stoppedLocked -> "机器人已停止并锁定操控，请先解除停止"
@@ -425,7 +444,7 @@ object ControlWorkspacePolicy {
             !input.safetyModalVisible &&
             !requestPending &&
             !stoppedLike &&
-            !input.protectFailed &&
+            !protectionBlock &&
             !input.skillLocked &&
             !input.skillBusy &&
             !input.movingInput &&
@@ -436,7 +455,8 @@ object ControlWorkspacePolicy {
             !input.connected -> "连接已中断，无法请求机器人状态"
             input.safetyModalVisible -> "请先完成首次控制安全须知确认"
             requestPending -> "正在等待机器人确认"
-            input.protectFailed -> "失能失败，请先排查现场并重新同步状态"
+            protectionFailed(input) -> "失能失败，请先排查现场并重新同步状态"
+            protectionBlock -> "机器人正在执行报错保护，暂不能切换状态"
             input.stopPending || input.stopUnconfirmed -> "请先完成停止确认"
             input.stoppedLocked -> "已停止锁定，暂不能切换状态"
             input.skillLocked || input.skillBusy -> "动作执行中，暂不能切换状态"
@@ -453,7 +473,7 @@ object ControlWorkspacePolicy {
             !requestPending &&
             !input.stopPending &&
             !input.stopUnconfirmed &&
-            !input.protectFailed &&
+            !protectionAny &&
             !input.stoppedLocked &&
             !unknown &&
             !input.skillLocked &&
@@ -464,7 +484,7 @@ object ControlWorkspacePolicy {
             input.movingInput -> "机器人运动中，请先停止运动"
             !input.connected -> "连接已中断，请先确认现场安全"
             unknown -> "当前状态异常，请先同步状态或现场排查"
-            input.protectFailed -> "当前状态异常，请先同步状态或现场排查"
+            protectionAny -> "当前状态异常，请先同步状态或现场排查"
             requestPending || input.stopPending -> "正在等待机器人确认，请稍候"
             input.stopUnconfirmed -> "当前状态异常，请先同步状态或现场排查"
             input.stoppedLocked -> "已停止锁定，请先处理停止状态"
@@ -478,22 +498,33 @@ object ControlWorkspacePolicy {
             !requestPending &&
             !input.stopPending &&
             !input.stopUnconfirmed &&
-            !input.protectFailed &&
+            !protectionAny &&
             !input.stoppedLocked &&
             !unknown
 
-        val anomaly = !input.connected || unknown || input.protectFailed ||
-            input.stopUnconfirmed || input.stoppedLocked
+        val anomaly = !input.connected || unknown || protectionBlock ||
+            input.protectionState == ProtectionState.PROTECTING ||
+            input.stopUnconfirmed || input.stoppedLocked || input.stopPending
         val motionActive = canDrive && input.movingInput && !anomaly
         val stage = ControlStageAnimation(
             motionActive = motionActive,
             frozen = !motionActive,
             anomaly = anomaly
         )
+        val protectionUi = ProtectionStatePolicy.ui(
+            when {
+                protectionFailed(input) -> ProtectionState.PROTECT_FAILED
+                input.protectionState != ProtectionState.NONE -> input.protectionState
+                else -> ProtectionState.NONE
+            }
+        )
         val alert = when {
             !input.connected -> "连接已中断 · 状态未知"
             input.stopUnconfirmed -> "未收到停止确认 · 请用现场急停"
-            input.protectFailed -> "失能失败 · 请现场排查"
+            protectionFailed(input) -> "失能失败 · 请现场排查"
+            input.protectionState == ProtectionState.PROTECTING -> "报错保护处理中 · 操控已锁定"
+            input.protectionState == ProtectionState.DISABLED -> "保护完成 · 机器人已失能"
+            input.protectionState == ProtectionState.UNKNOWN -> "保护状态未知 · 请重新同步"
             unknown -> "状态未知 · 请重新同步"
             input.stoppedLocked -> "已停止 · 操控已锁定"
             input.requestPendingLabel != null -> "正在处理「${input.requestPendingLabel}」"
@@ -517,6 +548,7 @@ object ControlWorkspacePolicy {
             returnHomeRejectReason = returnHomeRejectReason,
             viewSwitchEnabled = viewSwitchEnabled,
             stage = stage,
+            protection = protectionUi,
             alert = alert
         )
     }

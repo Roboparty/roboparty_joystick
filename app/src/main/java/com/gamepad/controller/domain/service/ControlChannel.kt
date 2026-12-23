@@ -18,6 +18,22 @@ import roboparty.v1.Skill.SkillState
 import roboparty.v1.Status.Notice
 import roboparty.v1.Status.RobotStatus
 
+/** Server stop receipt stage mapped from StopAck (including immediate received ack). */
+enum class StopReceiptStage { RECEIVED, STOPPED, FAILED, CLEARED }
+
+data class StopReceipt(
+    val requestId: String,
+    val stage: StopReceiptStage,
+    val status: String,
+    val confirmed: Boolean = false,
+    val softwareStopped: Boolean = false,
+    val motorState: String = "unknown",
+    val estopState: String = "unknown",
+    val reason: String = "",
+    val receivedAtMs: Long = 0L,
+    val confirmedAtMs: Long = 0L
+)
+
 /**
  * 控制通道接口 — WSS 实现（rp_server /ws）
  *
@@ -177,6 +193,18 @@ interface ControlChannel {
      * 将 ControlPacket 编码为 protobuf `ControlFrame`；鉴权用会话 token，帧里不带 token。
      */
     fun sendControl(packet: ControlPacket)
+
+    /**
+     * 所有停止请求回执（已收到/已停止/失败/已清除）。停止阶段由上层纯模型归约；
+     * 回执带 request_id，用于忽略延迟的旧回包。
+     */
+    val stopReceipts: SharedFlow<StopReceipt>
+
+    /** 发送软件停止请求（不阻塞）；回执从 [stopReceipts] 推送。 */
+    fun requestStop(requestId: String): Boolean
+
+    /** 请求立即重发机器人状态快照（真实重新同步，不清除未知/保护标志）。 */
+    fun requestStateResync(requestId: String): Boolean
 
     /**
      * 发送软件停止并锁存，等待服务器 StopAck 确认。

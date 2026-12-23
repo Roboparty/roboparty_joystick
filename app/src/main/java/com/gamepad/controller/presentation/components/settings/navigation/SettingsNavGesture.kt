@@ -5,6 +5,8 @@ package com.gamepad.controller.presentation.components.settings.navigation
 
 import com.gamepad.controller.data.model.enums.GamepadButton
 import com.gamepad.controller.data.model.packet.AxesState
+import com.gamepad.controller.domain.model.AbComboArbiter
+import com.gamepad.controller.domain.model.AbComboEvent
 import kotlin.math.abs
 
 /** 设置页导航方向。 */
@@ -21,7 +23,8 @@ sealed interface NavGestureEvent {
 /**
  * 设置页手柄手势解析：
  * - 左摇杆 + 十字键 → 方向（按下立即触发，推住延迟连发）
- * - A/B 松开时触发确认/返回；A+B 同时按住触发急停并吞掉两个单键动作
+ * - A/B 松开时触发确认/返回；A+B 同时按住满 1s 才触发急停并抑制单键，
+ *   未满 1s 松开按普通单键执行，触发后直到两键都松开前抑制单键
  *
  * 纯逻辑、无 Android 依赖，便于单测。
  */
@@ -32,14 +35,12 @@ class SettingsNavGesture {
     private var activeDirection: NavDirection? = null
     private var nextRepeatAtMs = 0L
 
-    private var aPressed = false
-    private var bPressed = false
-    private var suppressAb = false
+    private val abArbiter = AbComboArbiter()
 
     fun onButton(button: GamepadButton, isDown: Boolean, nowMs: Long): List<NavGestureEvent> {
         val out = mutableListOf<NavGestureEvent>()
         if (button == GamepadButton.A || button == GamepadButton.B) {
-            handleAb(button == GamepadButton.A, isDown, out)
+            handleAb(button == GamepadButton.A, isDown, nowMs, out)
             return out
         }
 
@@ -63,42 +64,37 @@ class SettingsNavGesture {
         return out
     }
 
-    /** 周期调用：方向按住达到连发间隔后重复触发。 */
+    /** 周期调用：方向按住达到连发间隔后重复触发；同时检查 A+B 满 1s。 */
     fun tick(nowMs: Long): List<NavGestureEvent> {
-        val direction = activeDirection ?: return emptyList()
-        if (nowMs < nextRepeatAtMs) return emptyList()
+        val out = mutableListOf<NavGestureEvent>()
+        abArbiter.tick(nowMs).forEach { event ->
+            if (event == AbComboEvent.StopTriggered) out += NavGestureEvent.Estop
+        }
+        val direction = activeDirection ?: return out
+        if (nowMs < nextRepeatAtMs) return out
         nextRepeatAtMs = nowMs + REPEAT_INTERVAL_MS
-        return listOf(NavGestureEvent.Direction(direction))
+        out += NavGestureEvent.Direction(direction)
+        return out
     }
 
-    private fun handleAb(isA: Boolean, isDown: Boolean, out: MutableList<NavGestureEvent>) {
-        if (isDown) {
-            if (isA) {
-                if (aPressed) return
-                aPressed = true
-            } else {
-                if (bPressed) return
-                bPressed = true
+    private fun handleAb(
+        isA: Boolean,
+        isDown: Boolean,
+        nowMs: Long,
+        out: MutableList<NavGestureEvent>
+    ) {
+        val events = abArbiter.onButton(
+            if (isA) GamepadButton.A else GamepadButton.B,
+            isDown,
+            nowMs
+        )
+        out += events.mapNotNull { event ->
+            when (event) {
+                AbComboEvent.StopTriggered -> NavGestureEvent.Estop
+                AbComboEvent.SingleA -> NavGestureEvent.Confirm
+                AbComboEvent.SingleB -> NavGestureEvent.Back
             }
-            if (aPressed && bPressed && !suppressAb) {
-                suppressAb = true
-                out += NavGestureEvent.Estop
-            }
-            return
         }
-
-        if (isA) {
-            if (!aPressed) return
-            aPressed = false
-        } else {
-            if (!bPressed) return
-            bPressed = false
-        }
-        if (suppressAb) {
-            if (!aPressed && !bPressed) suppressAb = false
-            return
-        }
-        out += if (isA) NavGestureEvent.Confirm else NavGestureEvent.Back
     }
 
     private fun updateDirection(nowMs: Long, out: MutableList<NavGestureEvent>) {

@@ -38,10 +38,14 @@ import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,6 +76,7 @@ import androidx.compose.ui.zIndex
 import com.gamepad.controller.data.model.DeviceProfile
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.ControlCameraView
+import com.gamepad.controller.domain.model.ControlConfirmKind
 import com.gamepad.controller.domain.model.ControlConfirmRequest
 import com.gamepad.controller.domain.model.ControlModeOption
 import com.gamepad.controller.domain.model.ControlMotionKind
@@ -80,12 +85,22 @@ import com.gamepad.controller.domain.model.ControlStepperRole
 import com.gamepad.controller.domain.model.ControlWorkspaceInput
 import com.gamepad.controller.domain.model.ControlWorkspacePolicy
 import com.gamepad.controller.domain.model.ControlWorkspaceUi
+import com.gamepad.controller.domain.model.EndControlState
+import com.gamepad.controller.domain.model.EndControlStep
 import com.gamepad.controller.domain.model.HomeUiModel
+import com.gamepad.controller.domain.model.ProtectionState
+import com.gamepad.controller.domain.model.ProtectionUi
 import com.gamepad.controller.domain.model.SafetyNoticeState
 import com.gamepad.controller.domain.model.SkillExecutionPolicy
 import com.gamepad.controller.domain.model.StickMath
+import com.gamepad.controller.domain.model.StopFeedbackState
+import com.gamepad.controller.domain.model.StopFeedbackUi
+import com.gamepad.controller.domain.model.StopFeedbackUiFactory
+import com.gamepad.controller.domain.model.StopSafetyPolicy
+import com.gamepad.controller.domain.model.StopStepStatus
 import com.gamepad.controller.presentation.RobotControlViewModel
 import com.gamepad.controller.presentation.components.rp.RpKeycap
+import com.gamepad.controller.presentation.components.rp.RpPrimaryButton
 import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
 import com.gamepad.controller.presentation.stage.ControlRobotStage
 import com.gamepad.controller.presentation.stage.RobotStage
@@ -121,16 +136,24 @@ fun ControlWorkspaceRoute(
     val dialog by viewModel.controlWorkspaceDialog.collectAsState()
     val cameraView by viewModel.controlWorkspaceView.collectAsState()
     val moving by viewModel.controlMoving.collectAsState()
+    val stopFeedback by viewModel.stopFeedback.collectAsState()
+    val endControl by viewModel.endControlState.collectAsState()
+    val connected = uiState.isConnected
 
     val input = ControlWorkspaceInput(
-        connected = uiState.isConnected,
+        connected = connected,
         skillState = skillState,
         leaseState = uiState.leaseState,
         appBlocked = uiState.appBlocked,
         safetyModalVisible = safetyNotice.visible,
         inSession = confirmState.inSession,
         requestPendingLabel = pending?.label,
+        stopPending = StopSafetyPolicy.isPending(stopFeedback),
+        stopUnconfirmed = StopSafetyPolicy.isUnconfirmed(stopFeedback),
         protectFailed = uiState.protectFailed,
+        protectionState = uiState.protectionState,
+        stateUnknown = uiState.stateUnknown,
+        stoppedLocked = stopFeedback.stoppedLocked,
         skillLocked = SkillExecutionPolicy.isLocked(skillState),
         skillBusy = skillUiState.busy,
         movingInput = moving,
@@ -138,6 +161,37 @@ fun ControlWorkspaceRoute(
     )
     val wsUi = remember(input) { ControlWorkspacePolicy.derive(input) }
     val sceneState = remember(wsUi) { wsUi.toStageSceneState() }
+    val stopUi = remember(stopFeedback, connected) {
+        StopFeedbackUiFactory.derive(stopFeedback, connected)
+    }
+    val stopButtonLabel = StopSafetyPolicy.stopButtonLabel(connected, stopFeedback)
+    var dismissedProtection by remember(uiState.protectionState) { mutableStateOf(false) }
+    val protectionVisible = wsUi.protection != null && !dismissedProtection
+    val stateUnknownUi = if (wsUi.stateUnknown) {
+        if (wsUi.body.state == com.gamepad.controller.domain.model.RobotBodyState.STALE) {
+            ProtectionUi(
+                title = "机器人状态过期",
+                description = "机器人状态快照已过期，无法确认当前本体状态，已暂停操控并冻结画面。请重新同步当前状态。",
+                danger = true,
+                showResync = true
+            )
+        } else {
+            ProtectionUi(
+                title = "机器人状态未知",
+                description = "未收到机器人确认返回，已暂停操控并冻结画面。请重新同步当前状态，禁止本地清除未知标志。",
+                danger = true,
+                showResync = true
+            )
+        }
+    } else null
+    val stopMaskVisible = !safetyNotice.visible && (
+        !connected || stopUi.unreachable ||
+            stopUi.activePending || stopUi.unconfirmed ||
+            protectionVisible ||
+            wsUi.stateUnknown ||
+            (pending != null && stopUi.mode == com.gamepad.controller.domain.model.StopFeedbackMode.NONE) ||
+            wsUi.input.stoppedLocked
+        )
 
     LaunchedEffect(wsUi.canDrive) {
         if (!wsUi.canDrive) {
@@ -306,7 +360,8 @@ fun ControlWorkspaceRoute(
             }
 
             if (wsUi.rejectReason != null && !wsUi.canDrive && !wsUi.stateUnknown &&
-                dialog == null && pending == null && !safetyNotice.visible
+                dialog == null && pending == null && !safetyNotice.visible &&
+                !stopMaskVisible
             ) {
                 // 门禁提示只作为底部小标签显示，不遮挡摇杆/转向控件；触摸被禁用时另有 toast。
                 Text(
@@ -317,7 +372,7 @@ fun ControlWorkspaceRoute(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = (metrics.contentPaddingDp * 0.4f).dp)
+                        .padding(bottom = (bottomPad.value + metrics.buttonHeightDp * 0.92f + 8f).dp)
                         .clip(RoundedCornerShape(50))
                         .background(RpColors.Canvas.copy(alpha = 0.72f))
                         .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -332,7 +387,9 @@ fun ControlWorkspaceRoute(
             pending = pending,
             dialog = dialog,
             safetyVisible = safetyNotice.visible,
-            stopInProgress = uiState.isEstopping,
+            stopLabel = stopButtonLabel,
+            stopUnreachable = !connected || stopUi.unreachable,
+            stopInProgress = stopUi.activePending || uiState.isEstopping,
             metrics = metrics,
             opHeight = opHeight,
             onBackHome = viewModel::onControlWorkspaceReturnHome,
@@ -395,6 +452,57 @@ fun ControlWorkspaceRoute(
             }
         }
 
+        // ---- 停止/断连/保护/状态未知/已停止 状态遮罩（始终位于 topbar 停止按钮下方） ----
+        if (stopMaskVisible) {
+            ControlSafetyStatusMask(
+                connected = connected,
+                stopUi = stopUi,
+                protection = if (protectionVisible) wsUi.protection else null,
+                stateUnknown = stateUnknownUi,
+                endControl = endControl,
+                pending = pending,
+                stoppedLocked = wsUi.input.stoppedLocked,
+                stopRequested = stopFeedback.stage != com.gamepad.controller.domain.model.StopStage.IDLE,
+                metrics = metrics,
+                onRetryStop = viewModel::onControlWorkspaceStopMotion,
+                onResync = viewModel::onControlWorkspaceResync,
+                onUnlockStop = viewModel::onControlWorkspaceUnlockStop,
+                onEndControl = viewModel::onControlWorkspaceEndControl,
+                onExitAfterDisconnect = viewModel::onControlWorkspaceExitAfterDisconnect,
+                onDismissProtection = { dismissedProtection = true },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = opHeight)
+                    .zIndex(4f)
+            )
+        }
+
+        // ---- 正常/结束控制入口（底部中央，不遮挡左右操控控件） ----
+        if (!stopMaskVisible && !safetyNotice.visible && dialog == null && pending == null) {
+            EndControlEntryButton(
+                enabled = connected && confirmState.inSession,
+                metrics = metrics,
+                onClick = viewModel::onControlWorkspaceEndControl,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bottomPad)
+                    .zIndex(8f)
+            )
+        }
+
+        // ---- 结束控制：吊绳确认弹窗（位于停止按钮下方；停止按钮仍可点） ----
+        if (endControl.awaitingHoistConfirm && !safetyNotice.visible && dialog == null) {
+            EndControlHoistOverlay(
+                metrics = metrics,
+                onConfirm = viewModel::onEndControlHoistConfirm,
+                onCancel = viewModel::onEndControlCancel,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = opHeight)
+                    .zIndex(7f)
+            )
+        }
+
         // ---- 状态切换确认弹窗（位于停止按钮下方，与 HTML 层级一致） ----
         dialog?.let { request ->
             ControlConfirmOverlay(
@@ -437,6 +545,8 @@ private fun ControlTopBar(
     pending: com.gamepad.controller.domain.model.ControlPendingRequest?,
     dialog: ControlConfirmRequest?,
     safetyVisible: Boolean,
+    stopLabel: String,
+    stopUnreachable: Boolean,
     stopInProgress: Boolean,
     metrics: RpLayoutMetrics,
     opHeight: androidx.compose.ui.unit.Dp,
@@ -509,7 +619,8 @@ private fun ControlTopBar(
             contentAlignment = Alignment.CenterEnd
         ) {
             StopMotionButton(
-                connected = wsUi.input.connected,
+                label = stopLabel,
+                unreachable = stopUnreachable,
                 inProgress = stopInProgress,
                 metrics = metrics,
                 heightDp = (opHeight.value * 0.68f).dp,
@@ -771,17 +882,13 @@ private fun StateStepper(
 
 @Composable
 private fun StopMotionButton(
-    connected: Boolean,
+    label: String,
+    unreachable: Boolean,
     inProgress: Boolean,
     metrics: RpLayoutMetrics,
     heightDp: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit
 ) {
-    val label = when {
-        !connected -> "无法送达"
-        inProgress -> "停止中…"
-        else -> "停止运动"
-    }
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.9f).dp)
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -790,7 +897,7 @@ private fun StopMotionButton(
             .height(heightDp)
             .clip(shape)
             .background(
-                if (connected) {
+                if (!unreachable) {
                     Brush.verticalGradient(listOf(Color(0xFFE03131), Color(0xFFC92222)))
                 } else {
                     Brush.verticalGradient(listOf(Color(0xFF7F1D1D), Color(0xFF5B1414)))
@@ -1446,6 +1553,478 @@ private fun ControlConfirmOverlay(
                             text = request.kind.confirmLabel,
                             color = Color.White,
                             fontSize = (metrics.baseSp).sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+private enum class ControlMaskKind {
+    DISCONNECTED,
+    STOP_PENDING,
+    STOP_UNCONFIRMED,
+    PROTECTION,
+    STATE_UNKNOWN,
+    REQUEST_PENDING,
+    STOPPED_LOCKED
+}
+
+@Composable
+private fun ControlSafetyStatusMask(
+    connected: Boolean,
+    stopUi: StopFeedbackUi,
+    protection: ProtectionUi?,
+    stateUnknown: ProtectionUi?,
+    endControl: EndControlState,
+    pending: com.gamepad.controller.domain.model.ControlPendingRequest?,
+    stoppedLocked: Boolean,
+    stopRequested: Boolean,
+    metrics: RpLayoutMetrics,
+    onRetryStop: () -> Unit,
+    onResync: () -> Unit,
+    onUnlockStop: () -> Unit,
+    onEndControl: () -> Unit,
+    onExitAfterDisconnect: () -> Unit,
+    onDismissProtection: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val kind = when {
+        !connected || stopUi.unreachable -> ControlMaskKind.DISCONNECTED
+        stopUi.activePending -> ControlMaskKind.STOP_PENDING
+        stopUi.unconfirmed -> ControlMaskKind.STOP_UNCONFIRMED
+        protection != null -> ControlMaskKind.PROTECTION
+        stoppedLocked -> ControlMaskKind.STOPPED_LOCKED
+        stateUnknown != null -> ControlMaskKind.STATE_UNKNOWN
+        pending != null -> ControlMaskKind.REQUEST_PENDING
+        else -> null
+    } ?: return
+    val handheld = metrics.terminal == TerminalType.HANDHELD
+    val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.25f).dp)
+    Box(
+        modifier = modifier
+            .background(Color(0x99070A12))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = (metrics.contentPaddingDp * 1.8f).dp)
+                .widthIn(max = (metrics.baseSp * 31f).dp)
+                .fillMaxWidth()
+                .clip(shape)
+                .background(RpColors.Surface)
+                .border(1.dp, RpColors.Edge, shape)
+                .padding(
+                    horizontal = (metrics.contentPaddingDp * 1.25f).dp,
+                    vertical = (metrics.contentPaddingDp * 1.0f).dp
+                ),
+            verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.55f).dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            val danger = when (kind) {
+                ControlMaskKind.DISCONNECTED,
+                ControlMaskKind.STOP_UNCONFIRMED,
+                ControlMaskKind.STATE_UNKNOWN -> true
+                ControlMaskKind.PROTECTION -> protection?.danger == true
+                else -> false
+            }
+            if (kind == ControlMaskKind.REQUEST_PENDING) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size((metrics.baseSp * 1.45f).dp),
+                    color = RpColors.BrandText,
+                    strokeWidth = 2.dp
+                )
+            } else if (kind == ControlMaskKind.STOP_PENDING) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size((metrics.baseSp * 1.35f).dp),
+                    color = RpColors.BrandText,
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(
+                    imageVector = if (danger) Icons.Filled.Warning else Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = if (danger) RpColors.DangerFg else RpColors.OkFg,
+                    modifier = Modifier.size((metrics.iconSizeDp * 1.25f).dp)
+                )
+            }
+            val title: String
+            val description: String
+            when (kind) {
+                ControlMaskKind.DISCONNECTED -> {
+                    title = "连接已中断 · 状态未知"
+                    description = "通信已中断，停止请求无法送达机器人，画面已暂停更新。" +
+                        "请立即使用现场独立硬件急停或吊绳确保安全。\n" +
+                        "退出本地控制页仅关闭当前界面，不代表机器人已停止、已失能或已释放控制权。"
+                }
+                ControlMaskKind.STOP_PENDING -> {
+                    title = if (endControl.active && endControl.step == EndControlStep.STOPPING) {
+                        "结束控制 · 正在等待机器人停止确认"
+                    } else {
+                        stopUi.title ?: "正在等待机器人停止确认"
+                    }
+                    description = if (endControl.active && endControl.step == EndControlStep.STOPPING) {
+                        "停止请求已发出，等待机器人确认停止后再进行吊绳确认与失能。操控输入已归零并锁定。"
+                    } else {
+                        stopUi.description ?: "停止请求已发出，等待机器人确认。"
+                    }
+                }
+                ControlMaskKind.STOP_UNCONFIRMED -> {
+                    title = stopUi.title ?: "未收到停止确认"
+                    description = stopUi.description
+                        ?: "停止请求超时或失败未获确认，请立即使用现场独立硬件急停或吊绳确保安全。"
+                }
+                ControlMaskKind.PROTECTION -> {
+                    title = protection!!.title
+                    description = protection.description
+                }
+                ControlMaskKind.STATE_UNKNOWN -> {
+                    title = stateUnknown!!.title
+                    description = stateUnknown.description
+                }
+                ControlMaskKind.REQUEST_PENDING -> {
+                    title = "正在等待机器人确认"
+                    description = "正在处理「${pending?.label.orEmpty()}」请求，请稍候。"
+                }
+                ControlMaskKind.STOPPED_LOCKED -> {
+                    title = "已停止 · 操控已锁定"
+                    description = "机器人已确认停止（软件停止），请确认现场安全后解除停止或结束控制。"
+                }
+            }
+            Text(
+                text = title,
+                color = if (danger) RpColors.DangerFg else RpColors.TextPrimary,
+                fontSize = (metrics.baseSp + 1.5f * metrics.scale).sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            Text(
+                text = description,
+                color = RpColors.TextSoft,
+                fontSize = (metrics.smallSp + 1.0f * metrics.scale).sp,
+                lineHeight = ((metrics.smallSp + 1.0f) * 1.45f).sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            if ((kind == ControlMaskKind.STOP_PENDING ||
+                    kind == ControlMaskKind.STOP_UNCONFIRMED ||
+                    kind == ControlMaskKind.DISCONNECTED ||
+                    kind == ControlMaskKind.STOPPED_LOCKED) && stopRequested
+            ) {
+                StopStepsRow(steps = stopUi.steps, metrics = metrics)
+            }
+            when (kind) {
+                ControlMaskKind.DISCONNECTED -> {
+                    RpSecondaryButton(
+                        text = "退出控制页（不代表停止/失能）",
+                        onClick = onExitAfterDisconnect,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxWidth(),
+                        heightDp = metrics.buttonHeightDp * 0.95f
+                    )
+                }
+                ControlMaskKind.STOP_PENDING -> {
+                    if (endControl.active) {
+                        EndControlStepsHint(endControl, metrics)
+                    }
+                }
+                ControlMaskKind.STOP_UNCONFIRMED -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp)
+                    ) {
+                        RpPrimaryButton(
+                            text = "再次发送停止",
+                            onClick = onRetryStop,
+                            metrics = metrics,
+                            modifier = Modifier.weight(1.1f),
+                            heightDp = metrics.buttonHeightDp * 0.95f
+                        )
+                        RpSecondaryButton(
+                            text = "同步状态",
+                            onClick = onResync,
+                            metrics = metrics,
+                            modifier = Modifier.weight(0.9f),
+                            heightDp = metrics.buttonHeightDp * 0.95f
+                        )
+                    }
+                }
+                ControlMaskKind.PROTECTION -> {
+                    val p = protection!!
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp)
+                    ) {
+                        if (!p.danger) {
+                            RpSecondaryButton(
+                                text = "知道了",
+                                onClick = onDismissProtection,
+                                metrics = metrics,
+                                modifier = Modifier.weight(1f),
+                                heightDp = metrics.buttonHeightDp * 0.95f
+                            )
+                        }
+                        if (p.showResync || p.danger) {
+                            RpPrimaryButton(
+                                text = "重新同步状态",
+                                onClick = onResync,
+                                metrics = metrics,
+                                modifier = Modifier.weight(1.15f),
+                                heightDp = metrics.buttonHeightDp * 0.95f
+                            )
+                        }
+                    }
+                    if (p.title.contains("已失能")) {
+                        RpSecondaryButton(
+                            text = "结束控制",
+                            onClick = onEndControl,
+                            metrics = metrics,
+                            modifier = Modifier.fillMaxWidth(),
+                            heightDp = metrics.buttonHeightDp * 0.9f
+                        )
+                    }
+                }
+                ControlMaskKind.STATE_UNKNOWN -> {
+                    RpPrimaryButton(
+                        text = "重新同步状态",
+                        onClick = onResync,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxWidth(),
+                        heightDp = metrics.buttonHeightDp * 0.95f
+                    )
+                }
+                ControlMaskKind.REQUEST_PENDING -> {
+                    if (endControl.active) {
+                        EndControlStepsHint(endControl, metrics)
+                    }
+                }
+                ControlMaskKind.STOPPED_LOCKED -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp)
+                    ) {
+                        RpPrimaryButton(
+                            text = "解除停止",
+                            onClick = onUnlockStop,
+                            metrics = metrics,
+                            modifier = Modifier.weight(1f),
+                            heightDp = metrics.buttonHeightDp * 0.95f
+                        )
+                        RpSecondaryButton(
+                            text = "结束控制",
+                            onClick = onEndControl,
+                            metrics = metrics,
+                            modifier = Modifier.weight(1f),
+                            heightDp = metrics.buttonHeightDp * 0.95f
+                        )
+                    }
+                    Text(
+                        text = "解除停止会清除服务端停止锁存并重新同步真实状态；当前状态保持以机器人上报为准。",
+                        color = RpColors.TextMuted,
+                        fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+            }
+            if (!handheld) {
+                // 平板同样复用同一布局；此处仅保留统一的停止优先级说明。
+            }
+        }
+    }
+}
+
+@Composable
+private fun StopStepsRow(
+    steps: List<com.gamepad.controller.domain.model.StopStep>,
+    metrics: RpLayoutMetrics
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape((metrics.cornerRadiusDp * 0.8f).dp))
+            .background(RpColors.Canvas.copy(alpha = 0.55f))
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        steps.forEach { step ->
+            val (color, icon) = when (step.status) {
+                StopStepStatus.DONE -> RpColors.OkFg to Icons.Filled.CheckCircle
+                StopStepStatus.ACTIVE -> RpColors.BrandText to Icons.Filled.RadioButtonUnchecked
+                StopStepStatus.ERROR -> RpColors.DangerFg to Icons.Filled.ErrorOutline
+                StopStepStatus.PENDING -> RpColors.TextMuted to Icons.Filled.RadioButtonUnchecked
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = color,
+                    modifier = Modifier.size((metrics.smallSp + 3f * metrics.scale).dp)
+                )
+                Text(
+                    text = step.label,
+                    color = if (step.status == StopStepStatus.PENDING) RpColors.TextMuted else color,
+                    fontSize = maxOf(metrics.smallSp - 1.5f * metrics.scale, 8.5f).sp,
+                    fontWeight = if (step.status == StopStepStatus.PENDING) FontWeight.Normal
+                    else FontWeight.SemiBold,
+                    maxLines = 2,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EndControlStepsHint(
+    endControl: EndControlState,
+    metrics: RpLayoutMetrics
+) {
+    val text = when (endControl.step) {
+        EndControlStep.STOPPING -> "结束控制流程：等待停止确认 → 吊绳确认 → 失能 → 控制结束"
+        EndControlStep.AWAIT_HOIST_CONFIRM -> "下一步：确认已挂好吊绳"
+        EndControlStep.DISABLING, EndControlStep.AWAIT_DISABLE_CONFIRM ->
+            "正在发送失能请求并等待机器人确认"
+        else -> "结束控制流程进行中"
+    }
+    Text(
+        text = text,
+        color = RpColors.TextSoft,
+        fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+    )
+}
+
+@Composable
+private fun EndControlEntryButton(
+    enabled: Boolean,
+    metrics: RpLayoutMetrics,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
+            .height((metrics.buttonHeightDp * 0.72f).dp)
+            .clip(shape)
+            .background(Color(0xD91B1D22))
+            .border(1.dp, RpColors.Warn.copy(alpha = 0.55f), shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.45f)
+            .padding(horizontal = (metrics.smallSp * 1.0f).dp)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Warning,
+            contentDescription = null,
+            tint = RpColors.WarnFg,
+            modifier = Modifier.size((metrics.smallSp + 2f * metrics.scale).dp)
+        )
+        Text(
+            text = "结束控制",
+            color = RpColors.WarnFg,
+            fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun EndControlHoistOverlay(
+    metrics: RpLayoutMetrics,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val handheld = metrics.terminal == TerminalType.HANDHELD
+    val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.4f).dp)
+    Box(
+        modifier = modifier
+            .background(RpColors.Scrim)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = (metrics.contentPaddingDp * 2.2f).dp)
+                .widthIn(max = (metrics.baseSp * 28f).dp)
+                .fillMaxWidth()
+                .clip(shape)
+                .background(RpColors.Surface)
+                .border(1.dp, RpColors.Edge, shape)
+                .padding(
+                    horizontal = (metrics.contentPaddingDp * 1.5f).dp,
+                    vertical = (metrics.contentPaddingDp * 1.25f).dp
+                ),
+            verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.65f).dp)
+        ) {
+            Text(
+                text = "结束控制 · 确认已挂好吊绳",
+                color = RpColors.TextPrimary,
+                fontSize = (metrics.titleSp + 1f * metrics.scale).sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = ControlConfirmKind.DISABLE_HANG_SUPPORT.body,
+                color = RpColors.TextSoft,
+                fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
+                lineHeight = ((metrics.smallSp + 1.5f) * 1.5f).sp
+            )
+            Text(
+                text = "确认后将发送失能请求，只有机器人真实确认失能后才进入「控制已结束」。",
+                color = RpColors.TextMuted,
+                fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.55f).dp)
+            ) {
+                RpSecondaryButton(
+                    text = "取消",
+                    onClick = onCancel,
+                    metrics = metrics,
+                    modifier = Modifier.weight(0.42f),
+                    keycap = if (handheld) "B" else null,
+                    heightDp = metrics.buttonHeightDp * 0.95f
+                )
+                Box(modifier = Modifier.weight(0.58f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height((metrics.buttonHeightDp * 0.95f).dp)
+                            .clip(RoundedCornerShape(metrics.cornerRadiusDp.dp))
+                            .background(RpColors.Danger)
+                            .clickable(onClick = onConfirm)
+                            .padding(horizontal = (metrics.contentPaddingDp * 0.7f).dp)
+                    ) {
+                        if (handheld) {
+                            RpKeycap(label = "A", sizeDp = metrics.keycapSizeDp * 0.82f)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = ControlConfirmKind.DISABLE_HANG_SUPPORT.confirmLabel,
+                            color = Color.White,
+                            fontSize = metrics.baseSp.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis

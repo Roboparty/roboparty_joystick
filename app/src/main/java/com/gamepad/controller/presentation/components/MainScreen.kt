@@ -59,7 +59,9 @@ import com.gamepad.controller.domain.model.HomeConfirmStatus
 import com.gamepad.controller.domain.model.HomeInput
 import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.HomeUiModelFactory
+import com.gamepad.controller.domain.model.ProtectionState
 import com.gamepad.controller.domain.model.RobotBodyStateMapper
+import com.gamepad.controller.domain.model.StopSafetyPolicy
 import com.gamepad.controller.domain.model.TakeoverOutcome
 import com.gamepad.controller.domain.model.TakeoverRequest
 import com.gamepad.controller.domain.model.TakeoverStatus
@@ -82,6 +84,9 @@ import com.gamepad.controller.presentation.theme.RpLayout
 import com.gamepad.controller.presentation.stage.NativeRobotStage
 import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * RP UX/UI V0.1 单一自适应壳层。
@@ -110,6 +115,7 @@ fun MainScreen(
     val controlIntroToken by viewModel.controlIntroToken.collectAsState()
     val uiToast by viewModel.uiToast.collectAsState()
     val uiToastWarning by viewModel.uiToastWarning.collectAsState()
+    val stopFeedback by viewModel.stopFeedback.collectAsState()
 
     // 隐藏负载测试页：默认不展示，广播 loadtest start 后才覆盖正常壳层。
     if (loadTestState.visible) {
@@ -257,6 +263,19 @@ fun MainScreen(
         )
     }
 
+    val controlSafetyMaskVisible = session.route == AppRoute.CONTROL && (
+        !uiState.isConnected ||
+            stopFeedback.unreachable ||
+            StopSafetyPolicy.isPending(stopFeedback) ||
+            StopSafetyPolicy.isUnconfirmed(stopFeedback) ||
+            stopFeedback.stoppedLocked ||
+            uiState.controlStopLatched ||
+            uiState.protectionState != ProtectionState.NONE ||
+            uiState.stateUnknown ||
+            bodyStatus.state == com.gamepad.controller.domain.model.RobotBodyState.UNKNOWN ||
+            bodyStatus.state == com.gamepad.controller.domain.model.RobotBodyState.STALE
+        )
+
     // 控制工作台激活时物理输入进入控制链路（仍在安全门禁下），其他页面/安全须知期间只用于 UI 导航。
     val controlInputActive = session.route == AppRoute.CONTROL && !safetyNotice.visible
     DisposableEffect(controlInputActive) {
@@ -310,19 +329,15 @@ fun MainScreen(
     }
 
     // 手柄方向/A/B 导航复用设置页手势解析（方向 + A 确认/B 返回），并复用同一 reducer。
+    // A+B 需同时按住满 1s，周期 tick 检查；停止事件优先于弹窗/页面导航。
     LaunchedEffect(Unit) {
         val gesture = SettingsNavGesture()
-        viewModel.settingsInputEvents.collect { input ->
-            if (currentTerminal != TerminalType.HANDHELD) return@collect
-            if (currentSession.route == AppRoute.SETTINGS) return@collect
-            val now = SystemClock.uptimeMillis()
-            val events = when {
-                input.isButtonEvent && input.button != null ->
-                    gesture.onButton(input.button, input.isActionDown, now)
-                input.isAxisEvent -> gesture.onAxes(input.axes, now)
-                else -> emptyList()
-            }
+        suspend fun handleEvents(events: List<NavGestureEvent>) {
             events.forEach { event ->
+                if (event == NavGestureEvent.Estop) {
+                    viewModel.sendIntent(UiIntent.Estop)
+                    return@forEach
+                }
                 if (viewModel.safetyNotice.value.visible) {
                     when (event) {
                         is NavGestureEvent.Direction ->
@@ -351,6 +366,37 @@ fun MainScreen(
                     } else {
                         viewModel.dispatchSession(sessionEvent, currentHome)
                     }
+                }
+            }
+        }
+        coroutineScope {
+            launch {
+                viewModel.settingsInputEvents.collect { input ->
+                    if (currentSession.route == AppRoute.SETTINGS) return@collect
+                    val now = SystemClock.uptimeMillis()
+                    val events = when {
+                        input.isButtonEvent && input.button != null ->
+                            gesture.onButton(input.button, input.isActionDown, now)
+                        input.isAxisEvent -> gesture.onAxes(input.axes, now)
+                        else -> emptyList()
+                    }
+                    if (currentTerminal != TerminalType.HANDHELD) {
+                        if (NavGestureEvent.Estop in events) viewModel.sendIntent(UiIntent.Estop)
+                        return@collect
+                    }
+                    handleEvents(events)
+                }
+            }
+            launch {
+                while (true) {
+                    delay(25L)
+                    if (currentSession.route == AppRoute.SETTINGS) continue
+                    val events = gesture.tick(SystemClock.uptimeMillis())
+                    if (currentTerminal != TerminalType.HANDHELD) {
+                        if (NavGestureEvent.Estop in events) viewModel.sendIntent(UiIntent.Estop)
+                        continue
+                    }
+                    handleEvents(events)
                 }
             }
         }
@@ -520,17 +566,28 @@ fun MainScreen(
         }
 
         // ---- 机器人通知 / 接管提示（沿用既有业务能力） ----
-        val activeNotice = uiState.activeNotice
+        val activeNotice = if (session.route == AppRoute.CONTROL && controlSafetyMaskVisible) {
+            null
+        } else {
+            uiState.activeNotice
+        }
         val takeoverOutcome = uiState.takeoverOutcome
         val takeoverRequest = uiState.takeoverRequest
         if (takeoverRequest != null || takeoverOutcome != null || activeNotice != null) {
+            val onControl = session.route == AppRoute.CONTROL
+            val controlOpHeightDp = (configuration.screenHeightDp *
+                if (terminal == TerminalType.HANDHELD) 0.17f else 0.13f)
+                .coerceIn(66f, 112f)
             Column(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                horizontalAlignment = if (onControl) Alignment.Start else Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 10.dp)
-                    .widthIn(max = 520.dp)
+                    .align(if (onControl) Alignment.TopStart else Alignment.TopCenter)
+                    .padding(
+                        start = if (onControl) (metrics.contentPaddingDp * 1.4f).dp else 0.dp,
+                        top = if (onControl) (controlOpHeightDp + 8f).dp else 10.dp
+                    )
+                    .widthIn(max = if (onControl) 300.dp else 520.dp)
                     .zIndex(6f)
             ) {
                 when {
@@ -649,11 +706,13 @@ fun MainScreen(
         }
 
         // ---- 全局轻提示 ----
-        uiToast?.let { message ->
+        // 控制页安全遮罩已说明当前状态时不再叠一层 toast，避免遮住遮罩按钮。
+        if (uiToast != null && !controlSafetyMaskVisible) {
+            val message = uiToast!!
             val toastModifier = if (session.route == AppRoute.CONTROL) {
                 Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = (metrics.buttonHeightDp * 3.0f).dp)
+                    .padding(bottom = (metrics.buttonHeightDp * 2.2f).dp)
                     .zIndex(12f)
             } else {
                 Modifier

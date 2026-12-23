@@ -29,6 +29,8 @@ import com.gamepad.controller.domain.model.TakeoverOutcome
 import com.gamepad.controller.domain.model.TakeoverRequest
 import com.gamepad.controller.domain.model.TakeoverStatus
 import com.gamepad.controller.domain.service.ControlChannel
+import com.gamepad.controller.domain.service.StopReceipt
+import com.gamepad.controller.domain.model.StopSafetyPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -150,6 +152,8 @@ class WssControlChannel(
     override val skillState: StateFlow<SkillState?> = _skillState.asStateFlow()
     private val _skillEvents = MutableSharedFlow<SkillEvent>(extraBufferCapacity = 16)
     override val skillEvents: SharedFlow<SkillEvent> = _skillEvents.asSharedFlow()
+    private val _stopReceipts = MutableSharedFlow<StopReceipt>(extraBufferCapacity = 32)
+    override val stopReceipts: SharedFlow<StopReceipt> = _stopReceipts.asSharedFlow()
     private val skillPending = ConcurrentHashMap<String, CompletableDeferred<SkillCommandResult?>>()
     private val skillRequestSeq = AtomicInteger(0)
     private val _takeoverRequest = MutableStateFlow<TakeoverRequest?>(null)
@@ -397,12 +401,33 @@ class WssControlChannel(
         return@withLock false
     }
 
-    override suspend fun sendEstop(): Boolean {
+    override fun requestStop(requestId: String): Boolean {
         val socket = webSocket ?: return false
-        stopCompletable = CompletableDeferred()
+        if (!_isConnected.value) return false
+        val sent = socket.send(EnvelopeMapping.stopEnvelope("request", requestId).toWire())
+        if (sent) {
+            // Server latches software stop and drops the control lease synchronously.
+            hasControlLease = false
+            leaseJob?.cancel()
+            leaseJob = null
+            heartbeatJob?.cancel()
+            heartbeatJob = null
+            _leaseState.value = LeaseState.IDLE
+        }
+        return sent
+    }
+
+    override fun requestStateResync(requestId: String): Boolean {
+        val socket = webSocket ?: return false
+        if (!_isConnected.value) return false
+        return socket.send(EnvelopeMapping.stateSyncEnvelope(requestId).toWire())
+    }
+
+    override suspend fun sendEstop(): Boolean {
         val requestId = "joy-${System.currentTimeMillis()}"
-        socket.send(EnvelopeMapping.stopEnvelope("request", requestId).toWire())
-        val stopped = withTimeoutOrNull(config.auth.timeoutMs.toLong() * 3) {
+        stopCompletable = CompletableDeferred()
+        if (!requestStop(requestId)) return false
+        val stopped = withTimeoutOrNull(StopSafetyPolicy.STOP_CONFIRM_TIMEOUT_MS) {
             stopCompletable.await()
         } ?: false
         if (stopped) {
@@ -863,10 +888,17 @@ class WssControlChannel(
     }
 
     private fun handleStopAck(ack: StopAck) {
+        com.gamepad.controller.data.proto.StopAckMapping.receipt(ack)?.let {
+            _stopReceipts.tryEmit(it)
+        }
         when (ack.status) {
+            "received" -> Unit
             "stopped" -> if (!stopCompletable.isCompleted) stopCompletable.complete(true)
             "failed" -> if (!stopCompletable.isCompleted) stopCompletable.complete(false)
             "cleared" -> if (!clearCompletable.isCompleted) clearCompletable.complete(true)
+            else -> if (ack.received && !ack.confirmed) Unit else if (!stopCompletable.isCompleted) {
+                stopCompletable.complete(ack.confirmed || ack.status == "stopped")
+            }
         }
     }
 

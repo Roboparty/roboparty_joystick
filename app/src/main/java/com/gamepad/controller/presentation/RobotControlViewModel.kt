@@ -15,6 +15,7 @@ import com.gamepad.controller.command.ConfirmCommandSnapshot
 import com.gamepad.controller.command.InjectedInput
 import com.gamepad.controller.command.LiveSession
 import com.gamepad.controller.command.SafetyCommandSnapshot
+import com.gamepad.controller.command.StopCommandSnapshot
 import com.gamepad.controller.data.auth.PairingSessionCoordinator
 import com.gamepad.controller.data.auth.PairingUseCase
 import com.gamepad.controller.data.auth.RobotAboutClient
@@ -107,8 +108,29 @@ import com.gamepad.controller.domain.model.HomeFocusKey
 import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.InputMerger
 import com.gamepad.controller.domain.model.InputSourceId
+import com.gamepad.controller.domain.model.AbComboArbiter
+import com.gamepad.controller.domain.model.AbComboEvent
+import com.gamepad.controller.domain.model.ControlInputSafetyPolicy
+import com.gamepad.controller.domain.model.EndControlEffect
+import com.gamepad.controller.domain.model.EndControlEvent
+import com.gamepad.controller.domain.model.EndControlReducer
+import com.gamepad.controller.domain.model.EndControlState
+import com.gamepad.controller.domain.model.EndControlStep
 import com.gamepad.controller.domain.model.EstopStatus
 import com.gamepad.controller.domain.model.InferenceRestartState
+import com.gamepad.controller.domain.model.InputLossCause
+import com.gamepad.controller.domain.model.InputRecenterGate
+import com.gamepad.controller.domain.model.ProtectionState
+import com.gamepad.controller.domain.model.ProtectionStatePolicy
+import com.gamepad.controller.domain.model.StopEvent
+import com.gamepad.controller.domain.model.StopFeedbackState
+import com.gamepad.controller.domain.model.StopFeedbackUi
+import com.gamepad.controller.domain.model.StopFeedbackUiFactory
+import com.gamepad.controller.domain.model.StopSafetyPolicy
+import com.gamepad.controller.domain.model.StopSafetyReducer
+import com.gamepad.controller.domain.model.StopSource
+import com.gamepad.controller.domain.model.StateUnknownPolicy
+import com.gamepad.controller.domain.model.StopStage
 import com.gamepad.controller.domain.model.PairingEntryPolicy
 import com.gamepad.controller.domain.model.PairingMethod
 import com.gamepad.controller.domain.model.PairingOccupiedInfo
@@ -130,6 +152,8 @@ import com.gamepad.controller.domain.model.TelemetryState
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.domain.model.UiState
 import com.gamepad.controller.domain.service.ControlChannel
+import com.gamepad.controller.domain.service.StopReceipt
+import com.gamepad.controller.domain.service.StopReceiptStage
 import com.gamepad.controller.domain.service.GamepadInputService
 import com.gamepad.controller.presentation.components.settings.CodePairingFlow
 import com.gamepad.controller.presentation.components.settings.CodePairingStage
@@ -274,6 +298,32 @@ class RobotControlViewModel @Inject constructor(
     private val _controlMoving = MutableStateFlow(false)
     val controlMoving: StateFlow<Boolean> = _controlMoving.asStateFlow()
 
+    // ==================== 停止闭环 / 报错保护 / 结束控制 ====================
+
+    private val _stopFeedback = MutableStateFlow(StopFeedbackState())
+    val stopFeedback: StateFlow<StopFeedbackState> = _stopFeedback.asStateFlow()
+
+    private val _endControlState = MutableStateFlow(EndControlState())
+    val endControlState: StateFlow<EndControlState> = _endControlState.asStateFlow()
+
+    private val abComboArbiter = AbComboArbiter()
+    private var abComboTickJob: Job? = null
+    private var stopSeq = 0L
+    private var stopTimeoutJob: Job? = null
+
+    private var resyncSeq = 0L
+    private var resyncPending = false
+    private var resyncRequestId: String? = null
+    private var resyncTimeoutJob: Job? = null
+
+    private var endControlDisableSeq = 0L
+    private var endControlDisableJob: Job? = null
+    @Volatile
+    private var appForeground = true
+    private var backgroundedForSafety = false
+    private val inputRecenterGate = InputRecenterGate()
+    private var manualDisconnect = false
+
     private var controlStateRequestJob: Job? = null
     private var controlStateRequestSeq = 0L
     @Volatile
@@ -282,9 +332,6 @@ class RobotControlViewModel @Inject constructor(
     private var virtualTurnLeft = false
     private var virtualTurnRight = false
     private var virtualYawX = 0f
-    private var workspaceAPressed = false
-    private var workspaceBPressed = false
-    private var workspaceComboSuppressed = false
 
     private data class ConfirmGateOverrides(
         val minProtocolVersion: Int? = null,
@@ -489,6 +536,7 @@ class RobotControlViewModel @Inject constructor(
         moving: Boolean = _controlMoving.value
     ): ControlWorkspaceInput {
         val state = _uiState.value
+        val stop = _stopFeedback.value
         return ControlWorkspaceInput(
             connected = state.connectionStatus == ConnectionStatus.CONNECTED,
             skillState = controlChannel.skillState.value,
@@ -497,7 +545,12 @@ class RobotControlViewModel @Inject constructor(
             safetyModalVisible = _safetyNotice.value.visible,
             inSession = _confirmState.value.inSession,
             requestPendingLabel = _controlWorkspacePending.value?.label,
+            stopPending = StopSafetyPolicy.isPending(stop),
+            stopUnconfirmed = StopSafetyPolicy.isUnconfirmed(stop),
             protectFailed = state.protectFailed,
+            protectionState = state.protectionState,
+            stateUnknown = state.stateUnknown,
+            stoppedLocked = stop.stoppedLocked || state.controlStopLatched,
             skillLocked = skillActiveBlocked,
             skillBusy = skillBusyBlocked || _skillUiState.value.busy,
             movingInput = moving,
@@ -507,6 +560,11 @@ class RobotControlViewModel @Inject constructor(
 
     private fun currentControlWorkspaceUi(): ControlWorkspaceUi =
         ControlWorkspacePolicy.derive(controlWorkspaceInputNow())
+
+    private fun protectionBlocksEndControl(): Boolean {
+        val ui = _uiState.value
+        return ui.protectFailed || ProtectionStatePolicy.blocksMotion(ui.protectionState)
+    }
 
     private fun controlDriveAllowedNow(): Boolean =
         !isControlWorkspaceRoute() || ControlWorkspacePolicy.canDrive(controlWorkspaceInputNow())
@@ -619,7 +677,13 @@ class RobotControlViewModel @Inject constructor(
             if (confirmed != null) {
                 showUiToast(plan.successToast)
             } else {
-                showUiToast("未收到机器人确认，当前状态以机器人上报为准", warn = true)
+                // Timeout without robot confirmation: never fake the target state;
+                // enter explicit unknown, lock motion/freeze and actively resync.
+                _uiState.update {
+                    it.copy(stateUnknown = StateUnknownPolicy.onRequestTimedOut())
+                }
+                showUiToast("未收到机器人确认，当前状态未知，请重新同步", warn = true)
+                requestRobotStateResync(manual = false)
             }
         }
     }
@@ -697,10 +761,80 @@ class RobotControlViewModel @Inject constructor(
 
     fun onControlWorkspaceStopMotion() {
         if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
-            showUiToast("连接已中断，停止请求无法送达；请使用现场硬件急停或吊绳", warn = true)
+            showUiToast("连接已中断，停止请求无法送达；请立即使用现场硬件急停或吊绳", warn = true)
             return
         }
-        sendIntent(UiIntent.Estop)
+        val current = _stopFeedback.value
+        if (StopSafetyPolicy.isPending(current)) {
+            showUiToast("正在等待机器人停止确认", warn = true)
+            return
+        }
+        requestStopMotion(StopSource.BUTTON)
+    }
+
+    fun onControlWorkspaceResync() {
+        requestRobotStateResync(manual = true)
+    }
+
+    fun onControlWorkspaceEndControl() {
+        val currentBody = currentBodyStatus()
+        val stop = _stopFeedback.value
+        val ui = _uiState.value
+        val event = EndControlEvent.Start(
+            connected = ui.connectionStatus == ConnectionStatus.CONNECTED,
+            inSession = _confirmState.value.inSession,
+            validationFailed = _confirmState.value.failure != null ||
+                _confirmState.value.mode == ConfirmPageMode.VALIDATION_ERROR,
+            bodyState = currentBody.state,
+            stopStage = stop.stage,
+            stopUnconfirmed = StopSafetyPolicy.isUnconfirmed(stop) || stop.unreachable,
+            stateUnknown = ui.stateUnknown,
+            protectFailed = protectionBlocksEndControl()
+        )
+        val transition = EndControlReducer.reduce(_endControlState.value, event)
+        _endControlState.value = transition.state
+        handleEndControlEffects(transition.effects)
+    }
+
+    fun onEndControlHoistConfirm() {
+        val body = currentBodyStatus().state
+        val transition = EndControlReducer.reduce(
+            _endControlState.value,
+            EndControlEvent.HoistConfirmed(body)
+        )
+        _endControlState.value = transition.state
+        handleEndControlEffects(transition.effects)
+    }
+
+    fun onEndControlCancel() {
+        val transition = EndControlReducer.reduce(
+            _endControlState.value,
+            EndControlEvent.Cancel
+        )
+        _endControlState.value = transition.state
+    }
+
+    fun onEndControlDismissBlocked() {
+        if (_endControlState.value.step == EndControlStep.BLOCKED) {
+            _endControlState.value = EndControlState()
+        }
+    }
+
+    fun onControlWorkspaceUnlockStop() {
+        if (!_stopFeedback.value.stoppedLocked && !_uiState.value.controlStopLatched) {
+            if (StopSafetyPolicy.isUnconfirmed(_stopFeedback.value)) {
+                showUiToast("尚未确认停止，请先再次发送停止或重新同步状态", warn = true)
+            }
+            return
+        }
+        releaseEstop()
+    }
+
+    fun onControlWorkspaceExitAfterDisconnect() {
+        // Leaving the local control page does NOT stop or disable the robot.
+        onControlWorkspaceLeft()
+        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
+        showUiToast("已退出本地控制页；这不代表机器人已停止、已失能或已释放控制权", warn = true)
     }
 
     fun onControlJoystickBlocked() {
@@ -709,10 +843,391 @@ class RobotControlViewModel @Inject constructor(
         if (reason != null) showUiToast(reason, warn = true)
     }
 
+    private fun nowUptimeMs(): Long = SystemClock.uptimeMillis()
+
+    private fun cancelAbComboTick() {
+        abComboTickJob?.cancel()
+        abComboTickJob = null
+    }
+
+    private fun resetAbCombo() {
+        abComboArbiter.reset()
+        cancelAbComboTick()
+    }
+
+    private fun scheduleAbComboTick() {
+        abComboTickJob?.cancel()
+        abComboTickJob = null
+        val at = abComboArbiter.nextTriggerAtMs() ?: return
+        abComboTickJob = viewModelScope.launch {
+            val remaining = (at - nowUptimeMs()).coerceAtLeast(0L)
+            if (remaining > 0L) delay(remaining)
+            val events = abComboArbiter.tick(nowUptimeMs())
+            events.forEach { event ->
+                if (event == AbComboEvent.StopTriggered) {
+                    requestStopMotion(StopSource.AB_COMBO)
+                }
+            }
+            if (events.isEmpty() && abComboArbiter.nextTriggerAtMs() != null) {
+                scheduleAbComboTick()
+            }
+        }
+    }
+
+    private fun syncLegacyEstopState(next: StopFeedbackState) {
+        val (stopping, status) = when {
+            next.stage == StopStage.REQUEST_SENT -> true to EstopStatus.SENDING
+            next.stage == StopStage.RECEIVED -> true to EstopStatus.WAITING
+            next.stage == StopStage.CONFIRMED -> true to EstopStatus.CONFIRMED
+            next.stage == StopStage.UNCONFIRMED -> true to EstopStatus.FAILED
+            next.unreachable && next.requestId != null -> true to EstopStatus.FAILED
+            else -> false to EstopStatus.IDLE
+        }
+        _uiState.update { it.copy(isEstopping = stopping, estopStatus = status) }
+    }
+
+    private fun applyStopTransition(next: StopFeedbackState) {
+        val previous = _stopFeedback.value
+        if (next == previous) return
+        _stopFeedback.value = next
+        Log.i(TAG, "stop stage=${next.stage} request=${next.requestId} " +
+            "source=${next.source} unreachable=${next.unreachable} " +
+            "stoppedLocked=${next.stoppedLocked} reason=${next.reason}")
+        syncLegacyEstopState(next)
+        val body = currentBodyStatus().state
+        when {
+            next.stage == StopStage.CONFIRMED && previous.stage != StopStage.CONFIRMED -> {
+                stopTimeoutJob?.cancel()
+                stopTimeoutJob = null
+                if (_endControlState.value.active &&
+                    _endControlState.value.step == EndControlStep.STOPPING
+                ) {
+                    val transition = EndControlReducer.reduce(
+                        _endControlState.value,
+                        EndControlEvent.StopConfirmed(body)
+                    )
+                    _endControlState.value = transition.state
+                    handleEndControlEffects(transition.effects)
+                } else {
+                    showUiToast("机器人已确认停止，操控已锁定")
+                }
+            }
+            next.stage == StopStage.RECEIVED && previous.stage == StopStage.REQUEST_SENT -> {
+                showUiToast("机器人已收到停止请求")
+            }
+            next.stage == StopStage.UNCONFIRMED && previous.stage != StopStage.UNCONFIRMED -> {
+                stopTimeoutJob?.cancel()
+                stopTimeoutJob = null
+                if (_endControlState.value.active &&
+                    _endControlState.value.step == EndControlStep.STOPPING
+                ) {
+                    _endControlState.value = EndControlState(
+                        step = EndControlStep.BLOCKED,
+                        blockReason = EndControlReducer.BLOCK_STOP_UNCONFIRMED
+                    )
+                }
+                showUiToast("未收到停止确认，请立即使用现场硬件急停或吊绳", warn = true)
+            }
+            next.unreachable && !previous.unreachable -> {
+                stopTimeoutJob?.cancel()
+                stopTimeoutJob = null
+                if (_endControlState.value.active) {
+                    _endControlState.value = EndControlState(
+                        step = EndControlStep.BLOCKED,
+                        blockReason = EndControlReducer.BLOCK_STOP_UNCONFIRMED
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startStopTimeout(requestId: String) {
+        stopTimeoutJob?.cancel()
+        stopTimeoutJob = viewModelScope.launch {
+            delay(StopSafetyPolicy.STOP_CONFIRM_TIMEOUT_MS)
+            val current = _stopFeedback.value
+            if (current.requestId == requestId && StopSafetyPolicy.isPending(current)) {
+                val next = StopSafetyReducer.reduce(
+                    current,
+                    StopEvent.TimedOut(requestId, nowUptimeMs())
+                )
+                applyStopTransition(next)
+            }
+        }
+    }
+
+    private fun requestStopMotion(source: StopSource): Boolean {
+        if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
+            val next = StopSafetyReducer.reduce(
+                _stopFeedback.value,
+                StopEvent.Disconnected(nowUptimeMs())
+            )
+            applyStopTransition(next)
+            showUiToast("连接已中断，停止请求无法送达；请立即使用现场硬件急停或吊绳", warn = true)
+            return false
+        }
+        val current = _stopFeedback.value
+        if (StopSafetyPolicy.isPending(current)) {
+            showUiToast("正在等待机器人停止确认", warn = true)
+            return false
+        }
+        // Highest priority: invalidate in-flight state requests/dialogs and
+        // zero all input before sending the stop request.
+        cancelControlStateRequest()
+        _controlWorkspaceDialog.value = null
+        endControlDisableJob?.cancel()
+        endControlDisableJob = null
+        _controlWorkspacePending.value = null
+        val requestId = "stop-${++stopSeq}-${nowUptimeMs()}"
+        Log.w(TAG, "stop requested id=$requestId source=$source")
+        val requested = StopSafetyReducer.reduce(
+            current,
+            StopEvent.Requested(requestId, nowUptimeMs(), source)
+        )
+        _stopFeedback.value = requested
+        syncLegacyEstopState(requested)
+        zeroAllWorkspaceMotionInputs()
+        val sent = controlChannel.requestStop(requestId)
+        if (!sent) {
+            val next = StopSafetyReducer.reduce(
+                requested,
+                StopEvent.Disconnected(nowUptimeMs())
+            )
+            applyStopTransition(next)
+            showUiToast("停止请求发送失败；请立即使用现场硬件急停或吊绳", warn = true)
+            return false
+        }
+        startStopTimeout(requestId)
+        showUiToast("停止请求已发送，正在等待机器人确认")
+        return true
+    }
+
+    private fun requestRobotStateResync(manual: Boolean): Boolean {
+        if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
+            if (manual) {
+                showUiToast("连接已中断，无法重新同步；请立即使用现场硬件急停或吊绳", warn = true)
+            }
+            return false
+        }
+        val requestId = "resync-${++resyncSeq}-${nowUptimeMs()}"
+        Log.i(TAG, "state resync requested id=$requestId manual=$manual")
+        resyncPending = true
+        resyncRequestId = requestId
+        resyncTimeoutJob?.cancel()
+        val sent = controlChannel.requestStateResync(requestId)
+        if (!sent) {
+            resyncPending = false
+            resyncRequestId = null
+            if (manual) showUiToast("状态同步请求发送失败，当前状态仍未确认", warn = true)
+            return false
+        }
+        if (manual) showUiToast("正在重新同步机器人状态")
+        resyncTimeoutJob = viewModelScope.launch {
+            delay(3_000L)
+            if (resyncPending && resyncRequestId == requestId) {
+                resyncPending = false
+                resyncRequestId = null
+                if (manual || _uiState.value.stateUnknown) {
+                    showUiToast("状态读取失败，当前仍无法确认机器人状态", warn = true)
+                }
+            }
+        }
+        return true
+    }
+
+    private fun handleEndControlEffects(effects: List<EndControlEffect>) {
+        Log.i(TAG, "end control step=${_endControlState.value.step} active=${_endControlState.value.active} effects=$effects")
+        effects.forEach { effect ->
+            when (effect) {
+                EndControlEffect.SendStopRequest -> {
+                    requestStopMotion(StopSource.END_CONTROL)
+                }
+                EndControlEffect.ShowHoistConfirm -> Unit
+                EndControlEffect.RequestDisable -> startEndControlDisable()
+                EndControlEffect.RequestResync -> {
+                    _uiState.update { it.copy(stateUnknown = true) }
+                    requestRobotStateResync(manual = false)
+                }
+                EndControlEffect.CompleteSessionEnded -> completeEndControlSession()
+                is EndControlEffect.Blocked -> {
+                    _endControlState.update { it.copy(step = EndControlStep.BLOCKED, blockReason = effect.reason) }
+                    showUiToast(effect.reason, warn = true)
+                }
+            }
+        }
+    }
+
+    private fun completeEndControlSession() {
+        val body = currentBodyStatus()
+        val before = _confirmState.value
+        val decision = EndControlSessionPolicy.decide(before, body.state)
+        if (decision != EndControlDecision.ALLOW) {
+            val reason = EndControlSessionPolicy.message(decision, body)
+            _endControlState.value = EndControlState(
+                step = EndControlStep.BLOCKED,
+                blockReason = reason
+            )
+            showUiToast(reason, warn = true)
+            return
+        }
+        val next = ConfirmFlowReducer.reduce(before, ConfirmFlowEvent.SessionEnded(body.state))
+        _confirmState.value = next
+        stopTimeoutJob?.cancel()
+        stopTimeoutJob = null
+        _stopFeedback.value = StopSafetyReducer.reduce(
+            _stopFeedback.value,
+            StopEvent.LockCleared
+        )
+        syncLegacyEstopState(_stopFeedback.value)
+        _endControlState.value = EndControlState()
+        onControlWorkspaceLeft()
+        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
+        showUiToast("机器人已失能，控制已结束")
+    }
+
+    private fun startEndControlDisable() {
+        val seq = ++endControlDisableSeq
+        endControlDisableJob?.cancel()
+        endControlDisableJob = viewModelScope.launch {
+            cancelControlStateRequest()
+            zeroAllWorkspaceMotionInputs()
+            val stop = _stopFeedback.value
+            if (StopSafetyPolicy.isConfirmed(stop) || stop.stoppedLocked ||
+                _uiState.value.isEstopping
+            ) {
+                val cleared = controlChannel.clearEstop()
+                if (!cleared) {
+                    if (seq != endControlDisableSeq) return@launch
+                    val transition = EndControlReducer.reduce(
+                        _endControlState.value,
+                        EndControlEvent.DisableFailed("解除停止锁存失败，无法确认失能")
+                    )
+                    _endControlState.value = transition.state
+                    handleEndControlEffects(transition.effects)
+                    return@launch
+                }
+                _stopFeedback.value = StopSafetyReducer.reduce(
+                    _stopFeedback.value,
+                    StopEvent.LockCleared
+                )
+                syncLegacyEstopState(_stopFeedback.value)
+            }
+            if (seq != endControlDisableSeq) return@launch
+            val body = currentBodyStatus().state
+            if (body == RobotBodyState.DISABLED) {
+                val transition = EndControlReducer.reduce(
+                    _endControlState.value,
+                    EndControlEvent.DisableConfirmed(body)
+                )
+                _endControlState.value = transition.state
+                handleEndControlEffects(transition.effects)
+                return@launch
+            }
+            if (body == RobotBodyState.UNKNOWN || body == RobotBodyState.STALE) {
+                val transition = EndControlReducer.reduce(
+                    _endControlState.value,
+                    EndControlEvent.DisableTimedOut
+                )
+                _endControlState.value = transition.state
+                handleEndControlEffects(transition.effects)
+                return@launch
+            }
+            val plan = ControlWorkspacePolicy.transitionPlan(body, ControlStep.DISABLED)
+            if (plan == null) {
+                val transition = EndControlReducer.reduce(
+                    _endControlState.value,
+                    EndControlEvent.DisableFailed("当前状态无法发送失能请求")
+                )
+                _endControlState.value = transition.state
+                handleEndControlEffects(transition.effects)
+                return@launch
+            }
+            _controlWorkspacePending.value = ControlPendingRequest(
+                ControlStep.DISABLED,
+                "结束控制 · 失能"
+            )
+            pulseRobotButton(plan.pulseButton)
+            val confirmed = withTimeoutOrNull(plan.timeoutMs) {
+                controlChannel.skillState.first { state ->
+                    state != null && !state.stale && !state.missing &&
+                        ControlWorkspacePolicy.confirmed(state, plan)
+                }
+            }
+            if (seq != endControlDisableSeq) return@launch
+            _controlWorkspacePending.value = null
+            if (confirmed != null) {
+                val transition = EndControlReducer.reduce(
+                    _endControlState.value,
+                    EndControlEvent.DisableConfirmed(RobotBodyState.DISABLED)
+                )
+                _endControlState.value = transition.state
+                handleEndControlEffects(transition.effects)
+            } else {
+                val transition = EndControlReducer.reduce(
+                    _endControlState.value,
+                    EndControlEvent.DisableTimedOut
+                )
+                _endControlState.value = transition.state
+                _uiState.update { it.copy(stateUnknown = true) }
+                handleEndControlEffects(transition.effects)
+            }
+        }
+    }
+
+    private fun handleInputDeviceLost(deviceId: Int) {
+        val id = InputSourceId.Device(deviceId)
+        deviceInputSourceIds.remove(id)
+        val action = ControlInputSafetyPolicy.onLoss(InputLossCause.DEVICE_DISCONNECTED)
+        inputMerger.drop(id)
+        if (action.zeroAllInputs) {
+            inputMerger.reset()
+            virtualTurnLeft = false
+            virtualTurnRight = false
+            virtualYawX = 0f
+            inputMerger.drop(InputSourceId.Virtual)
+            publish()
+            _uiState.update { it.copy(pressedButtons = emptySet()) }
+            if (action.resetAbCombo) resetAbCombo()
+            if (action.requireNeutralBeforeResume) inputRecenterGate.latch()
+            if (_uiState.value.connectionStatus == ConnectionStatus.CONNECTED) {
+                sendZeroControlPacketNow()
+            }
+            Log.w(TAG, "input device lost deviceId=$deviceId: zeroed inputs, recenter required")
+            showUiToast("输入设备已断开，控制输入已归零", warn = true)
+        }
+    }
+
+    private fun zeroInputsForLifecycleLoss(stopSending: Boolean) {
+        clearInjectedInput()
+        inputMerger.reset()
+        virtualTurnLeft = false
+        virtualTurnRight = false
+        virtualYawX = 0f
+        virtualStickActive.clear()
+        controlPulseButtons = emptySet()
+        controlPulseJobs.values.forEach { it.cancel() }
+        controlPulseJobs.clear()
+        resetAbCombo()
+        cancelControlStateRequest()
+        publish()
+        _uiState.update { it.copy(pressedButtons = emptySet()) }
+        if (stopSending) inputRecenterGate.latch()
+        if (_uiState.value.connectionStatus == ConnectionStatus.CONNECTED) {
+            sendZeroControlPacketNow()
+        }
+    }
+
     fun onControlWorkspaceLeft() {
         releaseControlWorkspaceVirtualInputs()
         _controlWorkspaceDialog.value = null
         _controlWorkspaceView.value = ControlCameraView.THIRD
+        endControlDisableSeq++
+        endControlDisableJob?.cancel()
+        endControlDisableJob = null
+        if (_endControlState.value.step != EndControlStep.COMPLETED) {
+            _endControlState.value = EndControlState()
+        }
+        resetAbCombo()
     }
 
     private fun releaseControlWorkspaceVirtualInputs() {
@@ -834,8 +1349,8 @@ class RobotControlViewModel @Inject constructor(
     }
 
     /**
-     * 结束控制会话并保持连接（T-23）的过渡 seam：必须先确认机器人失能（disabled），
-     * 否则拦截并提示原因。完整“停止确认→吊绳确认→失能”流程由后续票实现。
+     * 直接结束控制会话（仅当机器人已确认失能，进入 T-23）；非失能状态走
+     * [onControlWorkspaceEndControl] 的停止确认→吊绳确认→失能完整闭环。
      */
     fun endControlSession(): Boolean {
         val before = _confirmState.value
@@ -1680,7 +2195,6 @@ class RobotControlViewModel @Inject constructor(
     val settingsInputEvents: SharedFlow<RawInput> = _settingsInputEvents.asSharedFlow()
 
     private var settingsModalActive = false
-    private var suppressDeviceUntilRecenter = false
     private var lastRawAxes: AxesState = AxesState.ZERO
     private val deviceInputSourceIds = mutableSetOf<InputSourceId>()
 
@@ -1691,11 +2205,10 @@ class RobotControlViewModel @Inject constructor(
             // 进入设置页立即把设备输入归零，避免残留摇杆/按键继续驱动机器人。
             deviceInputSourceIds.forEach { inputMerger.drop(it) }
             deviceInputSourceIds.clear()
-            suppressDeviceUntilRecenter = false
             publishInput()
         } else {
             // 关闭时摇杆还推着就先屏蔽，等回中后的下一帧再恢复控制。
-            suppressDeviceUntilRecenter = !isAxesNeutral(lastRawAxes)
+            if (!isAxesNeutral(lastRawAxes)) inputRecenterGate.latch()
         }
     }
 
@@ -1960,17 +2473,188 @@ class RobotControlViewModel @Inject constructor(
         override fun confirmEnd(): CommandReply {
             val before = _confirmState.value
             val body = currentBodyStatus()
-            val decision = EndControlSessionPolicy.decide(before, body.state)
-            if (decision != EndControlDecision.ALLOW) {
-                val reason = EndControlSessionPolicy.message(decision, body)
-                showUiToast(reason, warn = true)
-                Log.w(TAG, "confirm end rejected: decision=$decision body=${body.state}")
-                return CommandReply.notReady(reason)
+            val ui = _uiState.value
+            if (ui.connectionStatus != ConnectionStatus.CONNECTED) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_DISCONNECTED)
             }
-            if (!endControlSession()) {
-                return CommandReply.notReady("当前没有进行中的控制会话")
+            if (before.failure != null || before.mode == ConfirmPageMode.VALIDATION_ERROR) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_VALIDATION)
             }
-            return CommandReply.ok("session ended; poll: confirm status")
+            if (!before.inSession) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_NOT_SESSION)
+            }
+            if (body.state == RobotBodyState.UNKNOWN || body.state == RobotBodyState.STALE ||
+                ui.stateUnknown
+            ) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_UNKNOWN)
+            }
+            if (protectionBlocksEndControl()) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_PROTECT_FAILED)
+            }
+            val stop = _stopFeedback.value
+            if (StopSafetyPolicy.isUnconfirmed(stop)) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_STOP_UNCONFIRMED)
+            }
+            if (body.state == RobotBodyState.DISABLED) {
+                if (!endControlSession()) {
+                    return CommandReply.notReady("当前没有进行中的控制会话")
+                }
+                return CommandReply.ok("session ended; poll: confirm status")
+            }
+            onControlWorkspaceEndControl()
+            val state = _endControlState.value
+            if (state.step == EndControlStep.BLOCKED) {
+                return CommandReply.notReady(state.blockReason ?: "无法结束控制")
+            }
+            if (state.step == EndControlStep.COMPLETED) {
+                return CommandReply.ok("session ended; poll: confirm status")
+            }
+            return CommandReply.ok(
+                "end control started step=${state.step.name.lowercase()}; " +
+                    "wait stop confirmation/hoist confirmation; poll: stop status/confirm status"
+            )
+        }
+
+        override fun stopSnapshot(): StopCommandSnapshot {
+            val ui = _uiState.value
+            val stop = _stopFeedback.value
+            return StopCommandSnapshot(
+                connected = ui.connectionStatus == ConnectionStatus.CONNECTED,
+                leaseState = ui.leaseState,
+                bodyState = currentBodyStatus().state,
+                stop = stop,
+                endControl = _endControlState.value,
+                protectionState = ui.protectionState,
+                protectFailed = ui.protectFailed,
+                stateUnknown = ui.stateUnknown,
+                resyncPending = resyncPending,
+                foreground = appForeground,
+                requiresRecenter = inputRecenterGate.requiresRecenter,
+                serverStopLatched = ui.controlStopLatched
+            )
+        }
+
+        override fun stopRequest(): CommandReply {
+            if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                return CommandReply.failed("not connected; stop request cannot be delivered; use hardware e-stop/hoist")
+            }
+            if (StopSafetyPolicy.isPending(_stopFeedback.value)) {
+                return CommandReply.busy("stop request already pending")
+            }
+            val sent = requestStopMotion(StopSource.EXTERNAL)
+            val stage = _stopFeedback.value.stage.name.lowercase()
+            return if (sent) {
+                CommandReply.ok("stop requested request_id=${_stopFeedback.value.requestId ?: "?"} stage=$stage; poll: stop status")
+            } else {
+                CommandReply.failed("stop request failed stage=$stage request_id=${_stopFeedback.value.requestId ?: "?"}")
+            }
+        }
+
+        override fun stopResync(): CommandReply {
+            if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                return CommandReply.notReady("not connected; cannot resync")
+            }
+            val id = "resync-${++resyncSeq}-${nowUptimeMs()}"
+            resyncPending = true
+            resyncRequestId = id
+            resyncTimeoutJob?.cancel()
+            val sent = controlChannel.requestStateResync(id)
+            if (!sent) {
+                resyncPending = false
+                resyncRequestId = null
+                return CommandReply.failed("resync request send failed")
+            }
+            resyncTimeoutJob = viewModelScope.launch {
+                delay(3_000L)
+                if (resyncPending && resyncRequestId == id) {
+                    resyncPending = false
+                    resyncRequestId = null
+                    showUiToast("状态读取失败，当前仍无法确认机器人状态", warn = true)
+                }
+            }
+            return CommandReply.ok("resync requested request_id=$id; poll: stop status")
+        }
+
+        override fun stopClear(): CommandReply {
+            if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                return CommandReply.notReady("not connected; cannot clear stop latch")
+            }
+            if (!_stopFeedback.value.stoppedLocked &&
+                !StopSafetyPolicy.isUnconfirmed(_stopFeedback.value) &&
+                _uiState.value.estopStatus != EstopStatus.CONFIRMED &&
+                !_uiState.value.controlStopLatched
+            ) {
+                return CommandReply.notReady("no latched stop to clear")
+            }
+            releaseEstop()
+            return CommandReply.ok("stop clear requested; poll: stop status")
+        }
+
+        override fun stopEnd(): CommandReply {
+            val before = _confirmState.value
+            val body = currentBodyStatus()
+            val ui = _uiState.value
+            if (ui.connectionStatus != ConnectionStatus.CONNECTED) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_DISCONNECTED)
+            }
+            if (before.failure != null || before.mode == ConfirmPageMode.VALIDATION_ERROR) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_VALIDATION)
+            }
+            if (!before.inSession) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_NOT_SESSION)
+            }
+            if (body.state == RobotBodyState.UNKNOWN || body.state == RobotBodyState.STALE ||
+                ui.stateUnknown
+            ) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_UNKNOWN)
+            }
+            if (protectionBlocksEndControl()) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_PROTECT_FAILED)
+            }
+            val stop = _stopFeedback.value
+            if (StopSafetyPolicy.isUnconfirmed(stop)) {
+                return CommandReply.notReady(EndControlReducer.BLOCK_STOP_UNCONFIRMED)
+            }
+            if (body.state == RobotBodyState.DISABLED) {
+                if (!endControlSession()) {
+                    return CommandReply.notReady("当前没有进行中的控制会话")
+                }
+                return CommandReply.ok("session ended; poll: confirm status")
+            }
+            onControlWorkspaceEndControl()
+            val state = _endControlState.value
+            return if (state.step == EndControlStep.BLOCKED) {
+                CommandReply.notReady(state.blockReason ?: "end control blocked")
+            } else if (state.step == EndControlStep.COMPLETED) {
+                CommandReply.ok("session ended; poll: confirm status")
+            } else {
+                CommandReply.ok("end control step=${state.step.name.lowercase()}; poll: stop status")
+            }
+        }
+
+        override fun stopEndConfirm(): CommandReply {
+            val state = _endControlState.value
+            if (!state.awaitingHoistConfirm) {
+                return CommandReply.notReady("no hoist confirmation pending")
+            }
+            onEndControlHoistConfirm()
+            val next = _endControlState.value
+            return CommandReply.ok("hoist confirmed step=${next.step.name.lowercase()}; poll: stop status")
+        }
+
+        override fun stopAbHold(holdMs: Long): CommandReply {
+            if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
+                return CommandReply.notReady("not connected; A+B stop not delivered")
+            }
+            val deviceId = 99001
+            viewModelScope.launch {
+                handleRawInput(RawInput(deviceId = deviceId, button = GamepadButton.A, isActionDown = true))
+                handleRawInput(RawInput(deviceId = deviceId, button = GamepadButton.B, isActionDown = true))
+                delay(holdMs)
+                handleRawInput(RawInput(deviceId = deviceId, button = GamepadButton.B, isActionDown = false))
+                handleRawInput(RawInput(deviceId = deviceId, button = GamepadButton.A, isActionDown = false))
+            }
+            return CommandReply.ok("A+B injected hold_ms=$holdMs; poll: stop status")
         }
 
         override fun safetySnapshot(): SafetyCommandSnapshot {
@@ -2115,7 +2799,7 @@ class RobotControlViewModel @Inject constructor(
 
     init {
         gamepadInputService.setDeviceChangeListener { deviceId ->
-            dropSource(InputSourceId.Device(deviceId))
+            handleInputDeviceLost(deviceId)
         }
         commandBus.register(liveSession)
     }
@@ -2475,8 +3159,44 @@ class RobotControlViewModel @Inject constructor(
         observeSkillState()
         observeSkillEvents()
         observeTakeover()
+        observeStopReceipts()
         observePairingFlows()
         setupChannelCallbacks()
+    }
+
+    private fun observeStopReceipts() {
+        viewModelScope.launch {
+            controlChannel.stopReceipts.collect { receipt ->
+                val current = _stopFeedback.value
+                Log.i(TAG, "stop receipt stage=${receipt.stage} id=${receipt.requestId} " +
+                    "status=${receipt.status} confirmed=${receipt.confirmed}")
+                if (receipt.requestId != current.requestId) return@collect
+                val now = nowUptimeMs()
+                val next = when (receipt.stage) {
+                    StopReceiptStage.RECEIVED -> StopSafetyReducer.reduce(
+                        current, StopEvent.ServerReceived(receipt.requestId, now)
+                    )
+                    StopReceiptStage.STOPPED -> StopSafetyReducer.reduce(
+                        current,
+                        StopEvent.Confirmed(
+                            requestId = receipt.requestId,
+                            nowMs = now,
+                            softwareStopped = receipt.softwareStopped,
+                            motorState = receipt.motorState,
+                            estopState = receipt.estopState
+                        )
+                    )
+                    StopReceiptStage.FAILED -> StopSafetyReducer.reduce(
+                        current,
+                        StopEvent.Failed(receipt.requestId, now, receipt.reason)
+                    )
+                    StopReceiptStage.CLEARED -> StopSafetyReducer.reduce(
+                        current, StopEvent.LockCleared
+                    )
+                }
+                applyStopTransition(next)
+            }
+        }
     }
 
     /**
@@ -2530,6 +3250,7 @@ class RobotControlViewModel @Inject constructor(
     private fun observeConnectionStatus() {
         viewModelScope.launch {
             controlChannel.connectionStatus.collect { status ->
+                val previous = _uiState.value.connectionStatus
                 if (status == ConnectionStatus.CONNECTED) {
                     connectedSinceElapsed = SystemClock.elapsedRealtime()
                 } else if (status == ConnectionStatus.DISCONNECTED || status == ConnectionStatus.FAILED) {
@@ -2543,6 +3264,35 @@ class RobotControlViewModel @Inject constructor(
                     )
                     _controlWorkspaceDialog.value = null
                     releaseControlWorkspaceVirtualInputs()
+                    endControlDisableSeq++
+                    endControlDisableJob?.cancel()
+                    endControlDisableJob = null
+                    resetAbCombo()
+                    inputMerger.reset()
+                    publish()
+                    _uiState.update { it.copy(pressedButtons = emptySet()) }
+                    resyncPending = false
+                    resyncRequestId = null
+                    resyncTimeoutJob?.cancel()
+                    resyncTimeoutJob = null
+                    val unexpected = previous == ConnectionStatus.CONNECTED && !manualDisconnect
+                    if (unexpected &&
+                        (_confirmState.value.inSession || _sessionState.value.route == AppRoute.CONTROL)
+                    ) {
+                        inputRecenterGate.latch()
+                        val next = StopSafetyReducer.reduce(
+                            _stopFeedback.value,
+                            StopEvent.Disconnected(nowUptimeMs())
+                        )
+                        applyStopTransition(next)
+                        _uiState.update { it.copy(stateUnknown = true) }
+                        if (_endControlState.value.active) {
+                            _endControlState.value = EndControlState(
+                                step = EndControlStep.BLOCKED,
+                                blockReason = EndControlReducer.BLOCK_DISCONNECTED
+                            )
+                        }
+                    }
                     // 只在连接稳定过之后才清零退避，避免“连上就被踢”把间隔钉在 1s。
                     if (connectedSinceElapsed > 0
                         && SystemClock.elapsedRealtime() - connectedSinceElapsed >= STABLE_CONNECTION_MS) {
@@ -2552,13 +3302,29 @@ class RobotControlViewModel @Inject constructor(
                 }
                 _uiState.value = _uiState.value.copy(
                     connectionStatus = status,
-                    connectionError = if (status == com.gamepad.controller.data.model.enums.ConnectionStatus.CONNECTED) {
+                    connectionError = if (status == ConnectionStatus.CONNECTED) {
                         null
                     } else {
                         _uiState.value.connectionError
                     }
                 )
                 if (status == ConnectionStatus.CONNECTED) {
+                    manualDisconnect = false
+                    if (previous != ConnectionStatus.CONNECTED) {
+                        // Reconnected: never resume old movement; keep zero inputs.
+                        // In-flight stop cannot be claimed as confirmed — restore to
+                        // unconfirmed/resync truth.
+                        val restored = StopSafetyReducer.reduce(
+                            _stopFeedback.value,
+                            StopEvent.ConnectionRestored(nowUptimeMs())
+                        )
+                        applyStopTransition(restored)
+                        if (_stopFeedback.value.stage == StopStage.UNCONFIRMED ||
+                            _uiState.value.stateUnknown
+                        ) {
+                            requestRobotStateResync(manual = false)
+                        }
+                    }
                     val ui = _uiState.value
                     _robotBinding.value = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
                         ?: bindingStore.load()
@@ -2641,6 +3407,10 @@ class RobotControlViewModel @Inject constructor(
                     }
                 }
                 val inference = status.inference
+                val fields = status.fieldsList.associate { it.key to it.value }
+                val serverStopLatched = fields["control_stop_latched"]?.let {
+                    it == "1" || it.equals("true", ignoreCase = true)
+                } == true
                 _uiState.update { current ->
                     current.copy(
                         route = status.route,
@@ -2648,7 +3418,8 @@ class RobotControlViewModel @Inject constructor(
                         inferenceReady = status.fieldsList.none {
                             it.key == "inference_ready" && it.value == "false"
                         },
-                        inferenceRestartState = nextRestartState(current.inferenceRestartState, inference)
+                        inferenceRestartState = nextRestartState(current.inferenceRestartState, inference),
+                        controlStopLatched = serverStopLatched
                     )
                 }
             }
@@ -2719,6 +3490,37 @@ class RobotControlViewModel @Inject constructor(
                             stale = stale,
                             confirmingSkill = if (stale) null else it.confirmingSkill
                         )
+                    }
+                }
+                val protection = ProtectionStatePolicy.fromSkillState(state)
+                val fresh = state != null && !state.stale && !state.missing
+                val resyncRequested = resyncPending
+                var synced = false
+                if (resyncPending && fresh) {
+                    resyncPending = false
+                    resyncRequestId = null
+                    resyncTimeoutJob?.cancel()
+                    resyncTimeoutJob = null
+                    synced = true
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        protectionState = protection,
+                        protectFailed = ProtectionStatePolicy.protectFailed(protection),
+                        stateUnknown = StateUnknownPolicy.afterSkillState(
+                            currentUnknown = current.stateUnknown,
+                            resyncPending = resyncRequested,
+                            fresh = fresh,
+                            resyncRequestedForThisState = true
+                        )
+                    )
+                }
+                if (synced && state != null) {
+                    showUiToast("状态已同步 · 当前为「${RobotBodyStateMapper.map(state).label}」态")
+                    if (_endControlState.value.step == EndControlStep.BLOCKED &&
+                        _endControlState.value.blockReason == EndControlReducer.BLOCK_UNKNOWN
+                    ) {
+                        _endControlState.value = EndControlState()
                     }
                 }
             }
@@ -2843,20 +3645,20 @@ class RobotControlViewModel @Inject constructor(
 
     private fun handleRawInput(input: RawInput) {
         if (input.isAxisEvent) lastRawAxes = input.axes
+        // Background/lock: ignore device input entirely and never resume from stale values.
+        if (!appForeground) return
         if (settingsModalActive) {
             _settingsInputEvents.tryEmit(input)
             return
         }
+        if (inputRecenterGate.requiresRecenter && input.isAxisEvent) {
+            // Only motion axes wait for a neutral frame; buttons (including A+B
+            // global stop) stay usable while recentering.
+            if (!inputRecenterGate.acceptAxes(input.axes)) return
+        }
         if (isControlWorkspaceRoute()) {
             handleControlWorkspaceInput(input)
             return
-        }
-        if (suppressDeviceUntilRecenter) {
-            if (input.isAxisEvent && isAxesNeutral(input.axes)) {
-                suppressDeviceUntilRecenter = false
-            } else {
-                return
-            }
         }
         val id = InputSourceId.Device(input.deviceId)
         deviceInputSourceIds.add(id)
@@ -2922,23 +3724,16 @@ class RobotControlViewModel @Inject constructor(
     }
 
     private fun handleControlWorkspaceAb(isA: Boolean, isDown: Boolean) {
-        if (isDown) {
-            if (isA) workspaceAPressed = true else workspaceBPressed = true
-            if (workspaceAPressed && workspaceBPressed) workspaceComboSuppressed = true
-            return
+        val button = if (isA) GamepadButton.A else GamepadButton.B
+        val events = abComboArbiter.onButton(button, isDown, nowUptimeMs())
+        scheduleAbComboTick()
+        events.forEach { event ->
+            when (event) {
+                AbComboEvent.StopTriggered -> requestStopMotion(StopSource.AB_COMBO)
+                AbComboEvent.SingleA -> onControlWorkspacePrimaryAction()
+                AbComboEvent.SingleB -> onControlWorkspaceBackAction()
+            }
         }
-        if (isA) {
-            if (!workspaceAPressed) return
-            workspaceAPressed = false
-        } else {
-            if (!workspaceBPressed) return
-            workspaceBPressed = false
-        }
-        if (workspaceComboSuppressed) {
-            if (!workspaceAPressed && !workspaceBPressed) workspaceComboSuppressed = false
-            return
-        }
-        if (isA) onControlWorkspacePrimaryAction() else onControlWorkspaceBackAction()
     }
 
     /** 合并各输入源，重新发布给控制线程。 */
@@ -3152,6 +3947,7 @@ class RobotControlViewModel @Inject constructor(
 
     fun connectRobot() {
         if (connectJob?.isActive == true || reconnectJob?.isActive == true) return
+        manualDisconnect = false
         connectJob = connectRobotInternal()
     }
 
@@ -3184,6 +3980,26 @@ class RobotControlViewModel @Inject constructor(
             confirmRetryJob = null
             _confirmState.value = ConfirmFlowState()
             _safetyNotice.value = SafetyNoticeState()
+            stopTimeoutJob?.cancel()
+            stopTimeoutJob = null
+            resyncPending = false
+            resyncRequestId = null
+            resyncTimeoutJob?.cancel()
+            resyncTimeoutJob = null
+            _stopFeedback.value = StopSafetyReducer.reduce(
+                _stopFeedback.value,
+                StopEvent.SessionReset
+            )
+            _endControlState.value = EndControlState()
+            _uiState.update {
+                it.copy(
+                    isEstopping = false,
+                    estopStatus = EstopStatus.IDLE,
+                    stateUnknown = false,
+                    protectionState = ProtectionState.NONE,
+                    protectFailed = false
+                )
+            }
         }
         // 先置 CONNECTING：探测可能挂起，期间不能再放第二个 connect 进来。
         _uiState.value = _uiState.value.copy(
@@ -3264,11 +4080,29 @@ class RobotControlViewModel @Inject constructor(
     }
 
     fun disconnectRobot() {
+        manualDisconnect = true
         trustedConnectBusyGate.clear()
         clearInjectedInput()
         cancelControlStateRequest()
         _controlWorkspaceDialog.value = null
         releaseControlWorkspaceVirtualInputs()
+        resetAbCombo()
+        endControlDisableSeq++
+        endControlDisableJob?.cancel()
+        endControlDisableJob = null
+        stopTimeoutJob?.cancel()
+        stopTimeoutJob = null
+        resyncPending = false
+        resyncRequestId = null
+        resyncTimeoutJob?.cancel()
+        resyncTimeoutJob = null
+        inputMerger.reset()
+        publish()
+        _stopFeedback.value = StopSafetyReducer.reduce(
+            _stopFeedback.value,
+            StopEvent.SessionReset
+        )
+        _endControlState.value = EndControlState()
         reconnectJob?.cancel()
         reconnectJob = null
         connectJob?.cancel()
@@ -3284,7 +4118,15 @@ class RobotControlViewModel @Inject constructor(
             dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
         }
         // 探测阶段被取消时通道状态可能还是 DISCONNECTED，同值不会触发订阅。
-        _uiState.value = _uiState.value.copy(connectionStatus = ConnectionStatus.DISCONNECTED)
+        _uiState.value = _uiState.value.copy(
+            connectionStatus = ConnectionStatus.DISCONNECTED,
+            stateUnknown = false,
+            protectionState = ProtectionState.NONE,
+            protectFailed = false,
+            controlStopLatched = false,
+            isEstopping = false,
+            estopStatus = EstopStatus.IDLE
+        )
         viewModelScope.launch {
             controlChannel.disconnect()
         }
@@ -3297,8 +4139,22 @@ class RobotControlViewModel @Inject constructor(
      */
     private fun sendControlPacket() {
         val state = _uiState.value
-        if (state.connectionStatus != ConnectionStatus.CONNECTED) return
-        if (state.isEstopping) return
+        if (!ControlInputSafetyPolicy.shouldSendControl(
+                state.connectionStatus == ConnectionStatus.CONNECTED,
+                appForeground
+            )
+        ) return
+        val stop = _stopFeedback.value
+        // Safety-stop / unknown / protection states: stop transmitting (never keep
+        // driving on stale input); server input timeout then stops forwarding.
+        if (StopSafetyPolicy.isPending(stop) ||
+            StopSafetyPolicy.isUnconfirmed(stop) ||
+            stop.stoppedLocked || stop.unreachable ||
+            state.isEstopping ||
+            state.stateUnknown ||
+            ProtectionStatePolicy.blocksMotion(state.protectionState) ||
+            state.protectFailed
+        ) return
 
         // 路由被手柄接管、技能活动或控制工作台门禁不通过时一律发中性：界面置灰挡不住
         // 实体摇杆/注入，也不能把阻塞期间攒下的输入在恢复瞬间一次性送出去。中性帧同时
@@ -3311,6 +4167,17 @@ class RobotControlViewModel @Inject constructor(
         }
         val pulse = controlPulseButtons
         val snapshot = if (pulse.isEmpty()) base else base.copy(buttons = base.buttons + pulse)
+        dispatchControlPacket(snapshot)
+    }
+
+    /** 后台/锁屏/输入断开时补发一帧真实中性输入（随后停止发送，让服务端超时停转发）。 */
+    private fun sendZeroControlPacketNow() {
+        if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) return
+        if (!controlChannel.hasLease) return
+        dispatchControlPacket(ControlSnapshot())
+    }
+
+    private fun dispatchControlPacket(snapshot: ControlSnapshot) {
         val pressed = snapshot.buttons
         val axes = snapshot.axes
 
@@ -3349,41 +4216,34 @@ class RobotControlViewModel @Inject constructor(
     // ==================== 急停 ====================
 
     private fun triggerEstop() {
-        _uiState.value = _uiState.value.copy(
-            isEstopping = true,
-            estopStatus = EstopStatus.SENDING
-        )
-        viewModelScope.launch {
-            try {
-                _uiState.value = _uiState.value.copy(estopStatus = EstopStatus.WAITING)
-                val confirmed = controlChannel.sendEstop()
-                if (confirmed) {
-                    _uiState.value = _uiState.value.copy(estopStatus = EstopStatus.CONFIRMED)
-                    Log.i(TAG, "!!! ESTOP CONFIRMED by server !!!")
-                } else {
-                    _uiState.value = _uiState.value.copy(estopStatus = EstopStatus.FAILED)
-                    Log.w(TAG, "!!! ESTOP sent but no server confirmation !!!")
-                }
-            } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(estopStatus = EstopStatus.FAILED)
-                Log.e(TAG, "!!! ESTOP FAILED: ${e.message} !!!")
-            }
-        }
-        Log.w(TAG, "!!! ESTOP TRIGGERED !!!")
+        requestStopMotion(StopSource.EXTERNAL)
     }
 
     private fun releaseEstop() {
+        if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
+            showUiToast("连接已中断，无法解除停止；请先确认现场安全", warn = true)
+            return
+        }
         viewModelScope.launch {
-            if (controlChannel.clearEstop()) {
-                _uiState.value = _uiState.value.copy(
-                    isEstopping = false,
-                    estopStatus = EstopStatus.IDLE,
-                    connectionError = null
+            _uiState.update { it.copy(estopStatus = EstopStatus.WAITING) }
+            val cleared = controlChannel.clearEstop()
+            if (cleared) {
+                _stopFeedback.value = StopSafetyReducer.reduce(
+                    _stopFeedback.value,
+                    StopEvent.LockCleared
                 )
+                syncLegacyEstopState(_stopFeedback.value)
+                _uiState.update { it.copy(connectionError = null, controlStopLatched = false) }
+                showUiToast("已解除停止锁存，正在重新同步状态")
+                requestRobotStateResync(manual = false)
             } else {
-                _uiState.value = _uiState.value.copy(
-                    connectionError = "解除急停失败，请重新连接"
-                )
+                _uiState.update {
+                    it.copy(
+                        estopStatus = EstopStatus.FAILED,
+                        connectionError = "解除停止失败，停止锁存仍保持"
+                    )
+                }
+                showUiToast("解除停止失败，停止锁存仍保持；请重新同步或重新连接", warn = true)
             }
         }
     }
@@ -3391,10 +4251,25 @@ class RobotControlViewModel @Inject constructor(
     // ==================== 生命周期 ====================
 
     fun onPause() {
-        // 不再自动触发急停
+        if (!appForeground) return
+        appForeground = false
+        backgroundedForSafety = true
+        Log.i(TAG, "lifecycle pause: zero inputs and stop sending control")
+        // 切后台/锁屏立即归零：补一帧真实中性输入后停止发送控制帧，服务端
+        // 输入超时后停止向推理节点转发；回前台不自动恢复运动。
+        zeroInputsForLifecycleLoss(stopSending = true)
+        cancelAbComboTick()
     }
 
     fun onResume() {
+        appForeground = true
+        if (backgroundedForSafety) {
+            backgroundedForSafety = false
+            inputRecenterGate.latch()
+        }
+        Log.i(TAG, "lifecycle resume: zero inputs, require neutral recenter")
+        // 回前台/解锁后必须回到中性输入才允许重新操控，绝不自动恢复运动。
+        _uiState.update { it.copy(pressedButtons = emptySet()) }
         gamepadInputService.startListening()
         _uiState.value = _uiState.value.withScreenTimeout()
     }
@@ -3403,6 +4278,10 @@ class RobotControlViewModel @Inject constructor(
         super.onCleared()
         confirmRetryJob?.cancel()
         uiToastJob?.cancel()
+        stopTimeoutJob?.cancel()
+        resyncTimeoutJob?.cancel()
+        endControlDisableJob?.cancel()
+        cancelAbComboTick()
         commandBus.unregister(liveSession)
         clearInjectedInput()
         controlSendJob?.cancel()

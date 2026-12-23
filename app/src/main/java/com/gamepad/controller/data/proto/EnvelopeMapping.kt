@@ -18,6 +18,7 @@ import roboparty.v1.Commands.ButtonState
 import roboparty.v1.Commands.ControlFrame
 import roboparty.v1.Commands.Joystick
 import roboparty.v1.Commands.PolicyCommand
+import roboparty.v1.Commands.StateSyncRequest
 import roboparty.v1.Common.Header
 import roboparty.v1.EnvelopeOuterClass.Envelope
 import roboparty.v1.Skill.SkillAbortRequest
@@ -87,6 +88,11 @@ object EnvelopeMapping {
             .setControl(frame.build())
             .build()
     }
+
+    fun stateSyncEnvelope(requestId: String): Envelope =
+        Envelope.newBuilder()
+            .setStateSync(StateSyncRequest.newBuilder().setRequestId(requestId).build())
+            .build()
 
     fun stopEnvelope(status: String, requestId: String): Envelope =
         Envelope.newBuilder()

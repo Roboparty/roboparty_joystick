@@ -44,6 +44,13 @@ message SkillState {
   string active_policy = 11;
   // Policy names loaded by the current deploy policy catalog (empty when unknown).
   repeated string available_policies = 12;
+  // True when rp_server has never received a robot status snapshot (the
+  // values in this message are then placeholders and must not be treated as
+  // valid robot state). stale=true is set while the snapshot is expired.
+  bool missing = 13;
+  // Robot error-protection fallback state derived from real robot events /
+  // status: "", "protecting", "disabled", "protect_failed" or "unknown".
+  string protect_state = 14;
 }
 
 message SkillExecuteRequest {

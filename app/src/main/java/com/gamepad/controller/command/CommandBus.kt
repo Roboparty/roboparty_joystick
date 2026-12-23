@@ -54,6 +54,15 @@ interface LiveSession {
     /** 首次安全须知：与界面共用 SafetyNoticeState + 按机器人/版本持久化。 */
     fun safetySnapshot(): SafetyCommandSnapshot?
     fun safetyReset(): CommandReply
+
+    /** 停止四阶段/报错保护/结束控制/重新同步（与界面共享同一状态机）。 */
+    fun stopSnapshot(): StopCommandSnapshot?
+    fun stopRequest(): CommandReply
+    fun stopResync(): CommandReply
+    fun stopClear(): CommandReply
+    fun stopEnd(): CommandReply
+    fun stopEndConfirm(): CommandReply
+    fun stopAbHold(holdMs: Long): CommandReply
 }
 
 /**
