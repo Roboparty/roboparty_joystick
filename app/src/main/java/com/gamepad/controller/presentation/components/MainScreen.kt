@@ -75,6 +75,7 @@ import roboparty.v1.Status.NoticeSeverity
 fun MainScreen(viewModel: RobotControlViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     val skillUiState by viewModel.skillUiState.collectAsState()
+    val skillState by viewModel.skillState.collectAsState()
     val motorsEnabled by viewModel.motorsEnabled.collectAsState()
     // 技能活动（播放中/完成保持末帧）与请求等待期间锁定普通操控；急停/停止入口不受影响。
     val controlsEnabled = !uiState.appBlocked && !skillUiState.locked && !skillUiState.busy
@@ -204,15 +205,21 @@ fun MainScreen(viewModel: RobotControlViewModel) {
                         )
                     }
 
-                    // 推理状态
-                    InferenceCard(
-                        inference = uiState.inference,
-                        restartState = uiState.inferenceRestartState,
-                        motorsEnabled = motorsEnabled,
-                        inferenceReady = uiState.inferenceReady,
-                        onRestart = { viewModel.sendIntent(UiIntent.RestartInference) },
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
+                    // 推理进程状态卡与机器人本体状态独立展示，可同时出现（如推理运行中 + 机器人失能）
+                    Row(
+                        modifier = Modifier.padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        InferenceCard(
+                            inference = uiState.inference,
+                            restartState = uiState.inferenceRestartState,
+                            motorsEnabled = motorsEnabled,
+                            inferenceReady = uiState.inferenceReady,
+                            onRestart = { viewModel.sendIntent(UiIntent.RestartInference) }
+                        )
+                        RobotBodyStatusCard(state = skillState)
+                    }
 
                     // 机器人 Lottie — 填满剩余空间；设置面板打开时暂停动画，避免和滚动动画抢帧
                     RobotViewer(
@@ -341,11 +348,10 @@ fun MainScreen(viewModel: RobotControlViewModel) {
             if (showSkillLibrary) {
                 val features by viewModel.serverFeatures.collectAsState()
                 val catalog by viewModel.skillCatalog.collectAsState()
-                val state by viewModel.skillState.collectAsState()
 
                 SkillLibraryPanel(
                     catalog = catalog,
-                    state = state,
+                    state = skillState,
                     skillUi = skillUiState,
                     supported = SkillCatalogMapper.supportsSkillDirect(features),
                     onBack = { showSkillLibrary = false },
