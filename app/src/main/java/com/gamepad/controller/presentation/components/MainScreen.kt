@@ -125,6 +125,8 @@ fun MainScreen(
     val stopFeedback by viewModel.stopFeedback.collectAsState()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsState()
     val debugBatterySoc by viewModel.debugBatterySoc.collectAsState()
+    val developerUiState by viewModel.developerUiStateFlow.collectAsState()
+    val pairingPage by viewModel.pairingPage.collectAsState()
 
     // 隐藏负载测试页：默认不展示，广播 loadtest start 后才覆盖正常壳层。
     if (loadTestState.visible) {
@@ -607,7 +609,14 @@ fun MainScreen(
                 onEvent = homeEvent,
                 modifier = Modifier.fillMaxSize()
             )
-            AppRoute.SETTINGS -> RpNavPaneRoute(
+            AppRoute.SETTINGS -> if (pairingPage.isFlowVisible) {
+                PairingFlowRoute(
+                    viewModel = viewModel,
+                    metrics = metrics,
+                    stage = robotStage,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else RpNavPaneRoute(
                 home = homeUi,
                 session = session,
                 globalStatus = globalStatus,
@@ -637,6 +646,18 @@ fun MainScreen(
                     },
                     onOpenRobotInfo = { showDeviceDetail = true },
                     onToast = { message, warning -> viewModel.showSettingsToast(message, warning) },
+                    developerModeEnabled = developerUiState.enabled,
+                    developerState = developerUiState,
+                    onAboutVersionTap = viewModel::onAboutVersionTap,
+                    onAboutVersionLeft = viewModel::onAboutVersionLeft,
+                    onSetDeveloperMode = viewModel::setDeveloperModeEnabled,
+                    onSetShowVirtualDebug = viewModel::setShowVirtualDebug,
+                    onAddVirtualRobot = viewModel::addVirtualRobot,
+                    onRenameVirtualRobot = viewModel::renameVirtualRobot,
+                    onRemoveVirtualRobot = viewModel::removeVirtualRobot,
+                    onClearVirtualRobots = viewModel::clearVirtualRobots,
+                    onRefreshVirtualPrompt = viewModel::refreshVirtualPrompt,
+                    onStartVirtualPairing = viewModel::startVirtualPairing,
                     settingsInputEvents = viewModel.settingsInputEvents,
                     onEstop = { viewModel.sendIntent(UiIntent.Estop) },
                     externalOverlayOpen = showDeviceDetail,

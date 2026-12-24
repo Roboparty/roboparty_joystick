@@ -13,7 +13,8 @@ enum class PairingPageMode { IDLE, CHECKING, COLOR, CODE, OCCUPIED }
 data class PairingTarget(
     val displayName: String,
     val host: String,
-    val port: Int
+    val port: Int,
+    val virtual: Boolean = false
 )
 
 data class PairingOccupiedInfo(

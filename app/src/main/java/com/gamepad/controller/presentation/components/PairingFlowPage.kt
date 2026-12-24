@@ -168,6 +168,7 @@ private fun PairingTimerEffect(page: PairingPageState, viewModel: RobotControlVi
     val deadline = page.activeDeadlineMs
     val busy = page.activeBusy
     LaunchedEffect(deadline, busy, page.mode) {
+        if (page.target?.virtual == true) return@LaunchedEffect
         if (deadline == null || busy) return@LaunchedEffect
         val remaining = deadline - viewModel.pairingNowMs()
         if (remaining > 0) delay(remaining + 30L)
@@ -201,6 +202,7 @@ private fun PairingHeaderRing(
     nowMs: Long,
     metrics: RpLayoutMetrics
 ): (@Composable () -> Unit)? {
+    if (page.target?.virtual == true) return null
     val deadline = page.activeDeadlineMs ?: return null
     val ttl = page.activeSessionTtl ?: return null
     val countdown = PairingCountdowns.from(deadline, ttl * 1000L, nowMs) ?: return null
@@ -393,14 +395,16 @@ private fun ColorPairingPage(
                     verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.55f).dp)
                 ) {
                     Text(
-                        text = "请按机器人胸前的闪灯顺序选择颜色",
+                        text = if (target?.virtual == true) "请按开发者页显示的灯色序列选择颜色"
+                        else "请按机器人胸前的闪灯顺序选择颜色",
                         color = RpColors.TextPrimary,
                         fontSize = (metrics.baseSp + 3f * metrics.scale).sp,
                         fontWeight = FontWeight.SemiBold,
                         lineHeight = ((metrics.baseSp + 3f) * 1.25f).sp
                     )
                     Text(
-                        text = "请查看胸前配对指示灯，勿与电量或告警灯混淆",
+                        text = if (target?.virtual == true) "虚拟机器人配对提示只在 设置 → 开发者 页显示"
+                        else "请查看胸前配对指示灯，勿与电量或告警灯混淆",
                         color = RpColors.TextSecondary,
                         fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
                         lineHeight = ((metrics.smallSp + 1f) * 1.35f).sp
@@ -632,7 +636,7 @@ private fun CodePairingPage(
                         )
                         RpStageNote(
                             label = "配对码位置",
-                            value = "机器人服务日志",
+                            value = if (target?.virtual == true) "设置 → 开发者页" else "机器人服务日志",
                             metrics = metrics,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -692,14 +696,16 @@ private fun CodePairingPage(
                     verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.6f).dp)
                 ) {
                     Text(
-                        text = "请输入机器人显示的 6 位配对码",
+                        text = if (target?.virtual == true) "请输入开发者页显示的虚拟 6 位配对码"
+                        else "请输入机器人显示的 6 位配对码",
                         color = RpColors.TextPrimary,
                         fontSize = (metrics.baseSp + 3f * metrics.scale).sp,
                         fontWeight = FontWeight.SemiBold,
                         lineHeight = ((metrics.baseSp + 3f) * 1.25f).sp
                     )
                     Text(
-                        text = "配对码打印在机器人服务日志中；连续输错 6 次将封禁 2 小时。",
+                        text = if (target?.virtual == true) "配对提示只在 设置 → 开发者 页显示；请记下后在此填写。"
+                        else "配对码打印在机器人服务日志中；连续输错 6 次将封禁 2 小时。",
                         color = RpColors.TextSecondary,
                         fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
                         lineHeight = ((metrics.smallSp + 1f) * 1.35f).sp

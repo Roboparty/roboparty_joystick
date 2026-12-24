@@ -44,13 +44,17 @@ import com.gamepad.controller.data.network.WifiScanOutcome
 import com.gamepad.controller.data.network.WifiStatusFormatter
 import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.service.OtaManager
+import com.gamepad.controller.data.service.RoutedControlChannel
 import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.data.service.WssControlChannel
+import com.gamepad.controller.data.settings.DeveloperModeStore
 import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.settings.HapticsSettingStore
 import com.gamepad.controller.data.settings.SafetyAcknowledgementStore
 import com.gamepad.controller.data.settings.SavedApPasswordStore
 import com.gamepad.controller.data.settings.SystemScreenTimeout
+import com.gamepad.controller.data.virtual.VirtualRobotManager
+import com.gamepad.controller.data.virtual.VirtualTargets
 import com.gamepad.controller.domain.model.AboutState
 import com.gamepad.controller.domain.model.AppOverlay
 import com.gamepad.controller.domain.model.AppRoute
@@ -78,6 +82,9 @@ import com.gamepad.controller.domain.model.ControlWorkspacePolicy
 import com.gamepad.controller.domain.model.ControlWorkspaceUi
 import com.gamepad.controller.domain.model.DeviceDiscoveryReducer
 import com.gamepad.controller.domain.model.DeviceDropdownKind
+import com.gamepad.controller.domain.model.DeveloperTapResult
+import com.gamepad.controller.domain.model.DeveloperUiState
+import com.gamepad.controller.domain.model.DeveloperUnlockGesture
 import com.gamepad.controller.domain.model.DeviceInfoInput
 import com.gamepad.controller.domain.model.DeviceSafetySnapshot
 import com.gamepad.controller.domain.model.DeviceSwitchDecision
@@ -108,6 +115,7 @@ import com.gamepad.controller.domain.model.SafetyNoticeState
 import com.gamepad.controller.domain.model.toSafetyCancelInput
 import com.gamepad.controller.domain.model.RobotGateException
 import com.gamepad.controller.domain.model.SessionDirection
+import com.gamepad.controller.domain.model.SettingsGroup
 import com.gamepad.controller.domain.model.RobotValidationGate
 import com.gamepad.controller.domain.model.SpeedSyncState
 import com.gamepad.controller.domain.model.DiscoveryEffect
@@ -167,6 +175,8 @@ import com.gamepad.controller.domain.model.TelemetryState
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.domain.model.UiState
+import com.gamepad.controller.domain.model.VirtualRobotDebugUi
+import com.gamepad.controller.domain.model.VirtualRobotUiItem
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.domain.service.StopReceipt
 import com.gamepad.controller.domain.service.StopReceiptStage
@@ -202,6 +212,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.flow.update
@@ -242,7 +253,9 @@ class RobotControlViewModel @Inject constructor(
     private val pairingUseCase: PairingUseCase,
     private val pairingSessionCoordinator: PairingSessionCoordinator,
     private val hapticsSettingStore: HapticsSettingStore,
-    private val hapticsController: HapticsController
+    private val hapticsController: HapticsController,
+    private val virtualRobots: VirtualRobotManager,
+    private val developerModeStore: DeveloperModeStore
 ) : ViewModel() {
 
     companion object {
@@ -277,11 +290,35 @@ class RobotControlViewModel @Inject constructor(
     // ==================== T-03/T-03x/T-03s/T-23 确认页 / 门禁 ====================
 
     private val bindingStore = RobotBindingStore(appContext)
-    private val _robotBinding = MutableStateFlow<RobotBindingStore.Binding?>(bindingStore.load())
+    private val _robotBinding = MutableStateFlow<RobotBindingStore.Binding?>(loadVisibleActiveBinding())
     val robotBinding: StateFlow<RobotBindingStore.Binding?> = _robotBinding.asStateFlow()
-    private val _bindings = MutableStateFlow(bindingStore.loadAll())
+    private val _bindings = MutableStateFlow(loadVisibleBindings())
     val bindings: StateFlow<List<RobotBindingStore.Binding>> = _bindings.asStateFlow()
     val robotIdentity: StateFlow<DeviceIdentity?> = controlChannel.identity
+
+    // ==================== 开发者模式 / 虚拟机器人 ====================
+
+    private val developerGesture = DeveloperUnlockGesture()
+    private val _developerUiState = MutableStateFlow(DeveloperUiState())
+    val developerUiStateFlow: StateFlow<DeveloperUiState> = _developerUiState.asStateFlow()
+    val developerModeEnabled: StateFlow<Boolean> = developerModeStore.enabledFlow
+    val showVirtualDebug: StateFlow<Boolean> = developerModeStore.showVirtualDebugFlow
+    private var virtualPairingActive = false
+    private var virtualPairingReturnHost: String? = null
+    private var virtualPairingReturnPort: Int? = null
+
+    private fun loadVisibleBindings(): List<RobotBindingStore.Binding> =
+        bindingStore.loadAll().filter {
+            developerModeStore.enabled || it.virtualId.isBlank()
+        }
+
+    private fun loadVisibleActiveBinding(): RobotBindingStore.Binding? {
+        val visible = loadVisibleBindings()
+        if (visible.isEmpty()) return null
+        val activeKey = bindingStore.load()?.let { RobotBindingStore.bindingKey(it) }
+        return visible.firstOrNull { RobotBindingStore.bindingKey(it) == activeKey }
+            ?: visible.first()
+    }
 
     // ==================== 我的设备 / 信任设备管理 ====================
 
@@ -322,6 +359,287 @@ class RobotControlViewModel @Inject constructor(
         hapticsSettingStore.enabled = enabled
         _hapticsEnabled.value = enabled
         showUiToast(if (enabled) "已开启振动提示" else "已关闭振动提示")
+    }
+
+    // ==================== 开发者模式 / 虚拟机器人操作 ====================
+
+    fun onAboutVersionTap() {
+        val result = developerGesture.registerTap(
+            nowMs = SystemClock.uptimeMillis(),
+            alreadyUnlocked = developerModeStore.enabled
+        )
+        when (result) {
+            DeveloperTapResult.AlreadyUnlocked ->
+                showUiToast("开发者模式已开启")
+            DeveloperTapResult.Unlocked -> {
+                developerModeStore.enabled = true
+                showUiToast("开发者模式已开启")
+            }
+            is DeveloperTapResult.Progress -> if (result.showHint) {
+                showUiToast("再点击 ${result.remaining} 次进入开发者模式")
+            }
+        }
+    }
+
+    fun onAboutVersionLeft() {
+        developerGesture.reset()
+    }
+
+    fun setDeveloperModeEnabled(enabled: Boolean) {
+        developerModeStore.enabled = enabled
+    }
+
+    fun setShowVirtualDebug(enabled: Boolean) {
+        developerModeStore.showVirtualDebug = enabled
+    }
+
+    fun addVirtualRobot(name: String): Boolean {
+        return try {
+            val profile = virtualRobots.add(name.trim())
+            showUiToast("已添加 ${VirtualTargets.displayName(profile.name)}")
+            recomputeDeveloperUiState()
+            true
+        } catch (e: IllegalArgumentException) {
+            showUiToast(e.message ?: "名称无效", warn = true)
+            false
+        }
+    }
+
+    fun renameVirtualRobot(id: String, name: String): Boolean {
+        return try {
+            val profile = virtualRobots.rename(id, name) ?: run {
+                showUiToast("虚拟机器人不存在", warn = true)
+                return false
+            }
+            val displayName = VirtualTargets.displayName(profile.name)
+            bindingStore.loadAll()
+                .filter { it.virtualId == id || it.host == VirtualTargets.host(id) }
+                .forEach { binding ->
+                    bindingStore.updateAbout(
+                        ref = RobotBindingStore.bindingKey(binding),
+                        hostname = displayName,
+                        model = profile.model
+                    )
+                }
+            refreshBindings()
+            if (VirtualTargets.isVirtualHost(_uiState.value.serverHost)) refreshAbout()
+            recomputeDeveloperUiState()
+            true
+        } catch (e: IllegalArgumentException) {
+            showUiToast(e.message ?: "名称无效", warn = true)
+            false
+        }
+    }
+
+    fun removeVirtualRobot(id: String) {
+        val profile = virtualRobots.get(id) ?: return
+        val host = VirtualTargets.host(profile.id)
+        val currentHost = _uiState.value.serverHost
+        if (currentHost == host) disconnectRobot()
+        bindingStore.loadAll()
+            .filter { it.virtualId == id || it.host == host }
+            .forEach { bindingStore.remove(RobotBindingStore.bindingKey(it)) }
+        virtualRobots.remove(id)
+        if (VirtualTargets.isVirtualHost(currentHost)) switchEndpointsOffVirtual()
+        refreshBindings()
+        recomputeDeveloperUiState()
+        showUiToast("已删除 ${VirtualTargets.displayName(profile.name)}")
+    }
+
+    fun clearVirtualRobots() {
+        val removed = virtualRobots.all()
+        if (removed.isEmpty()) return
+        val hosts = removed.map { VirtualTargets.host(it.id) }.toSet()
+        val currentHost = _uiState.value.serverHost
+        if (VirtualTargets.isVirtualHost(currentHost) && currentHost in hosts) {
+            disconnectRobot()
+        }
+        bindingStore.removeVirtualBindings()
+        virtualRobots.clear()
+        if (VirtualTargets.isVirtualHost(currentHost)) switchEndpointsOffVirtual()
+        refreshBindings()
+        recomputeDeveloperUiState()
+        showUiToast("已清除全部虚拟机器人")
+    }
+
+    fun refreshVirtualPrompt(id: String) {
+        val profile = virtualRobots.refreshPrompt(id) ?: run {
+            showUiToast("虚拟机器人不存在", warn = true)
+            return
+        }
+        showUiToast(
+            if (profile.pairingMethod == "code") "已刷新虚拟配对码"
+            else "已刷新虚拟灯色序列"
+        )
+        recomputeDeveloperUiState()
+    }
+
+    fun startVirtualPairing(id: String) {
+        val profile = virtualRobots.get(id) ?: run {
+            showUiToast("虚拟机器人不存在", warn = true)
+            return
+        }
+        val ui = _uiState.value
+        if (ui.connectionStatus == ConnectionStatus.CONNECTED ||
+            ui.connectionStatus == ConnectionStatus.CONNECTING ||
+            reconnecting.get()
+        ) {
+            showUiToast("请先结束控制并断开当前机器人", warn = true)
+            return
+        }
+        if (_pairingPage.value.isFlowVisible) return
+        val host = VirtualTargets.host(id)
+        val port = VirtualTargets.DEFAULT_PORT
+        virtualPairingReturnHost = endpoints.serverHost
+        virtualPairingReturnPort = endpoints.serverPort
+        virtualPairingActive = true
+        endpoints.setServerHost(host)
+        endpoints.setServerPort(port)
+        _uiState.update { it.copy(serverHost = host, serverPort = port) }
+        val target = PairingTarget(
+            displayName = VirtualTargets.displayName(profile.name),
+            host = host,
+            port = port,
+            virtual = true
+        )
+        if (profile.pairingMethod == "code") {
+            launchCodePairing(target, colorSupported = true, notice = null)
+        } else {
+            launchColorPairing(target, colorSupported = true, notice = null)
+        }
+    }
+
+    private fun switchEndpointsOffVirtual() {
+        val real = bindingStore.loadAll().firstOrNull { it.virtualId.isBlank() }
+        if (real != null) {
+            val selected = pairingUseCase.selectBinding(RobotBindingStore.bindingKey(real)) ?: real
+            endpoints.setServerHost(selected.host)
+            endpoints.setServerPort(selected.port)
+        } else {
+            endpoints.setServerHost(null)
+            endpoints.setServerPort(null)
+        }
+        _uiState.update {
+            it.copy(
+                serverHost = endpoints.serverHost,
+                serverPort = endpoints.serverPort,
+                connectionError = null
+            )
+        }
+        _aboutState.value = AboutState(appVersion = currentAppVersion())
+        _robotBinding.value = loadVisibleActiveBinding()
+    }
+
+    private fun restoreVirtualPairingEndpoints() {
+        val host = virtualPairingReturnHost
+        val port = virtualPairingReturnPort
+        virtualPairingReturnHost = null
+        virtualPairingReturnPort = null
+        if (host != null) endpoints.setServerHost(host)
+        if (port != null) endpoints.setServerPort(port)
+        _uiState.update {
+            it.copy(
+                serverHost = endpoints.serverHost,
+                serverPort = endpoints.serverPort,
+                connectionError = null
+            )
+        }
+        refreshBindings()
+    }
+
+    private fun finishVirtualPairingReturn() {
+        virtualPairingActive = false
+        restoreVirtualPairingEndpoints()
+        _sessionState.update { state ->
+            val base = if (state.route == AppRoute.SETTINGS) state
+            else AppSessionReducer.reduce(state, AppSessionEvent.OpenRoute(AppRoute.SETTINGS), null)
+            AppSessionReducer.reduce(
+                base,
+                AppSessionEvent.SettingsTabChanged(SettingsGroup.DEVELOPER.storageKey),
+                null
+            )
+        }
+        recomputeDeveloperUiState()
+    }
+
+    private fun handleDeveloperModeChanged(enabled: Boolean) {
+        if (!enabled) {
+            developerGesture.reset()
+            val host = _uiState.value.serverHost
+            if (VirtualTargets.isVirtualHost(host)) {
+                disconnectRobot()
+                switchEndpointsOffVirtual()
+            }
+            refreshBindings()
+        } else {
+            refreshBindings()
+        }
+        recomputeDeveloperUiState()
+    }
+
+    private fun observeDeveloperState() {
+        viewModelScope.launch {
+            developerModeStore.enabledFlow.drop(1).collect { handleDeveloperModeChanged(it) }
+        }
+        viewModelScope.launch {
+            developerModeStore.showVirtualDebugFlow.collect { recomputeDeveloperUiState() }
+        }
+        viewModelScope.launch {
+            virtualRobots.profiles.collect { recomputeDeveloperUiState() }
+        }
+        viewModelScope.launch {
+            virtualRobots.debugStates.collect { recomputeDeveloperUiState() }
+        }
+        viewModelScope.launch {
+            _bindings.collect { recomputeDeveloperUiState() }
+        }
+        viewModelScope.launch {
+            _uiState.collect { recomputeDeveloperUiState() }
+        }
+        recomputeDeveloperUiState()
+    }
+
+    private fun recomputeDeveloperUiState() {
+        val enabled = developerModeStore.enabled
+        val showDebug = developerModeStore.showVirtualDebug
+        val bindings = _bindings.value
+        val ui = _uiState.value
+        val connected = ui.connectionStatus == ConnectionStatus.CONNECTED
+        val robots = virtualRobots.all().map { profile ->
+            val host = VirtualTargets.host(profile.id)
+            val paired = bindings.any { it.virtualId == profile.id || it.host == host }
+            val connectedHere = connected && ui.serverHost == host
+            val debug = if (showDebug) {
+                val state = virtualRobots.debug(profile.id)
+                VirtualRobotDebugUi(
+                    connected = state.connected,
+                    lease = state.lease,
+                    bodyState = state.bodyState,
+                    lastInput = state.lastInput,
+                    frameCount = state.frameCount,
+                    lastStopReceipt = state.lastStopReceipt
+                )
+            } else {
+                null
+            }
+            VirtualRobotUiItem(
+                id = profile.id,
+                name = profile.name,
+                displayName = VirtualTargets.displayName(profile.name),
+                model = profile.model,
+                paired = paired,
+                connected = connectedHere,
+                pairingMethod = profile.pairingMethod,
+                pairingCode = profile.pairingCode,
+                pairingColors = profile.pairingColors,
+                debug = debug
+            )
+        }
+        _developerUiState.value = DeveloperUiState(
+            enabled = enabled,
+            showVirtualDebug = showDebug,
+            robots = robots
+        )
     }
 
     private fun currentTerminalType(): TerminalType {
@@ -475,6 +793,9 @@ class RobotControlViewModel @Inject constructor(
         if (_sessionState.value.route == AppRoute.CONFIRM) {
             onConfirmBack()
             return
+        }
+        if (_pairingPage.value.isFlowVisible && _sessionState.value.route != AppRoute.DISCOVER) {
+            if (handlePairingBack()) return
         }
         if (_sessionState.value.route == AppRoute.DISCOVER) {
             if (handlePairingBack()) return
@@ -1528,7 +1849,7 @@ class RobotControlViewModel @Inject constructor(
             port = ui.serverPort,
             serial = identity?.serial.orEmpty()
         )
-        _bindings.value = bindingStore.loadAll()
+        _bindings.value = loadVisibleBindings()
         _robotBinding.value = marked ?: bindingStore.bindingFor(ui.serverHost, ui.serverPort)
         val route = _sessionState.value.route
         val failure = runConnectionValidation(connected = true, navigate = false)
@@ -1556,7 +1877,7 @@ class RobotControlViewModel @Inject constructor(
                 publicAbout = about.publicAbout,
                 identity = controlChannel.identity.value,
                 binding = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
-                    ?: bindingStore.load(),
+                    ?: loadVisibleActiveBinding(),
                 host = ui.serverHost,
                 port = ui.serverPort,
                 connectionMode = about.connectionMode,
@@ -1572,9 +1893,12 @@ class RobotControlViewModel @Inject constructor(
 
     /** 从本机绑定存储重新读取列表（配对/命令/连接后同步 UI）。 */
     fun refreshBindings() {
-        _bindings.value = bindingStore.loadAll()
+        _bindings.value = loadVisibleBindings()
         val ui = _uiState.value
-        _robotBinding.value = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
+        _robotBinding.value = _bindings.value.firstOrNull {
+            it.host == ui.serverHost && it.port == ui.serverPort
+        } ?: loadVisibleActiveBinding()
+        recomputeDeveloperUiState()
     }
 
     private fun currentBindingKey(): String? {
@@ -1587,9 +1911,11 @@ class RobotControlViewModel @Inject constructor(
     private fun findBindingByKey(key: String): RobotBindingStore.Binding? {
         val trimmed = key.trim()
         if (trimmed.isEmpty()) return null
-        return bindingStore.loadAll().firstOrNull { RobotBindingStore.bindingKey(it) == trimmed }
-            ?: bindingStore.find(trimmed)
-            ?: pairingUseCase.findBinding(trimmed)
+        val visible = loadVisibleBindings()
+        return visible.firstOrNull { RobotBindingStore.bindingKey(it) == trimmed }
+            ?: visible.firstOrNull {
+                it.serial == trimmed || it.host == trimmed || "${it.host}:${it.port}" == trimmed
+            }
     }
 
     private fun currentDeviceSafetySnapshot(): DeviceSafetySnapshot {
@@ -2163,7 +2489,7 @@ class RobotControlViewModel @Inject constructor(
             val trusted = pairingUseCase.probeTrustedBinding(reachableHost, port)
             if (trusted != null) {
                 pairingUseCase.activateBinding(trusted, reachableHost, port)
-                _bindings.value = bindingStore.loadAll()
+                _bindings.value = loadVisibleBindings()
                 _robotBinding.value = bindingStore.bindingFor(reachableHost, port) ?: trusted
                 endpoints.setServerHost(reachableHost)
                 endpoints.setServerPort(port)
@@ -2440,10 +2766,14 @@ class RobotControlViewModel @Inject constructor(
             else -> Unit
         }
         _pairingPage.value = PairingPageState()
+        virtualPairingActive = false
+        virtualPairingReturnHost = null
+        virtualPairingReturnPort = null
         endpoints.setServerHost(target.host)
         endpoints.setServerPort(target.port)
-        _bindings.value = bindingStore.loadAll()
-        _robotBinding.value = bindingStore.bindingFor(target.host, target.port) ?: bindingStore.load()
+        _bindings.value = loadVisibleBindings()
+        _robotBinding.value = bindingStore.bindingFor(target.host, target.port)
+            ?: loadVisibleActiveBinding()
         _uiState.update {
             it.copy(
                 serverHost = target.host,
@@ -2461,8 +2791,16 @@ class RobotControlViewModel @Inject constructor(
 
     private fun returnPairingToDiscovery() {
         val page = _pairingPage.value
+        val virtualTarget = page.target?.virtual == true || virtualPairingActive
         pairingEntryJob?.cancel()
         pairingEntryJob = null
+        fun finishReturn() {
+            if (virtualTarget) {
+                finishVirtualPairingReturn()
+            } else {
+                restoreDiscoveryList()
+            }
+        }
         when (page.mode) {
             PairingPageMode.COLOR -> {
                 if (colorPairingFlow.state.value.busy) return
@@ -2481,8 +2819,10 @@ class RobotControlViewModel @Inject constructor(
                             code = codePairingFlow.state.value
                         )
                     }
-                    restoreDiscoveryList()
-                    if (wasActive && result.message.isNotBlank()) showPairingNotice(result.message)
+                    finishReturn()
+                    if (!virtualTarget && wasActive && result.message.isNotBlank()) {
+                        showPairingNotice(result.message)
+                    }
                 }
             }
             PairingPageMode.CODE -> {
@@ -2502,13 +2842,15 @@ class RobotControlViewModel @Inject constructor(
                             code = codePairingFlow.state.value
                         )
                     }
-                    restoreDiscoveryList()
-                    if (wasActive && result.message.isNotBlank()) showPairingNotice(result.message)
+                    finishReturn()
+                    if (!virtualTarget && wasActive && result.message.isNotBlank()) {
+                        showPairingNotice(result.message)
+                    }
                 }
             }
             else -> {
                 _pairingPage.value = PairingPageState()
-                restoreDiscoveryList()
+                finishReturn()
             }
         }
     }
@@ -2670,6 +3012,8 @@ class RobotControlViewModel @Inject constructor(
                 serverHost = endpoints.serverHost,
                 serverPort = endpoints.serverPort
             ).withScreenTimeout()
+            refreshBindings()
+            recomputeDeveloperUiState()
         }
 
         override fun connect(host: String?, port: Int?): CommandReply {
@@ -3502,7 +3846,7 @@ class RobotControlViewModel @Inject constructor(
 
     // ==================== 关于设备 ====================
 
-    private val aboutClient = RobotAboutClient()
+    private val aboutClient = RobotAboutClient(virtualRobots = virtualRobots)
     private val _aboutState = MutableStateFlow(AboutState(appVersion = currentAppVersion()))
     val aboutState: StateFlow<AboutState> = _aboutState.asStateFlow()
     private var aboutJob: Job? = null
@@ -3530,13 +3874,17 @@ class RobotControlViewModel @Inject constructor(
             val connected = state.connectionStatus == ConnectionStatus.CONNECTED
             val gateway = gatewayLookup.currentGatewayHost()
             val connectionMode = if (connected) {
-                if (!gateway.isNullOrBlank() && gateway == host) "WiFi 热点直连" else "WiFi 局域网"
+                when {
+                    VirtualTargets.isVirtualHost(host) -> virtualRobots.connectionModeLabel()
+                    !gateway.isNullOrBlank() && gateway == host -> "WiFi 热点直连"
+                    else -> "WiFi 局域网"
+                }
             } else {
                 state.connectionStatus.displayName
             }
             val token = controlChannel.token.value
             val binding = bindingStore.bindingFor(host, port)
-            _robotBinding.value = binding ?: bindingStore.load()
+            _robotBinding.value = binding ?: loadVisibleActiveBinding()
             val pin = binding?.tlsSpkiSha256.orEmpty()
             var full: FullAbout? = null
             var publicInfo: PublicAbout? = null
@@ -3587,8 +3935,8 @@ class RobotControlViewModel @Inject constructor(
                     model = full.identity.model.takeIf { it.isNotBlank() } ?: publicInfo?.model,
                     firmwareVersion = full.firmwareVersion
                 )
-                _bindings.value = bindingStore.loadAll()
-                _robotBinding.value = bindingStore.bindingFor(host, port) ?: bindingStore.load()
+                _bindings.value = loadVisibleBindings()
+                _robotBinding.value = bindingStore.bindingFor(host, port) ?: loadVisibleActiveBinding()
             }
         }
     }
@@ -3667,6 +4015,7 @@ class RobotControlViewModel @Inject constructor(
         observeTakeover()
         observeStopReceipts()
         observePairingFlows()
+        observeDeveloperState()
         setupChannelCallbacks()
     }
 
@@ -3725,7 +4074,11 @@ class RobotControlViewModel @Inject constructor(
         }
 
         // 设置 WSS 通道回调
-        (controlChannel as? WssControlChannel)?.let { wss ->
+        val realChannel = when (controlChannel) {
+            is RoutedControlChannel -> controlChannel.realChannel
+            else -> controlChannel
+        }
+        (realChannel as? WssControlChannel)?.let { wss ->
             wss.onBatteryDataReceived = batteryCallback
             wss.onImuDataReceived = imuCallback
             wss.onMotorDataReceived = motorCallback
@@ -3836,8 +4189,9 @@ class RobotControlViewModel @Inject constructor(
                         }
                     }
                     val ui = _uiState.value
-                    _robotBinding.value = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
-                        ?: bindingStore.load()
+                    _robotBinding.value = _bindings.value.firstOrNull {
+                        it.host == ui.serverHost && it.port == ui.serverPort
+                    } ?: loadVisibleActiveBinding()
                     refreshAbout()
                     handleTrustedConnectBusyState()
                 }

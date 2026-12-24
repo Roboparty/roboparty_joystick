@@ -6,11 +6,12 @@ package com.gamepad.controller.domain.model
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** 设置中心三个分组（HTML SETTINGS 页）。 */
+/** 设置中心分组；开发者模式解锁后额外显示隐藏的开发者分组。 */
 enum class SettingsGroup(val storageKey: String, val label: String) {
     MOTION("motion", "运动设置"),
     CONTROLLER("controller", "手柄设置"),
-    ABOUT("about", "关于应用");
+    ABOUT("about", "关于应用"),
+    DEVELOPER("developer", "开发者");
 
     companion object {
         fun fromKey(raw: String?): SettingsGroup? {
@@ -109,23 +110,47 @@ object SettingsCenterPolicy {
     const val ABOUT_APP_NAME = "RP1-App"
     const val ABOUT_APPLICABLE_MODEL = "RP1.3 系列人形机器人"
 
-    /** 设置中心始终显示三组；平板也可外接手柄，不再按终端类型隐藏手柄设置。 */
-    fun visibleGroups(@Suppress("UNUSED_PARAMETER") terminal: TerminalType): List<SettingsGroup> =
-        listOf(SettingsGroup.MOTION, SettingsGroup.CONTROLLER, SettingsGroup.ABOUT)
+    /** 设置中心默认三组；开发者模式解锁后增加隐藏的「开发者」分组。 */
+    fun visibleGroups(
+        @Suppress("UNUSED_PARAMETER") terminal: TerminalType,
+        developerModeEnabled: Boolean = false
+    ): List<SettingsGroup> = buildList {
+        add(SettingsGroup.MOTION)
+        add(SettingsGroup.CONTROLLER)
+        add(SettingsGroup.ABOUT)
+        if (developerModeEnabled) add(SettingsGroup.DEVELOPER)
+    }
 
     fun supportsHaptics(@Suppress("UNUSED_PARAMETER") terminal: TerminalType): Boolean = true
 
     fun enforceTerminal(group: SettingsGroup, @Suppress("UNUSED_PARAMETER") terminal: TerminalType): SettingsGroup =
         group
 
-    fun resolveInitialGroup(tab: String?, terminal: TerminalType): SettingsGroup =
-        enforceTerminal(SettingsGroup.fromKey(tab) ?: SettingsGroup.MOTION, terminal)
+    fun resolveInitialGroup(
+        tab: String?,
+        terminal: TerminalType,
+        developerModeEnabled: Boolean = false
+    ): SettingsGroup {
+        val requested = SettingsGroup.fromKey(tab) ?: SettingsGroup.MOTION
+        val group = enforceTerminal(requested, terminal)
+        return if (group in visibleGroups(terminal, developerModeEnabled)) group else SettingsGroup.MOTION
+    }
 
-    fun initialState(tab: String?, terminal: TerminalType): SettingsCenterState =
-        SettingsCenterState(group = resolveInitialGroup(tab, terminal))
+    fun initialState(
+        tab: String?,
+        terminal: TerminalType,
+        developerModeEnabled: Boolean = false
+    ): SettingsCenterState =
+        SettingsCenterState(group = resolveInitialGroup(tab, terminal, developerModeEnabled))
 
-    fun groupIndex(group: SettingsGroup, terminal: TerminalType): Int =
-        visibleGroups(terminal).indexOf(enforceTerminal(group, terminal)).coerceAtLeast(0)
+    fun groupIndex(
+        group: SettingsGroup,
+        terminal: TerminalType,
+        developerModeEnabled: Boolean = false
+    ): Int =
+        visibleGroups(terminal, developerModeEnabled)
+            .indexOf(enforceTerminal(group, terminal))
+            .coerceAtLeast(0)
 
     fun canModifySpeed(availability: SpeedUiAvailability): Boolean =
         availability.connected &&
@@ -234,18 +259,19 @@ object SettingsCenterReducer {
         state: SettingsCenterState,
         event: SettingsCenterEvent,
         terminal: TerminalType,
-        availability: SpeedUiAvailability
+        availability: SpeedUiAvailability,
+        developerModeEnabled: Boolean = false
     ): SettingsCenterTransition = when (event) {
         is SettingsCenterEvent.SelectGroup -> {
             val group = SettingsCenterPolicy.enforceTerminal(event.group, terminal)
-            if (group in SettingsCenterPolicy.visibleGroups(terminal)) {
+            if (group in SettingsCenterPolicy.visibleGroups(terminal, developerModeEnabled)) {
                 SettingsCenterTransition(state.copy(group = group, highSpeedWarningTenths = null))
             } else {
                 SettingsCenterTransition(state)
             }
         }
         is SettingsCenterEvent.SelectGroupIndex -> {
-            val groups = SettingsCenterPolicy.visibleGroups(terminal)
+            val groups = SettingsCenterPolicy.visibleGroups(terminal, developerModeEnabled)
             val group = groups.getOrNull(event.index) ?: state.group
             SettingsCenterTransition(
                 state.copy(
@@ -255,13 +281,18 @@ object SettingsCenterReducer {
             )
         }
         is SettingsCenterEvent.MoveGroup -> {
-            val groups = SettingsCenterPolicy.visibleGroups(terminal)
+            val groups = SettingsCenterPolicy.visibleGroups(terminal, developerModeEnabled)
             val index = groups.indexOf(state.group).coerceAtLeast(0)
             val next = groups[(index + event.delta).coerceIn(0, groups.lastIndex)]
             SettingsCenterTransition(state.copy(group = next, highSpeedWarningTenths = null))
         }
         is SettingsCenterEvent.TerminalChanged -> {
-            val group = SettingsCenterPolicy.enforceTerminal(state.group, event.terminal)
+            val enforced = SettingsCenterPolicy.enforceTerminal(state.group, event.terminal)
+            val group = if (enforced in SettingsCenterPolicy.visibleGroups(event.terminal, developerModeEnabled)) {
+                enforced
+            } else {
+                SettingsGroup.MOTION
+            }
             SettingsCenterTransition(
                 state.copy(
                     group = group,
