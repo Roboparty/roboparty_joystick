@@ -20,9 +20,14 @@ import com.gamepad.controller.data.network.WifiConnector
 import com.gamepad.controller.data.network.WifiDisconnectOutcome
 import com.gamepad.controller.data.network.WifiScanOutcome
 import com.gamepad.controller.data.network.WifiStatusSnapshot
+import com.gamepad.controller.data.settings.DeveloperModeStore
 import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.data.settings.SystemScreenTimeout
+import com.gamepad.controller.data.virtual.VirtualRobotManager
+import com.gamepad.controller.data.virtual.VirtualRobotProfile
+import com.gamepad.controller.data.virtual.VirtualTargets
+import com.gamepad.controller.data.virtual.VirtualRobotDebugState
 import com.gamepad.controller.domain.model.DiscoveryUiState
 import com.gamepad.controller.domain.model.OtaState
 import com.gamepad.controller.domain.service.ControlChannel
@@ -53,7 +58,9 @@ class CommandExecutor @Inject constructor(
     private val pairingCoordinator: PairingSessionCoordinator,
     private val wifiConnector: WifiConnector,
     private val loadTest: LoadTestController,
-    private val appScope: CoroutineScope
+    private val appScope: CoroutineScope,
+    private val virtualRobots: VirtualRobotManager,
+    private val developerModeStore: DeveloperModeStore
 ) {
 
     private val bindingStore = RobotBindingStore(context)
@@ -120,6 +127,134 @@ class CommandExecutor @Inject constructor(
             override fun status(): WifiStatusSnapshot = wifiConnector.status()
 
             override fun disconnect(): WifiDisconnectOutcome = wifiConnector.disconnect()
+        }
+    )
+
+    private val developerCommands = DeveloperCommandHandler(
+        backend = object : DeveloperCommandBackend {
+            private fun toRow(profile: VirtualRobotProfile): VirtualRobotRow {
+                val host = VirtualTargets.host(profile.id)
+                val paired = bindingStore.loadAll().any {
+                    it.virtualId == profile.id || it.host == host
+                }
+                return VirtualRobotRow(
+                    id = profile.id,
+                    name = profile.name,
+                    model = profile.model,
+                    paired = paired,
+                    method = profile.pairingMethod,
+                    code = profile.pairingCode,
+                    colors = profile.pairingColors
+                )
+            }
+
+            private fun switchOffVirtualEndpoints(forgottenHost: String? = null) {
+                if (!VirtualTargets.isVirtualHost(endpoints.serverHost)) return
+                if (forgottenHost != null && endpoints.serverHost != forgottenHost) return
+                val real = bindingStore.loadAll().firstOrNull { it.virtualId.isBlank() }
+                if (real != null) {
+                    pairing.selectBinding(RobotBindingStore.bindingKey(real))
+                } else {
+                    endpoints.setServerHost(null)
+                    endpoints.setServerPort(null)
+                }
+            }
+
+            override fun devEnabled(): Boolean = developerModeStore.enabled
+
+            override fun showVirtualDebug(): Boolean = developerModeStore.showVirtualDebug
+
+            override fun setDevEnabled(enabled: Boolean) {
+                developerModeStore.enabled = enabled
+                if (!enabled && bus.session() == null && VirtualTargets.isVirtualHost(endpoints.serverHost)) {
+                    switchOffVirtualEndpoints()
+                }
+            }
+
+            override fun setShowVirtualDebug(enabled: Boolean) {
+                developerModeStore.showVirtualDebug = enabled
+            }
+
+            override fun rows(): List<VirtualRobotRow> = virtualRobots.all().map(::toRow)
+
+            override fun add(name: String): VirtualRobotRow = toRow(virtualRobots.add(name))
+
+            override fun rename(id: String, name: String): VirtualRobotRow? {
+                val profile = virtualRobots.rename(id, name) ?: return null
+                val displayName = VirtualTargets.displayName(profile.name)
+                bindingStore.loadAll()
+                    .filter { it.virtualId == profile.id || it.host == VirtualTargets.host(profile.id) }
+                    .forEach {
+                        bindingStore.updateAbout(
+                            ref = RobotBindingStore.bindingKey(it),
+                            hostname = displayName,
+                            model = profile.model
+                        )
+                    }
+                return toRow(profile)
+            }
+
+            override fun remove(id: String): Boolean {
+                virtualRobots.get(id) ?: return false
+                val host = VirtualTargets.host(id)
+                if (endpoints.serverHost == host) {
+                    bus.session()?.disconnect()
+                }
+                bindingStore.loadAll()
+                    .filter { it.virtualId == id || it.host == host }
+                    .forEach { bindingStore.remove(RobotBindingStore.bindingKey(it)) }
+                val removed = virtualRobots.remove(id)
+                if (endpoints.serverHost == host) switchOffVirtualEndpoints(host)
+                return removed
+            }
+
+            override fun clear(): Int {
+                val removed = virtualRobots.all()
+                if (removed.isEmpty()) return 0
+                val hosts = removed.map { VirtualTargets.host(it.id) }.toSet()
+                if (endpoints.serverHost in hosts) {
+                    bus.session()?.disconnect()
+                }
+                bindingStore.removeVirtualBindings()
+                virtualRobots.clear()
+                if (endpoints.serverHost in hosts) switchOffVirtualEndpoints()
+                return removed.size
+            }
+
+            override fun select(id: String): Boolean? {
+                virtualRobots.get(id) ?: return null
+                if (channel.isConnected.value) {
+                    throw CommandNotReady("已连接机器人；先 disconnect 再 virtual select <id>")
+                }
+                val host = VirtualTargets.host(id)
+                val port = VirtualTargets.DEFAULT_PORT
+                val binding = bindingStore.loadAll().firstOrNull {
+                    it.virtualId == id || it.host == host
+                }
+                if (binding != null) {
+                    bindingStore.select(RobotBindingStore.bindingKey(binding))
+                }
+                endpoints.setServerHost(host)
+                endpoints.setServerPort(port)
+                return binding != null
+            }
+
+            override fun refreshPrompt(id: String): VirtualRobotRow? =
+                virtualRobots.refreshPrompt(id)?.let(::toRow)
+
+            override fun currentRobot(): VirtualRobotRow? {
+                val id = VirtualTargets.idFromHost(endpoints.serverHost) ?: return null
+                return virtualRobots.get(id)?.let(::toRow)
+            }
+
+            override fun debug(robotId: String): VirtualRobotDebugState? {
+                if (virtualRobots.get(robotId) == null) return null
+                return virtualRobots.debug(robotId)
+            }
+
+            override fun onChanged() {
+                notifySession()
+            }
         }
     )
 
@@ -342,7 +477,7 @@ class CommandExecutor @Inject constructor(
     // ==================== 命令表 ====================
 
     private fun specs(): List<CommandSpec> =
-        pairingCommands.specs() + wifiCommands.specs() + discoveryCommands.specs() +
+        developerCommands.specs() + pairingCommands.specs() + wifiCommands.specs() + discoveryCommands.specs() +
             confirmCommands.specs() + hapticsCommands.specs() + batteryCommands.specs() +
             safetyCommands.specs() + stopCommands.specs() + diagnosticCommands.specs() +
             otaCommands.specs() + voiceCommands.specs() + volumeCommands.specs() +
