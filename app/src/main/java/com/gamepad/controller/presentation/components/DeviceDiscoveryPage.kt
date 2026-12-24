@@ -506,6 +506,10 @@ private fun DeviceApCard(
                 Spacer(Modifier.width((metrics.smallSp * 0.5f).dp))
                 RpSignalBars(bars = device.signalBars, metrics = metrics)
             }
+            if (device.paired) {
+                Spacer(Modifier.width((metrics.smallSp * 0.45f).dp))
+                RpTag(text = "历史已配对", metrics = metrics)
+            }
             Spacer(Modifier.weight(1f))
             if (connecting) {
                 CircularProgressIndicator(

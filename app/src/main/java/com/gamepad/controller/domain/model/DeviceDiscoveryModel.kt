@@ -23,7 +23,9 @@ data class DiscoveredAp(
     val level: Int,
     val security: String,
     val remembered: Boolean = false,
-    val virtualId: String? = null
+    val virtualId: String? = null,
+    /** 本机已有该机器人的信任绑定（T-02 显示「历史已配对」，连接时跳过配对）。 */
+    val paired: Boolean = false
 ) {
     val isVirtual: Boolean get() = virtualId != null
 
@@ -54,7 +56,8 @@ data class DiscoveredAp(
 /** 开发者模式下注入搜索列表的虚拟机器人候选（不来自 Wi-Fi 扫描）。 */
 data class VirtualRobotCandidate(
     val id: String,
-    val name: String
+    val name: String,
+    val paired: Boolean = false
 )
 
 enum class DiscoveryScreen { LIST, AP_PASSWORD }
@@ -171,6 +174,10 @@ sealed interface DiscoveryEffect {
         val robotId: String,
         val displayName: String
     ) : DiscoveryEffect
+    data class LaunchVirtualConnect(
+        val robotId: String,
+        val displayName: String
+    ) : DiscoveryEffect
     data object FocusPassword : DiscoveryEffect
     data object ProceedAfterLinkEstablished : DiscoveryEffect
 }
@@ -270,7 +277,8 @@ object DeviceDiscoveryReducer {
                 level = 0,
                 security = "",
                 remembered = false,
-                virtualId = candidate.id
+                virtualId = candidate.id,
+                paired = candidate.paired
             )
         }
 
@@ -448,23 +456,7 @@ object DeviceDiscoveryReducer {
         }
         val virtualId = device.virtualId
         if (virtualId != null) {
-            // 无论是否已配对，虚拟项都进入现有配对页，由开发者页提示完成校验。
-            return DiscoveryTransition(
-                state.copy(
-                    screen = DiscoveryScreen.LIST,
-                    expandedSsid = key,
-                    selectedLink = DiscoveryLink.AP,
-                    connectingSsid = null,
-                    connectErrorSsid = null,
-                    connectError = null
-                ),
-                listOf(
-                    DiscoveryEffect.LaunchVirtualPairing(
-                        robotId = virtualId,
-                        displayName = device.ssid
-                    )
-                )
-            )
+            return virtualConnectTransition(state, device, virtualId)
         }
         val saved = savedPassword?.takeIf { it.isNotBlank() }
         if (saved != null) {
@@ -508,22 +500,7 @@ object DeviceDiscoveryReducer {
         }
         val virtualId = device.virtualId
         if (virtualId != null) {
-            return DiscoveryTransition(
-                state.copy(
-                    screen = DiscoveryScreen.LIST,
-                    expandedSsid = key,
-                    selectedLink = DiscoveryLink.AP,
-                    connectingSsid = null,
-                    connectErrorSsid = null,
-                    connectError = null
-                ),
-                listOf(
-                    DiscoveryEffect.LaunchVirtualPairing(
-                        robotId = virtualId,
-                        displayName = device.ssid
-                    )
-                )
-            )
+            return virtualConnectTransition(state, device, virtualId)
         }
         val saved = savedPassword?.takeIf { it.isNotBlank() }
         if (saved != null) {
@@ -545,6 +522,31 @@ object DeviceDiscoveryReducer {
             )
         }
         return DiscoveryTransition(openPasswordPage(state, key))
+    }
+
+    /** 已配对虚拟项直接连接；未配对才进入配对页（对齐原型 trusted 分支）。 */
+    private fun virtualConnectTransition(
+        state: DiscoveryUiState,
+        device: DiscoveredAp,
+        virtualId: String
+    ): DiscoveryTransition {
+        val key = device.key
+        val effect = if (device.paired) {
+            DiscoveryEffect.LaunchVirtualConnect(robotId = virtualId, displayName = device.ssid)
+        } else {
+            DiscoveryEffect.LaunchVirtualPairing(robotId = virtualId, displayName = device.ssid)
+        }
+        return DiscoveryTransition(
+            state.copy(
+                screen = DiscoveryScreen.LIST,
+                expandedSsid = key,
+                selectedLink = DiscoveryLink.AP,
+                connectingSsid = null,
+                connectErrorSsid = null,
+                connectError = null
+            ),
+            listOf(effect)
+        )
     }
 
     private fun openPasswordPage(state: DiscoveryUiState, ssid: String): DiscoveryUiState =

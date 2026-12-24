@@ -69,6 +69,7 @@ object DiscoveryStatusFormatter {
                 append(" key=").append(WifiStatusFormatter.quote(device.key))
                 append(" signal=").append(WifiStatusFormatter.quote(device.signalLabel))
                 append(" remembered=0")
+                append(" paired=").append(if (device.paired) 1 else 0)
                 append(" links=virtual")
             } else {
                 append(" kind=wifi_hotspot")
@@ -119,7 +120,7 @@ class DiscoveryCommandHandler(
         CommandSpec(
             listOf("discover", "connect"),
             "discover connect <ssid> [--password <password>] [--remember 0|1]",
-            "连接候选热点；虚拟项直接进入现有配对页（虚拟项不接受 --password；异步）"
+            "连接候选热点；虚拟项已配对则直接连接，未配对进入现有配对页（虚拟项不接受 --password；异步）"
         ) { discoveryConnect(it) },
         CommandSpec(
             listOf("discover", "password"),

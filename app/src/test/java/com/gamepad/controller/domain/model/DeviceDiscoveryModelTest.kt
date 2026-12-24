@@ -477,7 +477,7 @@ class DeviceDiscoveryModelTest {
     }
 
     @Test
-    fun virtualDeviceAlwaysLaunchesPairingPageWithoutPasswordStep() {
+    fun virtualDeviceSkipsPairingWhenPairedOtherwiseLaunchesPairingPage() {
         val base = reduce(
             DiscoveryUiState(),
             DiscoveryEvent.Reset(
@@ -488,6 +488,7 @@ class DeviceDiscoveryModelTest {
         val clicked = reduce(base, DiscoveryEvent.CardClick("虚拟 · 客厅")).state
         assertEquals("virtual://1", clicked.expandedSsid)
         assertEquals("虚拟 · 客厅", clicked.selectedDevice?.ssid)
+        assertFalse(clicked.selectedDevice!!.paired)
 
         val byKey = reduce(
             clicked,
@@ -516,6 +517,41 @@ class DeviceDiscoveryModelTest {
         assertEquals(DiscoveryCopy.CONNECTED_BLOCKED, blocked.state.connectError)
         assertEquals("virtual://1", blocked.state.connectErrorSsid)
         assertNull(blocked.state.connectingSsid)
+
+        val pairedBase = reduce(
+            DiscoveryUiState(),
+            DiscoveryEvent.Reset(
+                apSupported = true,
+                virtualRobots = listOf(VirtualRobotCandidate("1", "客厅", paired = true))
+            )
+        ).state
+        val pairedDevice = pairedBase.devices.single()
+        assertTrue(pairedDevice.paired)
+        val pairedClick = reduce(pairedBase, DiscoveryEvent.CardClick("virtual://1")).state
+        val connected = reduce(
+            pairedClick,
+            DiscoveryEvent.ConnectClick("virtual://1", savedPassword = null, robotConnected = false)
+        )
+        assertEquals(
+            listOf(DiscoveryEffect.LaunchVirtualConnect("1", "虚拟 · 客厅")),
+            connected.effects
+        )
+        val retried = reduce(
+            pairedClick.copy(connectErrorSsid = "virtual://1", connectError = "error"),
+            DiscoveryEvent.RetryConnect(savedPassword = null, robotConnected = false)
+        )
+        assertEquals(
+            listOf(DiscoveryEffect.LaunchVirtualConnect("1", "虚拟 · 客厅")),
+            retried.effects
+        )
+
+        val updated = reduce(
+            pairedBase,
+            DiscoveryEvent.VirtualCandidatesChanged(
+                listOf(VirtualRobotCandidate("1", "客厅", paired = false))
+            )
+        ).state
+        assertFalse(updated.devices.single().paired)
     }
 
     @Test

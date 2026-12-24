@@ -316,7 +316,13 @@ class RobotControlViewModel @Inject constructor(
 
     private fun currentVirtualCandidates(): List<VirtualRobotCandidate> =
         if (!developerModeStore.enabled) emptyList()
-        else virtualRobots.all().map { VirtualRobotCandidate(it.id, it.name) }
+        else virtualRobots.all().map { profile ->
+            val host = VirtualTargets.host(profile.id)
+            val paired = bindingStore.loadAll().any {
+                it.virtualId == profile.id || it.host == host
+            }
+            VirtualRobotCandidate(profile.id, profile.name, paired)
+        }
 
     /** 开发者页增删改名/开关变化时同步 T-02 搜索列表里的虚拟项（不依赖 Wi-Fi 扫描）。 */
     private fun syncVirtualDiscovery() {
@@ -498,6 +504,54 @@ class RobotControlViewModel @Inject constructor(
         return startVirtualPairingInternal(id, fromDiscovery = true)
     }
 
+    /** T-02 点已配对虚拟项：复用本机绑定直接连接，不再进入配对页。 */
+    private fun startVirtualConnectFromDiscovery(id: String): Boolean {
+        val profile = virtualRobots.get(id) ?: run {
+            showUiToast("虚拟机器人不存在", warn = true)
+            return false
+        }
+        val ui = _uiState.value
+        if (ui.connectionStatus == ConnectionStatus.CONNECTED ||
+            ui.connectionStatus == ConnectionStatus.CONNECTING ||
+            reconnecting.get()
+        ) {
+            showUiToast("请先结束控制并断开当前机器人", warn = true)
+            return false
+        }
+        if (_pairingPage.value.isFlowVisible) return false
+        val host = VirtualTargets.host(id)
+        val port = VirtualTargets.DEFAULT_PORT
+        val binding = bindingStore.loadAll().firstOrNull {
+            it.virtualId == id || it.host == host
+        } ?: return startVirtualPairingInternal(id, fromDiscovery = true)
+        val selected = pairingUseCase.activateBinding(binding, host, port) ?: run {
+            showUiToast("未找到已配对机器人记录", warn = true)
+            return false
+        }
+        _aboutState.value = AboutState(appVersion = currentAppVersion())
+        _uiState.update {
+            it.copy(
+                serverHost = host,
+                serverPort = port,
+                connectionStatus = ConnectionStatus.CONNECTING,
+                connectionError = null
+            )
+        }
+        _pairingPage.value = PairingPageState()
+        refreshBindings()
+        _robotBinding.value = selected
+        val target = PairingTarget(
+            displayName = VirtualTargets.displayName(profile.name),
+            host = host,
+            port = port,
+            virtual = true
+        )
+        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
+        trustedConnectBusyGate.arm(target)
+        connectRobot()
+        return true
+    }
+
     private fun startVirtualPairingInternal(id: String, fromDiscovery: Boolean): Boolean {
         val profile = virtualRobots.get(id) ?: run {
             showUiToast("虚拟机器人不存在", warn = true)
@@ -631,7 +685,10 @@ class RobotControlViewModel @Inject constructor(
             virtualRobots.debugStates.collect { recomputeDeveloperUiState() }
         }
         viewModelScope.launch {
-            _bindings.collect { recomputeDeveloperUiState() }
+            _bindings.collect {
+                recomputeDeveloperUiState()
+                syncVirtualDiscovery()
+            }
         }
         viewModelScope.launch {
             _uiState.collect { recomputeDeveloperUiState() }
@@ -2463,6 +2520,7 @@ class RobotControlViewModel @Inject constructor(
             is DiscoveryEffect.PersistPassword -> savedApPasswords.remember(effect.ssid, effect.password)
             is DiscoveryEffect.ForgetPassword -> savedApPasswords.forget(effect.ssid)
             is DiscoveryEffect.LaunchVirtualPairing -> startVirtualPairingFromDiscovery(effect.robotId)
+            is DiscoveryEffect.LaunchVirtualConnect -> startVirtualConnectFromDiscovery(effect.robotId)
             DiscoveryEffect.FocusPassword -> Unit // UI 通过 passwordFocusRequest 触发聚焦并全选
             DiscoveryEffect.ProceedAfterLinkEstablished -> startLinkEstablishedFlow()
         }
@@ -3220,13 +3278,17 @@ class RobotControlViewModel @Inject constructor(
                 val robotId = targetDevice.virtualId.orEmpty()
                 onDiscoverConnect(targetDevice.key)
                 val pairing = _pairingPage.value
-                return if (pairing.isFlowVisible) {
-                    CommandReply.ok(
+                val ui = _uiState.value
+                return when {
+                    pairing.isFlowVisible -> CommandReply.ok(
                         "pairing=virtual id=$robotId method=${pairing.mode.name.lowercase(Locale.ROOT)}; " +
                             "prompt 在 设置 → 开发者 页；poll: pair status"
                     )
-                } else {
-                    CommandReply.failed("虚拟配对未启动: 当前已连接机器人或已有配对进行中")
+                    ui.connectionStatus == ConnectionStatus.CONNECTING &&
+                        ui.serverHost == VirtualTargets.host(robotId) -> CommandReply.ok(
+                        "connecting=virtual id=$robotId paired=1; poll: status"
+                    )
+                    else -> CommandReply.failed("虚拟连接未启动: 当前已连接机器人或已有配对进行中")
                 }
             }
             if (password != null) {
