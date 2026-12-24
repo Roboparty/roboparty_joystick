@@ -371,13 +371,23 @@ class AppSessionModelTest {
         assertEquals(AppRoute.GUIDE, faq.route)
         assertEquals("常见问题", faq.guideTopic)
 
-        // 视角回正同时退出配对灯详情态
+        // 视角回正同时退出配对灯详情态，并递增回正请求序号（触屏点击）
         val centered = AppSessionReducer.reduce(
             state,
             AppSessionEvent.ToolClick(HomeToolId.CENTER),
             detailHome
         )
         assertFalse(centered.detailMode)
+        assertEquals(1, centered.centerRequest)
+
+        // 手柄 A 确认停在「视角回正」时同样触发一次回正
+        val confirmCenter = AppSessionReducer.reduce(
+            state.copy(focus = HomeFocusKey.TOOL_CENTER),
+            AppSessionEvent.Confirm,
+            home()
+        )
+        assertEquals(HomeFocusKey.TOOL_CENTER, confirmCenter.focus)
+        assertEquals(1, confirmCenter.centerRequest)
 
         // 速度上限标注进入设置运动页
         val speedSettings = AppSessionReducer.reduce(

@@ -607,6 +607,8 @@ fun MainScreen(
                 metrics = metrics,
                 stage = robotStage,
                 onEvent = homeEvent,
+                rightStickX = homeRightStickX,
+                rightStickY = homeRightStickY,
                 modifier = Modifier.fillMaxSize()
             )
             AppRoute.SETTINGS -> if (pairingPage.isFlowVisible) {

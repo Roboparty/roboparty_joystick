@@ -309,32 +309,13 @@ private fun ColorPairingPage(
             headerTrailing = headerRing,
             rightContent = { rightModifier ->
                 Box(rightModifier.fillMaxSize()) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy((metrics.baseSp * 0.9f).dp),
-                        horizontalAlignment = Alignment.End,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = (metrics.baseSp * 0.3f).dp)
-                            .widthIn(max = (metrics.baseSp * 12.5f).dp)
-                    ) {
-                        RpStageNote(
-                            label = "目标设备",
-                            value = target.label(),
-                            metrics = metrics,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        RpStageNote(
-                            label = "灯色时序",
-                            value = timingSummary(timing),
-                            metrics = metrics,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
                     RpSecondaryButton(
                         text = if (state.stage == ColorPairingStage.REPLAYING) "正在请求闪灯…" else "重新闪灯",
                         onClick = viewModel::onPairingReflash,
                         metrics = metrics,
-                        modifier = Modifier.align(Alignment.BottomEnd),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = (metrics.baseSp * 1f).dp),
                         enabled = state.canReplay,
                         loading = state.stage == ColorPairingStage.REPLAYING,
                         leadingIcon = Icons.Filled.Refresh,

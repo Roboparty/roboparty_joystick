@@ -94,7 +94,13 @@ fun RpFlowScaffold(
         val headerHeight = (metrics.titleSp * 3.2f).dp
 
         if (background != null) {
-            Box(Modifier.fillMaxSize()) { background() }
+            // 舞台只占左侧任务列之外的空间，机器人在右侧剩余区域居中（对应 HTML --origin=65.5%），
+            // 不再按整屏居中而被左列遮挡。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(start = leftWidth)
+            ) { background() }
         }
 
         // 左侧暗色渐变保证流程列文字在机器人舞台上可读。

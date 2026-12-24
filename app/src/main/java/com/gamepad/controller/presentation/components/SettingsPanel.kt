@@ -85,7 +85,6 @@ import com.gamepad.controller.presentation.components.rp.RpBanner
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
 import com.gamepad.controller.presentation.components.rp.RpKeycap
 import com.gamepad.controller.presentation.components.rp.RpKeycapHint
-import com.gamepad.controller.presentation.components.rp.RpKeycapHints
 import com.gamepad.controller.presentation.components.rp.RpPageBackButton
 import com.gamepad.controller.presentation.components.rp.RpPrimaryButton
 import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
@@ -705,14 +704,26 @@ private fun MotionSettingsPane(
                     onAdjustRight = { onEvent(SettingsCenterEvent.IncreaseSpeed) }
                 )
         ) {
-            RpSecondaryButton(
-                text = "− 0.1",
-                onClick = { onEvent(SettingsCenterEvent.DecreaseSpeed) },
-                metrics = metrics,
-                enabled = SettingsCenterPolicy.canDecrease(pending, availability),
-                modifier = Modifier.width((metrics.baseSp * 4.5f).dp),
-                heightDp = metrics.buttonHeightDp * 0.9f
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                RpSecondaryButton(
+                    text = "− 0.1",
+                    onClick = { onEvent(SettingsCenterEvent.DecreaseSpeed) },
+                    metrics = metrics,
+                    enabled = SettingsCenterPolicy.canDecrease(pending, availability),
+                    modifier = Modifier.width((metrics.baseSp * 4.5f).dp),
+                    heightDp = metrics.buttonHeightDp * 0.9f
+                )
+                if (metrics.hasGamepad) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = (metrics.smallSp * 0.2f).dp)
+                            .height((metrics.keycapSizeDp * 0.86f).dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RpKeycapHint(label = "←", metrics = metrics, highlighted = sliderFocused)
+                    }
+                }
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.15f).dp)
@@ -761,19 +772,26 @@ private fun MotionSettingsPane(
                     )
                 }
             }
-            RpSecondaryButton(
-                text = "+ 0.1",
-                onClick = { onEvent(SettingsCenterEvent.IncreaseSpeed) },
-                metrics = metrics,
-                enabled = SettingsCenterPolicy.canIncrease(pending, availability),
-                modifier = Modifier.width((metrics.baseSp * 4.5f).dp),
-                heightDp = metrics.buttonHeightDp * 0.9f
-            )
-            RpKeycapHints(
-                labels = listOf("←", "→"),
-                metrics = metrics,
-                highlighted = sliderFocused
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                RpSecondaryButton(
+                    text = "+ 0.1",
+                    onClick = { onEvent(SettingsCenterEvent.IncreaseSpeed) },
+                    metrics = metrics,
+                    enabled = SettingsCenterPolicy.canIncrease(pending, availability),
+                    modifier = Modifier.width((metrics.baseSp * 4.5f).dp),
+                    heightDp = metrics.buttonHeightDp * 0.9f
+                )
+                if (metrics.hasGamepad) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = (metrics.smallSp * 0.2f).dp)
+                            .height((metrics.keycapSizeDp * 0.86f).dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RpKeycapHint(label = "→", metrics = metrics, highlighted = sliderFocused)
+                    }
+                }
+            }
         }
 
         if (offlineNotice != null) {

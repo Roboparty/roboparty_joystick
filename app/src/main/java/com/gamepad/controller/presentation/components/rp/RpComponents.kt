@@ -46,6 +46,8 @@ import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 
+private val DPAD_KEYCAP_LABELS = setOf("←", "→", "↑", "↓")
+
 /** 去掉字体默认上下留白，避免 CJK 文字在按钮/keycap 中视觉偏下。 */
 @Composable
 fun rpCenteredTextStyle(): TextStyle = LocalTextStyle.current.copy(
@@ -64,12 +66,18 @@ fun RpKeycap(
     val background = if (highlighted) Color.White else Color(0x24FFFFFF)
     val foreground = if (highlighted) Color(0xFF22242B) else Color(0xFFF1F5FA)
     val borderColor = if (highlighted) Color.White else Color(0x47FFFFFF)
+    // 方向键（十字键）提示用方块键帽，A/B/X/Y 等字母键帽保持圆形。
+    val shape: Shape = if (label in DPAD_KEYCAP_LABELS) {
+        RoundedCornerShape((sizeDp * 0.16f).dp)
+    } else {
+        CircleShape
+    }
     Box(
         modifier = modifier
             .size(sizeDp.dp)
-            .clip(CircleShape)
+            .clip(shape)
             .background(background)
-            .border(1.2.dp, borderColor, CircleShape),
+            .border(1.2.dp, borderColor, shape),
         contentAlignment = Alignment.Center
     ) {
         Text(

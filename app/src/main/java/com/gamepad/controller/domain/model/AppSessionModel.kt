@@ -401,6 +401,8 @@ data class AppSessionState(
     val dropdownFocus: DeviceDropdownKind = DeviceDropdownKind.SEARCH,
     val dropdownFocusKey: String = DROPDOWN_KEY_SEARCH,
     val detailMode: Boolean = false,
+    /** 视角回正请求序号：触屏点击和手柄 A 确认都会递增，首页据此触发一次回正动画。 */
+    val centerRequest: Int = 0,
     /** 子页面（引导/设置/我的设备）焦点是否停在左侧导航列。 */
     val subpageNavFocused: Boolean = false,
     /** 我的设备页内容区的返回按钮是否聚焦。 */
@@ -1011,7 +1013,11 @@ object AppSessionReducer {
         HomeToolId.QUICKSTART ->
             openGuide(state, GuideTopic.QUICKSTART, GuideReturnTarget.HOME_SHORTCUT)
         HomeToolId.DETAIL -> state.copy(detailMode = !state.detailMode)
-        HomeToolId.CENTER -> state.copy(detailMode = false, subpageNavFocused = false)
+        HomeToolId.CENTER -> state.copy(
+            detailMode = false,
+            subpageNavFocused = false,
+            centerRequest = state.centerRequest + 1
+        )
         HomeToolId.FAQ ->
             openGuide(state, GuideTopic.FAQ, GuideReturnTarget.HOME_SHORTCUT)
     }

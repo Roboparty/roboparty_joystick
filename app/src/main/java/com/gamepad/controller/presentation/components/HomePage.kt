@@ -34,7 +34,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,7 +89,6 @@ fun HomePage(
         val navWidth = maxWidth * metrics.navWidthFraction
         val stageHeight = maxHeight
         val stageView = remember { mutableStateOf(StageView()) }
-        var centerRequest by remember { mutableIntStateOf(0) }
 
         // ---- 右侧机器人舞台（占满左侧导航以外的整个右侧区域） ----
         Box(
@@ -115,7 +113,7 @@ fun HomePage(
                 stage = stage,
                 detailMode = session.detailMode,
                 metrics = metrics,
-                centerRequest = centerRequest,
+                centerRequest = session.centerRequest,
                 onViewChanged = { stageView.value = it },
                 rightStickX = rightStickX,
                 rightStickY = rightStickY,
@@ -165,10 +163,7 @@ fun HomePage(
                         tool = tool,
                         metrics = metrics,
                         focused = focused,
-                        onClick = {
-                            if (tool.id == HomeToolId.CENTER) centerRequest++
-                            onEvent(AppSessionEvent.ToolClick(tool.id))
-                        },
+                        onClick = { onEvent(AppSessionEvent.ToolClick(tool.id)) },
                         modifier = Modifier.weight(1f)
                     )
                 }
