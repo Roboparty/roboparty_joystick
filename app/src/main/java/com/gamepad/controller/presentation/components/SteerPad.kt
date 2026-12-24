@@ -3,15 +3,13 @@
 
 package com.gamepad.controller.presentation.components
 
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
@@ -22,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import com.gamepad.controller.data.model.DeviceProfile
 import com.gamepad.controller.domain.model.StickMath
@@ -29,8 +28,8 @@ import com.gamepad.controller.domain.model.StickMath
 /**
  * 平板/掌机统一的扁平方形转向触控区（RP UX/UI 预览 320×160 比例）。
  *
- * 只保留左右方向提示，拖动连续输出 -1~1 的转向量以支持转向速度控制；
- * 掌机实体 LT/RT 扳机仍由手柄输入链路独立处理。
+ * 旋钮/箭头由合并后的转向量驱动：触屏拖动与实体 LT/RT 连续量都写入同一对虚拟扳机，
+ * 因此实体扳机也会推动旋钮；左右箭头正下方内嵌 LT/RT 键帽与模拟量条。
  */
 @Composable
 fun SteerPad(
@@ -38,16 +37,20 @@ fun SteerPad(
     onYaw: (Float) -> Unit,
     onRelease: () -> Unit,
     modifier: Modifier = Modifier,
+    leftTrigger: () -> Float = { 0f },
+    rightTrigger: () -> Float = { 0f },
     onBlockedInteraction: () -> Unit = {}
 ) {
-    var dragX by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(enabled) {
-        if (!enabled) dragX = 0f
-    }
     val activeColor = Color(0xFF3B82F6)
     val arrowIdle = Color(0xFF7A889E)
     val arrowActive = Color(0xFF60A5FA)
     val brandActive = Color(0xFF3567F6)
+    val keycapPaint = remember {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            textAlign = AndroidPaint.Align.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+        }
+    }
 
     Canvas(
         modifier = modifier
@@ -62,8 +65,7 @@ fun SteerPad(
                 fun emit(x: Float) {
                     val raw = ((x - cx) / travel).coerceIn(-1f, 1f)
                     val (shaped, _) = StickMath.shape(raw, 0f, DeviceProfile.DEFAULT_DEADZONE)
-                    dragX = shaped
-                    onYaw(dragX)
+                    onYaw(shaped)
                 }
                 detectDragGestures(
                     onDragStart = { offset -> emit(offset.x) },
@@ -71,14 +73,8 @@ fun SteerPad(
                         change.consume()
                         emit(change.position.x)
                     },
-                    onDragEnd = {
-                        dragX = 0f
-                        onRelease()
-                    },
-                    onDragCancel = {
-                        dragX = 0f
-                        onRelease()
-                    }
+                    onDragEnd = { onRelease() },
+                    onDragCancel = { onRelease() }
                 )
             }
     ) {
@@ -89,6 +85,9 @@ fun SteerPad(
         val unit = minOf(sx, sy)
         val cy = h / 2f
         val cx = w / 2f
+        val lt = leftTrigger().coerceIn(0f, 1f)
+        val rt = rightTrigger().coerceIn(0f, 1f)
+        val yaw = (rt - lt).coerceIn(-1f, 1f)
 
         // 外框底盘：径向渐变 + 描边
         drawRoundRect(
@@ -157,24 +156,25 @@ fun SteerPad(
         }
         chevron(
             listOf(
-                Offset(56f * sx, 64f * sy),
-                Offset(44f * sx, 76f * sy),
-                Offset(56f * sx, 88f * sy)
+                Offset(52f * sx, 62f * sy),
+                Offset(40f * sx, 74f * sy),
+                Offset(52f * sx, 86f * sy)
             ),
-            dragX < -0.16f
+            yaw < -0.16f
         )
         chevron(
             listOf(
-                Offset(264f * sx, 64f * sy),
-                Offset(276f * sx, 76f * sy),
-                Offset(264f * sx, 88f * sy)
+                Offset(268f * sx, 62f * sy),
+                Offset(280f * sx, 74f * sy),
+                Offset(268f * sx, 86f * sy)
             ),
-            dragX > 0.16f
+            yaw > 0.16f
         )
 
-        val clampX = dragX.coerceIn(-1f, 1f)
+        val clampX = yaw.coerceIn(-1f, 1f)
         val magnitude = kotlin.math.abs(clampX)
-        val knobCx = cx + clampX * (88f * sx)
+        val knobCx = cx + clampX * (76f * sx)
+        val knobR = 38f * unit
         if (magnitude > 0.06f) {
             drawLine(
                 color = activeColor.copy(alpha = 0.45f + magnitude * 0.55f),
@@ -184,8 +184,6 @@ fun SteerPad(
                 cap = StrokeCap.Round
             )
         }
-
-        val knobR = 44f * unit
         // 旋钮投影
         drawCircle(
             color = Color.Black.copy(alpha = 0.46f),
@@ -220,7 +218,7 @@ fun SteerPad(
             style = Stroke(width = 1.5f * unit)
         )
         // 内芯 + 左右双竖线
-        val coreR = 20f * unit
+        val coreR = 18f * unit
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(Color(0x14FFFFFF), Color(0x33000000)),
@@ -252,5 +250,58 @@ fun SteerPad(
             strokeWidth = 2f * unit,
             cap = StrokeCap.Round
         )
+
+        // 左右箭头正下方的 LT/RT 键帽（绘制在旋钮之上，满偏也不遮挡指示）。
+        val nativeCanvas = drawContext.canvas.nativeCanvas
+        fun drawTriggerKeycap(label: String, centerDesignX: Float, value: Float) {
+            val kw = 48f * sx
+            val kh = 24f * sy
+            val kx = centerDesignX * sx - kw / 2f
+            val ky = 100f * sy
+            val pressed = value > 0.06f
+            val corner = CornerRadius(7f * unit, 7f * unit)
+            drawRoundRect(
+                color = if (pressed) {
+                    if (value > 0.94f) Color(0xFF1D4ED8) else Color(0xFF2563EB)
+                } else {
+                    Color(0xFF18202F)
+                },
+                topLeft = Offset(kx, ky),
+                size = Size(kw, kh),
+                cornerRadius = corner
+            )
+            drawRoundRect(
+                color = if (pressed) Color(0xFF93C5FD) else Color(0xFF303D52),
+                topLeft = Offset(kx, ky),
+                size = Size(kw, kh),
+                cornerRadius = corner,
+                style = Stroke(width = 1.2f * unit)
+            )
+            keycapPaint.textSize = 14f * unit
+            keycapPaint.color = if (pressed) android.graphics.Color.WHITE else 0xFF7A889E.toInt()
+            val fm = keycapPaint.fontMetrics
+            val baseline = ky + kh / 2f - (fm.ascent + fm.descent) / 2f
+            nativeCanvas.drawText(label, centerDesignX * sx, baseline, keycapPaint)
+            if (pressed) {
+                val bw = kw
+                val bh = 3f * unit
+                val bx = kx
+                val by = ky + kh + 3f * unit
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.14f),
+                    topLeft = Offset(bx, by),
+                    size = Size(bw, bh),
+                    cornerRadius = CornerRadius(bh / 2f, bh / 2f)
+                )
+                drawRoundRect(
+                    color = Color(0xFF93C5FD),
+                    topLeft = Offset(bx, by),
+                    size = Size(maxOf(3f * unit, bw * value.coerceIn(0f, 1f)), bh),
+                    cornerRadius = CornerRadius(bh / 2f, bh / 2f)
+                )
+            }
+        }
+        drawTriggerKeycap("LT", 46f, lt)
+        drawTriggerKeycap("RT", 274f, rt)
     }
 }
