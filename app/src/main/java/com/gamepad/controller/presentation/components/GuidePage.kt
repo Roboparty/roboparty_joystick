@@ -58,6 +58,7 @@ import com.gamepad.controller.domain.model.GuideGroupItem
 import com.gamepad.controller.domain.model.GuideTopic
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.components.rp.RpKeycap
+import com.gamepad.controller.presentation.components.rp.RpKeycapHint
 import com.gamepad.controller.presentation.components.rp.RpPageBackButton
 import com.gamepad.controller.presentation.components.rp.rpCenteredTextStyle
 import com.gamepad.controller.presentation.theme.RpColors
@@ -81,7 +82,8 @@ fun GuideRoute(
     val topic = if (safetyRoute) GuideTopic.SAFETY else GuideCatalog.resolve(session.guideTopic)
     val isDirectory = topic == null
     val contentFocused = !session.subpageNavFocused
-    val backFocused = contentFocused && session.guideFocus == GuideCatalog.backFocusKey
+    // 返回按钮固定显示 B 键帽但不再是可聚焦/可选中的目标。
+    val backFocused = false
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -337,12 +339,8 @@ private fun GuideCardRow(
             style = rpCenteredTextStyle(),
             modifier = Modifier.weight(1f)
         )
-        if (focused && metrics.hasGamepad) {
-            RpKeycap(
-                label = "A",
-                sizeDp = metrics.keycapSizeDp * 0.86f,
-                highlighted = true
-            )
+        if (metrics.hasGamepad) {
+            RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
         } else {
             Icon(
                 imageVector = Icons.Filled.ChevronRight,

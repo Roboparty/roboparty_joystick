@@ -47,6 +47,7 @@ import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.components.rp.RpPrimaryButton
 import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
 import com.gamepad.controller.presentation.components.rp.RpKeycap
+import com.gamepad.controller.presentation.components.rp.RpKeycapHint
 import com.gamepad.controller.presentation.components.rp.rpFocusRing
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
@@ -182,8 +183,9 @@ fun SafetyNoticeModal(
                         onClick = onCancel,
                         metrics = metrics,
                         modifier = Modifier.fillMaxWidth(),
-                        keycap = if (metrics.hasGamepad) "B" else null,
+                        keycap = if (metrics.hasGamepad && cancelFocused) "B" else null,
                         keycapHighlighted = cancelFocused,
+                        focused = cancelFocused,
                         heightDp = metrics.buttonHeightDp * 1.08f
                     )
                 }
@@ -205,8 +207,9 @@ fun SafetyNoticeModal(
                         modifier = Modifier.fillMaxWidth(),
                         enabled = state.canConfirm,
                         leadingIcon = Icons.Filled.Check,
-                        keycap = if (metrics.hasGamepad) "A" else null,
-                        keycapHighlighted = confirmFocused,
+                        keycap = if (metrics.hasGamepad && confirmFocused && state.canConfirm) "A" else null,
+                        keycapHighlighted = confirmFocused && state.canConfirm,
+                        focused = confirmFocused && state.canConfirm,
                         heightDp = metrics.buttonHeightDp * 1.08f
                     )
                 }
@@ -286,12 +289,8 @@ private fun SafetyChecklistRow(
                 lineHeight = ((metrics.smallSp + 1.5f) * 1.42f).sp
             )
         }
-        if (focused && metrics.hasGamepad) {
-            RpKeycap(
-                label = "A",
-                sizeDp = metrics.keycapSizeDp * 0.82f,
-                highlighted = true
-            )
+        if (metrics.hasGamepad) {
+            RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
         }
     }
 }

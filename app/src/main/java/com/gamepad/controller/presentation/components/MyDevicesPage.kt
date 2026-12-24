@@ -66,7 +66,9 @@ import com.gamepad.controller.presentation.components.settings.navigation.NavGes
 import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavGesture
 import com.gamepad.controller.presentation.components.rp.DeviceDetailDialog
 import com.gamepad.controller.presentation.components.rp.RpActionDialog
+import com.gamepad.controller.presentation.components.rp.RpDialogAction
 import com.gamepad.controller.presentation.components.rp.RpKeycap
+import com.gamepad.controller.presentation.components.rp.RpKeycapHint
 import com.gamepad.controller.presentation.components.rp.RpPageBackButton
 import com.gamepad.controller.presentation.components.rp.accentColor
 import com.gamepad.controller.presentation.theme.RpColors
@@ -112,21 +114,69 @@ fun MyDevicesRoute(
     val currentOnBack by rememberUpdatedState(onBack)
     val currentOnRequestNavFocus by rememberUpdatedState(onRequestNavFocus)
     val currentOnEstop by rememberUpdatedState(onEstop)
+    val currentOnRevokeTrust by rememberUpdatedState(onRevokeTrust)
+    var detailRecord by remember { mutableStateOf<MyDeviceRecord?>(null) }
+    var selectedTrustKey by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<TrustedDeviceItem?>(null) }
+    var localDialogFocus by remember { mutableStateOf(RpDialogAction.SECONDARY) }
+    val trustTargetKey = MyDevicesPolicy.resolveTrustTarget(
+        records = state.bindings,
+        selectedKey = selectedTrustKey,
+        currentKey = state.current?.key ?: state.activeKey
+    )
+
+    LaunchedEffect(detailRecord, pendingDelete) {
+        localDialogFocus = RpDialogAction.SECONDARY
+    }
 
     fun handleEvents(events: List<NavGestureEvent>) {
         if (currentNavFocused) return
         events.forEach { event ->
+            if (event == NavGestureEvent.Estop) { currentOnEstop(); return@forEach }
+            if (detailRecord != null) {
+                when (event) {
+                    NavGestureEvent.Confirm, NavGestureEvent.Back -> detailRecord = null
+                    else -> Unit
+                }
+                return@forEach
+            }
+            val deleteItem = pendingDelete
+            if (deleteItem != null) {
+                when (event) {
+                    is NavGestureEvent.Direction -> when (event.direction) {
+                        NavDirection.LEFT, NavDirection.RIGHT -> {
+                            localDialogFocus = if (localDialogFocus == RpDialogAction.SECONDARY) {
+                                RpDialogAction.PRIMARY
+                            } else {
+                                RpDialogAction.SECONDARY
+                            }
+                        }
+                        else -> Unit
+                    }
+                    NavGestureEvent.Confirm -> {
+                        if (localDialogFocus == RpDialogAction.SECONDARY) {
+                            pendingDelete = null
+                        } else {
+                            pendingDelete = null
+                            currentOnRevokeTrust(deleteItem.appKeyId, trustTargetKey)
+                        }
+                    }
+                    NavGestureEvent.Back -> pendingDelete = null
+                    else -> Unit
+                }
+                return@forEach
+            }
             when (event) {
                 is NavGestureEvent.Direction -> when (event.direction) {
-                    NavDirection.UP -> navController.moveVertical(-1)
-                    NavDirection.DOWN -> navController.moveVertical(1)
-                    NavDirection.LEFT -> currentOnRequestNavFocus()
-                    NavDirection.RIGHT -> Unit
+                    NavDirection.LEFT -> if (!navController.move(NavDirection.LEFT)) {
+                        currentOnRequestNavFocus()
+                    }
+                    NavDirection.UP, NavDirection.DOWN, NavDirection.RIGHT -> navController.move(event.direction)
                 }
                 NavGestureEvent.Confirm -> navController.confirmFocused()
                 NavGestureEvent.Back -> currentOnBack()
                 NavGestureEvent.PreviousTab, NavGestureEvent.NextTab -> Unit
-                NavGestureEvent.Estop -> currentOnEstop()
+                NavGestureEvent.Estop -> Unit
             }
         }
     }
@@ -150,15 +200,6 @@ fun MyDevicesRoute(
         }
     }
 
-    var detailRecord by remember { mutableStateOf<MyDeviceRecord?>(null) }
-    var selectedTrustKey by remember { mutableStateOf<String?>(null) }
-    var pendingDelete by remember { mutableStateOf<TrustedDeviceItem?>(null) }
-
-    val trustTargetKey = MyDevicesPolicy.resolveTrustTarget(
-        records = state.bindings,
-        selectedKey = selectedTrustKey,
-        currentKey = state.current?.key ?: state.activeKey
-    )
     LaunchedEffect(trustTargetKey, state.bindings) {
         if (trustTargetKey != null) onRefreshTrust(trustTargetKey)
     }
@@ -250,6 +291,7 @@ fun MyDevicesRoute(
                 appVersion = appVersion
             ),
             metrics = metrics,
+            focusedAction = RpDialogAction.PRIMARY,
             onClose = { detailRecord = null }
         )
     }
@@ -262,6 +304,7 @@ fun MyDevicesRoute(
             primaryLabel = dialog.primaryLabel,
             secondaryLabel = dialog.secondaryLabel,
             primaryDanger = true,
+            focusedAction = localDialogFocus,
             onPrimary = {
                 pendingDelete = null
                 onRevokeTrust(item.appKeyId, trustTargetKey)
@@ -285,7 +328,8 @@ private fun MyDevicesHeader(
     onSearchNew: () -> Unit
 ) {
     val navController = LocalMyDevicesNavController.current
-    val backFocusedNow = navController?.focusedId == "back"
+    // 返回按钮固定显示 B 键帽但不再是可聚焦/可选中的目标。
+    val backFocusedNow = false
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -302,14 +346,10 @@ private fun MyDevicesHeader(
                 )
         ) {
             RpPageBackButton(
-                onClick = {
-                    navController?.focus("back")
-                    onBack()
-                },
+                onClick = onBack,
                 metrics = metrics,
                 contentDescription = "返回首页",
-                focused = backFocusedNow,
-                modifier = Modifier.myDevicesNavTarget("back", onBack)
+                focused = backFocusedNow
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -355,6 +395,11 @@ private fun MyDevicesHeader(
                     fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1
+                )
+                RpKeycapHint(
+                    label = "A",
+                    metrics = metrics,
+                    highlighted = navController?.isFocused("new_device") == true
                 )
             }
             if (reserveStopHint) {
@@ -560,14 +605,20 @@ private fun DeviceCardAction(
             .padding(horizontal = (metrics.smallSp * 0.4f).dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = text,
-            color = color,
-            fontSize = (metrics.smallSp + 2f * metrics.scale).sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.3f).dp)
+        ) {
+            Text(
+                text = text,
+                color = color,
+                fontSize = (metrics.smallSp + 2f * metrics.scale).sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
+        }
     }
 }
 
@@ -682,7 +733,12 @@ private fun HistoryDeviceRow(
         horizontalArrangement = Arrangement.spacedBy((metrics.contentPaddingDp * 0.7f).dp),
         modifier = Modifier
             .fillMaxWidth()
-            .myDevicesNavItem("history_row_${record.key}", onDetail, shape = shape)
+            .myDevicesNavItem(
+                id = "history_row_${record.key}",
+                onClick = onDetail,
+                shape = shape,
+                rowChildren = listOf("history_detail_${record.key}", "history_connect_${record.key}")
+            )
             .padding(
                 horizontal = (metrics.smallSp * 0.55f).dp,
                 vertical = (metrics.smallSp * 0.55f).dp
@@ -731,6 +787,7 @@ private fun HistoryDeviceRow(
                 text = "详情",
                 metrics = metrics,
                 filled = false,
+                parentId = "history_row_${record.key}",
                 onClick = onDetail
             )
             HistoryActionButton(
@@ -738,6 +795,7 @@ private fun HistoryDeviceRow(
                 text = if (connected) "切换连接" else "连接",
                 metrics = metrics,
                 filled = true,
+                parentId = "history_row_${record.key}",
                 onClick = onConnect
             )
         }
@@ -750,26 +808,34 @@ private fun HistoryActionButton(
     text: String,
     metrics: RpLayoutMetrics,
     filled: Boolean,
+    parentId: String? = null,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.7f).dp)
+    val focused = LocalMyDevicesNavController.current?.isFocused(id) == true
     Box(
         modifier = Modifier
             .height((metrics.buttonHeightDp * 0.86f).dp)
             .clip(shape)
             .background(if (filled) RpColors.Brand else RpColors.Control)
             .then(if (filled) Modifier else Modifier.border(1.dp, RpColors.Edge, shape))
-            .myDevicesNavItem(id, onClick, shape = shape)
+            .myDevicesNavItem(id, onClick, shape = shape, parentId = parentId)
             .padding(horizontal = (metrics.smallSp * 0.7f).dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = text,
-            color = if (filled) androidx.compose.ui.graphics.Color.White else RpColors.TextPrimary,
-            fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.25f).dp)
+        ) {
+            Text(
+                text = text,
+                color = if (filled) androidx.compose.ui.graphics.Color.White else RpColors.TextPrimary,
+                fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+            RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
+        }
     }
 }
 
@@ -863,6 +929,11 @@ private fun TrustDevicesSection(
                     fontSize = metrics.smallSp.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1
+                )
+                RpKeycapHint(
+                    label = "A",
+                    metrics = metrics,
+                    highlighted = LocalMyDevicesNavController.current?.isFocused("trust_refresh") == true
                 )
             }
         }
@@ -1042,13 +1113,23 @@ private fun TrustDeviceRow(
                     .padding(horizontal = (metrics.smallSp * 0.65f).dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (deleting) "删除中…" else "删除/吊销",
-                    color = RpColors.DangerFg,
-                    fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.25f).dp)
+                ) {
+                    Text(
+                        text = if (deleting) "删除中…" else "删除/吊销",
+                        color = RpColors.DangerFg,
+                        fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    RpKeycapHint(
+                        label = "A",
+                        metrics = metrics,
+                        highlighted = LocalMyDevicesNavController.current?.isFocused("trust_delete_${item.appKeyId}") == true
+                    )
+                }
             }
         }
     }

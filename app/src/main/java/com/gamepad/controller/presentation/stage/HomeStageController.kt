@@ -243,6 +243,33 @@ class HomeStageController(
         return true
     }
 
+    /**
+     * 首页 3D 预览右摇杆旋转：X 轴 yaw、Y 轴 pitch，死区 0.15，速率按推杆幅度线性缩放；
+     * 详情模式下屏蔽，不改焦点/缩放；返回 true 表示本帧有位移。
+     */
+    fun onRightStick(rx: Float, ry: Float, deltaMs: Float, nowMs: Long): Boolean {
+        if (isDetailMode) return false
+        val x = deadzone(rx)
+        val y = deadzone(ry)
+        if (x == 0f && y == 0f) return false
+        cancelReset()
+        val dt = deltaMs.coerceAtLeast(0f) / 1000f
+        if (dt <= 0f) return false
+        val yaw = wrapAngle(view.yaw + x * STICK_YAW_SPEED * dt)
+        val pitch = (view.pitch + y * STICK_PITCH_SPEED * dt).coerceIn(MIN_PITCH, MAX_PITCH)
+        view = view.copy(yaw = yaw, pitch = pitch, pan = 0.0)
+        pointers.clear()
+        pushView(nowMs)
+        return true
+    }
+
+    private fun deadzone(value: Float): Float {
+        val abs = kotlin.math.abs(value)
+        if (abs <= STICK_DEADZONE) return 0f
+        val sign = if (value > 0f) 1f else -1f
+        return sign * ((abs - STICK_DEADZONE) / (1f - STICK_DEADZONE)).coerceIn(0f, 1f)
+    }
+
     fun syncView(timeMs: Long = 0L) {
         pushView(timeMs)
     }
@@ -281,5 +308,8 @@ class HomeStageController(
         const val DOUBLE_TAP_SLOP_DP = 22f
         const val RESET_DURATION_MS = 300L
         const val MOVE_SLOP_PX = 3f
+        const val STICK_DEADZONE = 0.15f
+        const val STICK_YAW_SPEED = 2.4f
+        const val STICK_PITCH_SPEED = 1.2f
     }
 }

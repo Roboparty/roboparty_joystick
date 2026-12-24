@@ -55,13 +55,17 @@ class AppSessionModelTest {
         val ui = home()
 
         assertFalse(ui.connected)
-        assertEquals("RP1.3", ui.deviceTitle)
+        assertEquals("未连接", ui.deviceTitle)
         assertEquals("未连接", ui.statusChipLabel)
-        assertEquals("未连接设备", ui.linkLabel)
+        assertEquals("未连接", ui.linkLabel)
         assertNull(ui.batteryLabel)
         assertEquals(HomeCta("连接机器人", "搜索附近的设备", HomeCtaIcon.LINK, HomeCtaAction.OPEN_DISCOVER), ui.cta)
-        assertEquals(listOf("连接方式", "操控方式"), ui.callouts.map { it.title })
-        assertEquals(listOf("网络连接", "实体手柄"), ui.callouts.map { it.value })
+        // 未连接不再显示占位 callout / RP1.3 兜底
+        assertTrue(ui.callouts.isEmpty())
+        assertEquals(
+            listOf(HomeFocusKey.TOOL_QUICKSTART, HomeFocusKey.TOOL_DETAIL, HomeFocusKey.TOOL_CENTER, HomeFocusKey.TOOL_FAQ),
+            ui.stageFocusKeys
+        )
         assertEquals(listOf("快速上手", "查看配对灯", "视角回正", "常见问题"), ui.tools.map { it.label })
         assertEquals(
             listOf("我的设备", "使用引导", "安全须知", "设置", "关于应用"),
@@ -75,9 +79,10 @@ class AppSessionModelTest {
     }
 
     @Test
-    fun tabletUsesVirtualControlHintAndNeverDropsFeatureEntries() {
+    fun tabletOfflineHidesPlaceholderCalloutsAndNeverDropsFeatureEntries() {
         val ui = home(terminal = TerminalType.TABLET)
-        assertEquals("虚拟摇杆", ui.callouts.first { it.id == HomeCalloutId.CONTROL }.value)
+        assertFalse(ui.connected)
+        assertTrue(ui.callouts.isEmpty())
         assertEquals(5, ui.features.size)
     }
 
@@ -282,26 +287,8 @@ class AppSessionModelTest {
             AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
             disconnected
         )
-        assertEquals(HomeFocusKey.CALLOUT_A, state.focus)
-        state = AppSessionReducer.reduce(
-            state,
-            AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
-            disconnected
-        )
-        assertEquals(HomeFocusKey.CALLOUT_B, state.focus)
-        state = AppSessionReducer.reduce(
-            state,
-            AppSessionEvent.MoveFocus(SessionDirection.LEFT),
-            disconnected
-        )
-        assertEquals(HomeFocusKey.CALLOUT_A, state.focus)
-        state = AppSessionReducer.reduce(
-            state,
-            AppSessionEvent.MoveFocus(SessionDirection.DOWN),
-            disconnected
-        )
+        // 未连接没有 callout，右侧舞台焦点直接落到第一个工具
         assertEquals(HomeFocusKey.TOOL_QUICKSTART, state.focus)
-        // 底部快捷入口左右可移动到查看配对灯、视角回正与常见问题
         state = AppSessionReducer.reduce(
             state,
             AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
@@ -310,42 +297,31 @@ class AppSessionModelTest {
         assertEquals(HomeFocusKey.TOOL_DETAIL, state.focus)
         state = AppSessionReducer.reduce(
             state,
-            AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
+            AppSessionEvent.MoveFocus(SessionDirection.LEFT),
             disconnected
         )
-        assertEquals(HomeFocusKey.TOOL_CENTER, state.focus)
+        assertEquals(HomeFocusKey.TOOL_QUICKSTART, state.focus)
         state = AppSessionReducer.reduce(
             state,
             AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
             disconnected
         )
+        state = AppSessionReducer.reduce(
+            state,
+            AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
+            disconnected
+        )
+        assertEquals(HomeFocusKey.TOOL_CENTER, state.focus)
+        // 底部快捷入口按视觉顺序左右移动：常见问题按左 → 视角回正，不弹回右侧
+        state = AppSessionReducer.reduce(state, AppSessionEvent.MoveFocus(SessionDirection.RIGHT), disconnected)
         assertEquals(HomeFocusKey.TOOL_FAQ, state.focus)
-        state = AppSessionReducer.reduce(
-            state,
-            AppSessionEvent.MoveFocus(SessionDirection.LEFT),
-            disconnected
-        )
+        state = AppSessionReducer.reduce(state, AppSessionEvent.MoveFocus(SessionDirection.RIGHT), disconnected)
+        assertEquals(HomeFocusKey.TOOL_FAQ, state.focus)
+        state = AppSessionReducer.reduce(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT), disconnected)
         assertEquals(HomeFocusKey.TOOL_CENTER, state.focus)
-        state = AppSessionReducer.reduce(
-            state,
-            AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
-            disconnected
-        )
-        state = AppSessionReducer.reduce(
-            state,
-            AppSessionEvent.MoveFocus(SessionDirection.LEFT),
-            disconnected
-        )
-        state = AppSessionReducer.reduce(
-            state,
-            AppSessionEvent.MoveFocus(SessionDirection.LEFT),
-            disconnected
-        )
-        state = AppSessionReducer.reduce(
-            state,
-            AppSessionEvent.MoveFocus(SessionDirection.LEFT),
-            disconnected
-        )
+        state = AppSessionReducer.reduce(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT), disconnected)
+        assertEquals(HomeFocusKey.TOOL_DETAIL, state.focus)
+        state = AppSessionReducer.reduce(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT), disconnected)
         assertEquals(HomeFocusKey.TOOL_QUICKSTART, state.focus)
 
         val guide = AppSessionReducer.reduce(state, AppSessionEvent.Confirm, disconnected)

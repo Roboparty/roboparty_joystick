@@ -41,6 +41,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -81,6 +82,7 @@ import com.gamepad.controller.domain.model.DiscoveryUiState
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.RobotControlViewModel
 import com.gamepad.controller.presentation.components.rp.RpBanner
+import com.gamepad.controller.presentation.components.rp.RpKeycapHint
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
 import com.gamepad.controller.presentation.components.rp.RpCheckboxRow
 import com.gamepad.controller.presentation.components.rp.RpFlowScaffold
@@ -91,11 +93,15 @@ import com.gamepad.controller.presentation.components.rp.RpSignalBars
 import com.gamepad.controller.presentation.components.rp.RpStageNote
 import com.gamepad.controller.presentation.components.rp.RpTag
 import com.gamepad.controller.presentation.components.rp.RpTextField
+import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
+import com.gamepad.controller.presentation.components.settings.navigation.NavGestureEvent
+import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavGesture
 import com.gamepad.controller.presentation.stage.HomeRobotStage
 import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 import kotlinx.coroutines.delay
+import android.os.SystemClock
 
 /**
  * T-02 设备搜索 + T-03a AP WiFi 密码流程的真实页面入口。
@@ -140,6 +146,56 @@ fun DeviceDiscoveryRoute(
         onDispose { viewModel.leaveDiscovery() }
     }
 
+    val navController = remember { MyDevicesNavController() }
+    val navGesture = remember { SettingsNavGesture() }
+    val pairingVisible = pairingPage.isFlowVisible
+    val screen = state.screen
+    val currentPairingVisible by rememberUpdatedState(pairingVisible)
+    val currentScreen by rememberUpdatedState(screen)
+    fun handleNav(events: List<NavGestureEvent>) {
+        events.forEach { event ->
+            when (event) {
+                is NavGestureEvent.Direction -> {
+                    if (!currentPairingVisible) {
+                        if (event.direction == NavDirection.LEFT && !navController.move(event.direction)) {
+                            viewModel.handleBack()
+                        } else {
+                            navController.move(event.direction)
+                        }
+                    }
+                }
+                NavGestureEvent.Confirm -> {
+                    if (!currentPairingVisible) navController.confirmFocused()
+                }
+                NavGestureEvent.Back -> viewModel.handleBack()
+                NavGestureEvent.PreviousTab, NavGestureEvent.NextTab -> Unit
+                NavGestureEvent.Estop -> viewModel.sendIntent(com.gamepad.controller.domain.model.UiIntent.Estop)
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        viewModel.settingsInputEvents.collect { input ->
+            val now = SystemClock.uptimeMillis()
+            val events = when {
+                input.isButtonEvent && input.button != null ->
+                    navGesture.onButton(input.button, input.isActionDown, now)
+                input.isAxisEvent -> navGesture.onAxes(input.axes, now)
+                else -> emptyList()
+            }
+            handleNav(events)
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(25L)
+            handleNav(navGesture.tick(SystemClock.uptimeMillis()))
+        }
+    }
+    LaunchedEffect(screen, pairingVisible) {
+        navController.clearFocus()
+        navGesture.reset()
+    }
+
     val stageBackground: @Composable () -> Unit = {
         HomeRobotStage(
             stage = stage,
@@ -149,6 +205,7 @@ fun DeviceDiscoveryRoute(
         )
     }
 
+    CompositionLocalProvider(LocalMyDevicesNavController provides navController) {
     Box(modifier = modifier.fillMaxSize()) {
         if (pairingPage.isFlowVisible) {
             PairingFlowRoute(
@@ -197,6 +254,7 @@ fun DeviceDiscoveryRoute(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -218,6 +276,7 @@ private fun DiscoverPage(
     val status = DiscoveryCopy.scanStatus(state.scanPhase, state.devices.size)
     val expanded = state.selectedDevice
         ?.takeIf { !scanning && state.scanPhase == DiscoveryScanPhase.DONE }
+    val nav = LocalMyDevicesNavController.current
 
     RpFlowScaffold(
         title = DiscoveryCopy.TITLE,
@@ -247,14 +306,27 @@ private fun DiscoverPage(
         },
         footer = {
             if (state.apSupported) {
+                val rescanFocused = LocalMyDevicesNavController.current?.isFocused("ap_rescan") == true
                 RpSecondaryButton(
                     text = if (scanning) "搜索中" else "重新搜索",
-                    onClick = onRescan,
+                    onClick = {
+                        nav?.focus("ap_rescan")
+                        onRescan()
+                    },
                     metrics = metrics,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .myDevicesNavTarget(
+                            id = "ap_rescan",
+                            onConfirm = onRescan,
+                            enabled = !scanning && !connecting
+                        ),
                     enabled = !scanning && !connecting,
                     loading = scanning,
-                    leadingIcon = if (scanning) null else Icons.Filled.Refresh
+                    leadingIcon = if (scanning) null else Icons.Filled.Refresh,
+                    keycap = if (metrics.hasGamepad && rescanFocused) "A" else null,
+                    keycapHighlighted = rescanFocused,
+                    focused = rescanFocused
                 )
             }
         }
@@ -373,6 +445,8 @@ private fun DeviceApCard(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
+    val cardId = "ap_card_${device.ssid}"
+    val focused = LocalMyDevicesNavController.current?.isFocused(cardId) == true
     Column(
         verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.25f).dp),
         modifier = Modifier
@@ -385,7 +459,7 @@ private fun DeviceApCard(
                 color = if (expanded) RpColors.Edge.copy(alpha = 0.6f) else Color.Transparent,
                 shape = shape
             )
-            .clickable(enabled = !busy) { onClick() }
+            .myDevicesNavItem(cardId, onClick, enabled = !busy, shape = shape)
             .padding(
                 horizontal = (metrics.contentPaddingDp * 1.05f).dp,
                 vertical = (metrics.contentPaddingDp * 0.8f).dp
@@ -404,6 +478,8 @@ private fun DeviceApCard(
             Spacer(Modifier.width((metrics.smallSp * 0.5f).dp))
             RpSignalBars(bars = device.signalBars, metrics = metrics)
             Spacer(Modifier.width((metrics.smallSp * 0.5f).dp))
+            RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
+            Spacer(Modifier.width((metrics.smallSp * 0.35f).dp))
             if (connecting) {
                 CircularProgressIndicator(
                     modifier = Modifier.size((metrics.iconSizeDp * 0.85f).dp),
@@ -456,6 +532,7 @@ private fun ExpandedDeviceControls(
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
     val connecting = state.connectingSsid == device.ssid
     val busy = state.busyConnecting
+    val nav = LocalMyDevicesNavController.current
     val linkHeight = (metrics.buttonHeightDp * 1.72f).dp
     Column(
         verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.7f).dp),
@@ -502,13 +579,27 @@ private fun ExpandedDeviceControls(
                         .weight(1f)
                         .height(linkHeight)
                 )
+                val connectId = "ap_connect_${device.ssid}"
+                val connectFocused = LocalMyDevicesNavController.current?.isFocused(connectId) == true
                 RpPrimaryButton(
                     text = if (connecting) "连接中" else "连接",
-                    onClick = { onConnect(device.ssid) },
+                    onClick = {
+                        nav?.focus(connectId)
+                        onConnect(device.ssid)
+                    },
                     metrics = metrics,
-                    modifier = Modifier.width(buttonWidth),
+                    modifier = Modifier
+                        .width(buttonWidth)
+                        .myDevicesNavTarget(
+                            id = connectId,
+                            onConfirm = { onConnect(device.ssid) },
+                            enabled = !busy
+                        ),
                     enabled = !busy,
                     loading = connecting,
+                    keycap = if (metrics.hasGamepad && connectFocused) "A" else null,
+                    keycapHighlighted = connectFocused,
+                    focused = connectFocused,
                     heightDp = linkHeight.value
                 )
             }
@@ -534,6 +625,7 @@ private fun ApLinkCard(
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
     val dotSize = (metrics.baseSp * 0.95f).dp
+    val linkFocused = LocalMyDevicesNavController.current?.isFocused("ap_link") == true
     Column(
         verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.3f).dp),
         modifier = modifier
@@ -544,7 +636,7 @@ private fun ApLinkCard(
                 color = if (selected) RpColors.Brand else RpColors.Edge,
                 shape = shape
             )
-            .clickable(enabled = enabled) { onClick() }
+            .myDevicesNavItem("ap_link", onClick, enabled = enabled, shape = shape)
             .alpha(if (enabled) 1f else 0.55f)
             .padding(horizontal = (metrics.contentPaddingDp * 0.95f).dp, vertical = (metrics.contentPaddingDp * 0.65f).dp)
     ) {
@@ -582,6 +674,7 @@ private fun ApLinkCard(
                 maxLines = 1
             )
             RpTag(text = "推荐", metrics = metrics)
+            RpKeycapHint(label = "A", metrics = metrics, highlighted = linkFocused)
         }
         Text(
             text = "直连机器人热点 · 连接期间通常无法联网",
@@ -602,6 +695,7 @@ private fun ConnectErrorBar(
     metrics: RpLayoutMetrics
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
+    val nav = LocalMyDevicesNavController.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp),
@@ -621,11 +715,23 @@ private fun ConnectErrorBar(
             lineHeight = (metrics.smallSp * 1.35f).sp,
             modifier = Modifier.weight(1f)
         )
+        val retryFocused = LocalMyDevicesNavController.current?.isFocused("ap_retry") == true
         RpSecondaryButton(
             text = "重试",
-            onClick = onRetry,
+            onClick = {
+                nav?.focus("ap_retry")
+                onRetry()
+            },
             metrics = metrics,
+            modifier = Modifier.myDevicesNavTarget(
+                id = "ap_retry",
+                onConfirm = onRetry,
+                enabled = retryEnabled
+            ),
             enabled = retryEnabled,
+            keycap = if (metrics.hasGamepad && retryFocused) "A" else null,
+            keycapHighlighted = retryFocused,
+            focused = retryFocused,
             heightDp = metrics.buttonHeightDp * 0.78f
         )
     }
@@ -648,6 +754,12 @@ private fun ApPasswordPage(
     val target = state.passwordTargetSsid.orEmpty()
     val connecting = state.passwordConnecting
     val keyboard = LocalSoftwareKeyboardController.current
+    val nav = LocalMyDevicesNavController.current
+    val fieldFocused = nav?.isFocused("ap_field") == true
+    val toggleFocused = nav?.isFocused("ap_toggle") == true
+    val rememberFocused = nav?.isFocused("ap_remember") == true
+    val cancelFocused = nav?.isFocused("ap_cancel") == true
+    val submitFocused = nav?.isFocused("ap_submit") == true
     val focusRequester = remember { FocusRequester() }
     var textValue by remember(target) { mutableStateOf(TextFieldValue(state.password)) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -743,25 +855,50 @@ private fun ApPasswordPage(
                 RpSecondaryButton(
                     text = "取消",
                     onClick = {
+                        nav?.focus("ap_cancel")
                         keyboard?.hide()
                         onCancel()
                     },
                     metrics = metrics,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .myDevicesNavTarget(
+                            id = "ap_cancel",
+                            onConfirm = {
+                                keyboard?.hide()
+                                onCancel()
+                            },
+                            enabled = !connecting
+                        ),
                     enabled = !connecting,
-                    keycap = if (metrics.hasGamepad) "B" else null,
+                    keycap = if (metrics.hasGamepad && cancelFocused) "B" else null,
+                    keycapHighlighted = cancelFocused,
+                    focused = cancelFocused,
                     heightDp = metrics.buttonHeightDp * 1.05f
                 )
                 RpPrimaryButton(
                     text = if (connecting) "连接中…" else "连接",
                     onClick = {
+                        nav?.focus("ap_submit")
                         keyboard?.hide()
                         onSubmit()
                     },
                     metrics = metrics,
-                    modifier = Modifier.weight(1.35f),
+                    modifier = Modifier
+                        .weight(1.35f)
+                        .myDevicesNavTarget(
+                            id = "ap_submit",
+                            onConfirm = {
+                                keyboard?.hide()
+                                onSubmit()
+                            },
+                            enabled = !connecting
+                        ),
                     enabled = !connecting,
                     loading = connecting,
+                    keycap = if (metrics.hasGamepad && submitFocused) "A" else null,
+                    keycapHighlighted = submitFocused,
+                    focused = submitFocused,
                     heightDp = metrics.buttonHeightDp * 1.05f
                 )
             }
@@ -779,50 +916,72 @@ private fun ApPasswordPage(
                 fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
                 fontWeight = FontWeight.Medium
             )
-            RpTextField(
-                value = textValue,
-                onValueChange = { updated ->
-                    textValue = updated
-                    onPasswordChanged(updated.text)
-                },
-                placeholder = "请输入机器人热点密码",
-                metrics = metrics,
-                enabled = !connecting,
-                visualTransformation = if (state.passwordVisible) {
-                    VisualTransformation.None
-                } else {
-                    PasswordVisualTransformation()
-                },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done
-                ),
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        keyboard?.hide()
-                        onSubmit()
+            Box(
+                modifier = Modifier.myDevicesNavTarget(
+                    id = "ap_field",
+                    onConfirm = {
+                        focusRequester.requestFocus()
+                        keyboard?.show()
+                    },
+                    enabled = !connecting
+                )
+            ) {
+                RpTextField(
+                    value = textValue,
+                    onValueChange = { updated ->
+                        textValue = updated
+                        onPasswordChanged(updated.text)
+                    },
+                    placeholder = "请输入机器人热点密码",
+                    metrics = metrics,
+                    enabled = !connecting,
+                    visualTransformation = if (state.passwordVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            keyboard?.hide()
+                            onSubmit()
+                        }
+                    ),
+                    focusRequester = focusRequester,
+                    highlighted = fieldFocused,
+                    onFocusedChanged = { focused ->
+                        if (focused) nav?.focus("ap_field")
+                    },
+                    trailingIcon = {
+                        val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.75f).dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .height((metrics.buttonHeightDp * 0.98f).dp)
+                                .myDevicesNavItem(
+                                    id = "ap_toggle",
+                                    onClick = onToggleVisibility,
+                                    enabled = !connecting,
+                                    shape = shape
+                                )
+                                .alpha(if (connecting) 0.5f else 1f)
+                                .padding(horizontal = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (state.passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (state.passwordVisible) "隐藏密码" else "显示密码",
+                                tint = RpColors.TextSecondary,
+                                modifier = Modifier.size((metrics.iconSizeDp + 1f * metrics.scale).dp)
+                            )
+                            RpKeycapHint(label = "A", metrics = metrics, highlighted = toggleFocused)
+                        }
                     }
-                ),
-                focusRequester = focusRequester,
-                trailingIcon = {
-                    val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.75f).dp)
-                    Box(
-                        modifier = Modifier
-                            .size((metrics.buttonHeightDp * 0.98f).dp)
-                            .clip(shape)
-                            .clickable(enabled = !connecting) { onToggleVisibility() }
-                            .alpha(if (connecting) 0.5f else 1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (state.passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = if (state.passwordVisible) "隐藏密码" else "显示密码",
-                            tint = RpColors.TextSecondary,
-                            modifier = Modifier.size((metrics.iconSizeDp + 1f * metrics.scale).dp)
-                        )
-                    }
-                }
-            )
+                )
+            }
             if (!state.passwordError.isNullOrBlank()) {
                 Text(
                     text = state.passwordError,
@@ -834,10 +993,22 @@ private fun ApPasswordPage(
             Spacer(Modifier.height((metrics.smallSp * 0.15f).dp))
             RpCheckboxRow(
                 checked = state.rememberPassword,
-                onCheckedChange = onRememberChanged,
+                onCheckedChange = { checked ->
+                    nav?.focus("ap_remember")
+                    onRememberChanged(checked)
+                },
                 label = "记住密码",
                 metrics = metrics,
-                enabled = !connecting
+                modifier = Modifier.myDevicesNavTarget(
+                    id = "ap_remember",
+                    onConfirm = {
+                        nav?.focus("ap_remember")
+                        onRememberChanged(!state.rememberPassword)
+                    },
+                    enabled = !connecting
+                ),
+                enabled = !connecting,
+                highlighted = rememberFocused
             )
             Spacer(Modifier.height((metrics.smallSp * 0.15f).dp))
             RpNoticeCard(

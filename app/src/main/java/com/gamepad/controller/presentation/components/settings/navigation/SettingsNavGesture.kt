@@ -39,6 +39,14 @@ class SettingsNavGesture {
 
     private val abArbiter = AbComboArbiter()
 
+    /** 焦点区域/路由切换时清空按键与摇杆状态，避免残留方向在下次连发中被重放。 */
+    fun reset() {
+        dpadPressed.clear()
+        stickDirection = null
+        activeDirection = null
+        nextRepeatAtMs = 0L
+    }
+
     fun onButton(button: GamepadButton, isDown: Boolean, nowMs: Long): List<NavGestureEvent> {
         val out = mutableListOf<NavGestureEvent>()
         if (button == GamepadButton.A || button == GamepadButton.B) {

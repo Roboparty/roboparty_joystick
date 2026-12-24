@@ -167,8 +167,8 @@ data class HomeInput(
 )
 
 object HomeUiModelFactory {
-    const val DEFAULT_DEVICE_TITLE = "RP1.3"
-    const val OFFLINE_LABEL = "未连接设备"
+    const val DEFAULT_DEVICE_TITLE = "未连接"
+    const val OFFLINE_LABEL = "未连接"
 
     fun derive(input: HomeInput): HomeUiModel {
         val connected = input.connectionStatus.isConnected
@@ -268,24 +268,7 @@ object HomeUiModelFactory {
         }
 
         val callouts = buildList {
-            if (!connected) {
-                add(
-                    HomeCallout(
-                        id = HomeCalloutId.CONNECT,
-                        title = "连接方式",
-                        value = "网络连接",
-                        action = HomeCalloutAction.OPEN_GUIDE_CONNECT
-                    )
-                )
-                add(
-                    HomeCallout(
-                        id = HomeCalloutId.CONTROL,
-                        title = "操控方式",
-                        value = if (input.hasGamepad) "实体手柄" else "虚拟摇杆",
-                        action = HomeCalloutAction.OPEN_GUIDE_CONTROL
-                    )
-                )
-            } else {
+            if (connected) {
                 // 已连接：连接方式已在左侧状态栏展示，机器人上方只保留固件版本与速度上限。
                 add(
                     HomeCallout(
@@ -568,13 +551,16 @@ object AppSessionReducer {
         SessionDirection.RIGHT -> when (state.route) {
             AppRoute.GUIDE, AppRoute.SAFETY -> state.copy(
                 subpageNavFocused = false,
-                guideFocus = if (GuideCatalog.resolve(state.guideTopic) != null) {
-                    GuideCatalog.backFocusKey
+                guideFocus = if (
+                    state.route == AppRoute.SAFETY ||
+                    GuideCatalog.resolve(state.guideTopic) != null
+                ) {
+                    null
                 } else {
                     state.guideFocus ?: GuideCatalog.focusOrder.firstOrNull()
                 }
             )
-            AppRoute.MY_DEVICES -> state.copy(subpageNavFocused = false, backFocused = true)
+            AppRoute.MY_DEVICES -> state.copy(subpageNavFocused = false, backFocused = false)
             else -> state.copy(subpageNavFocused = false)
         }
         SessionDirection.LEFT -> state
@@ -612,11 +598,10 @@ object AppSessionReducer {
             return moveGuideFocus(state, direction, guideTwoColumns)
         }
         if (state.route == AppRoute.MY_DEVICES) {
+            // 返回按钮不是可聚焦项；内容区向左/上直接进入左侧导航列。
             return when (direction) {
-                SessionDirection.UP, SessionDirection.LEFT -> {
-                    if (state.backFocused) enterLeftNav(state) else state.copy(backFocused = true)
-                }
-                SessionDirection.DOWN, SessionDirection.RIGHT -> state.copy(backFocused = false)
+                SessionDirection.UP, SessionDirection.LEFT -> enterLeftNav(state)
+                SessionDirection.DOWN, SessionDirection.RIGHT -> state
             }
         }
         if (state.route != AppRoute.HOME) return state
@@ -716,7 +701,7 @@ object AppSessionReducer {
                 } else if (state.route == AppRoute.GUIDE || state.route == AppRoute.SAFETY) {
                     confirmGuide(state)
                 } else if (state.route == AppRoute.MY_DEVICES) {
-                    if (state.backFocused) back(state) else state
+                    state
                 } else if (state.route != AppRoute.HOME) {
                     state
                 } else {
@@ -843,42 +828,28 @@ object AppSessionReducer {
     ): AppSessionState {
         val topic = GuideCatalog.resolve(state.guideTopic)
         val back = GuideCatalog.backFocusKey
-        // 阅读页：默认不聚焦返回按钮；向上/左进入返回按钮，再向左进入左侧导航；下/右回到阅读内容。
+        // 阅读页没有可聚焦内容（返回按钮固定显示 B 但不可选）：左键直接进入左侧导航列。
         if (state.route == AppRoute.SAFETY || topic != null) {
-            val current = state.guideFocus
-            return when (direction) {
-                SessionDirection.UP, SessionDirection.LEFT -> when (current) {
-                    back -> enterLeftNav(state)
-                    else -> state.copy(guideFocus = back)
-                }
-                SessionDirection.DOWN, SessionDirection.RIGHT -> when (current) {
-                    back -> state.copy(guideFocus = null)
-                    else -> state
-                }
-            }
+            return if (direction == SessionDirection.LEFT) enterLeftNav(state) else state
         }
-        // 目录页：返回按钮在上方；其余按列导航（平板两列，掌机一列）。
-        val current = state.guideFocus
-        if (current == null || current == back) {
-            return when (direction) {
-                SessionDirection.UP -> state.copy(guideFocus = back)
-                SessionDirection.DOWN -> state.copy(
-                    guideFocus = GuideCatalog.focusColumns(guideTwoColumns).first().firstOrNull()?.storageKey
-                )
-                SessionDirection.LEFT -> if (current == back) enterLeftNav(state) else state
-                SessionDirection.RIGHT -> state.copy(
-                    guideFocus = GuideCatalog.focusColumns(guideTwoColumns).first().firstOrNull()?.storageKey
-                )
-            }
-        }
+        // 目录页按列导航（平板两列，掌机一列）；最左列再按左进入左侧导航列。
+        val current = state.guideFocus?.takeIf { it != back }
         val columns = GuideCatalog.focusColumns(guideTwoColumns)
+        val firstKey = columns.first().firstOrNull()?.storageKey
+        if (current == null) {
+            return when (direction) {
+                SessionDirection.DOWN, SessionDirection.RIGHT -> state.copy(guideFocus = firstKey)
+                SessionDirection.LEFT -> enterLeftNav(state)
+                SessionDirection.UP -> state
+            }
+        }
         val colIndex = columns.indexOfFirst { column -> column.any { it.storageKey == current } }
-        if (colIndex < 0) return state.copy(guideFocus = back)
+        if (colIndex < 0) return state.copy(guideFocus = firstKey)
         val column = columns[colIndex]
         val index = column.indexOfFirst { it.storageKey == current }.coerceAtLeast(0)
         return when (direction) {
             SessionDirection.UP -> if (index == 0) {
-                state.copy(guideFocus = back)
+                state
             } else {
                 state.copy(guideFocus = column[index - 1].storageKey)
             }
@@ -904,15 +875,10 @@ object AppSessionReducer {
 
     private fun confirmGuide(state: AppSessionState): AppSessionState {
         val focus = state.guideFocus
-        if (state.route == AppRoute.SAFETY) {
-            return if (focus == GuideCatalog.backFocusKey) back(state) else state
-        }
+        if (state.route == AppRoute.SAFETY) return state
         val topic = GuideCatalog.resolve(state.guideTopic)
-        if (topic != null) {
-            return if (focus == GuideCatalog.backFocusKey) back(state) else state
-        }
-        if (focus == null) return state
-        if (focus == GuideCatalog.backFocusKey) return back(state)
+        if (topic != null) return state
+        if (focus == null || focus == GuideCatalog.backFocusKey) return state
         val selected = GuideCatalog.resolve(focus) ?: return state
         return state.copy(
             guideTopic = selected.storageKey,

@@ -66,6 +66,7 @@ import com.gamepad.controller.domain.model.HomeFocusKey
 import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.components.rp.RpKeycap
+import com.gamepad.controller.presentation.components.rp.RpKeycapHint
 import com.gamepad.controller.presentation.components.rp.RpStatusDot
 import com.gamepad.controller.presentation.components.rp.accentColor
 import com.gamepad.controller.presentation.components.rp.rpCenteredTextStyle
@@ -172,7 +173,10 @@ fun RpHomeNavColumn(
             focus = if (navFocused) session.focus else null,
             focusedBackground = !hasActiveNav,
             metrics = metrics,
-            onClick = { onEvent(AppSessionEvent.ToggleDeviceDropdown) }
+            onClick = {
+                onEvent(AppSessionEvent.Focus(HomeFocusKey.DEVICE_SWITCHER))
+                onEvent(AppSessionEvent.ToggleDeviceDropdown)
+            }
         )
         if (globalStatus.alert != null || home.alert != null) {
             Spacer(Modifier.height((metrics.navPaddingVerticalDp * 0.55f).dp))
@@ -299,7 +303,7 @@ private fun DeviceHeader(
                     modifier = Modifier.size(metrics.iconSizeDp.dp)
                 )
             }
-            Row(
+            if (home.connected) Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy((metrics.baseSp * 0.28f).dp),
                 modifier = Modifier.padding(start = 6.dp)
@@ -322,14 +326,14 @@ private fun DeviceHeader(
             }
         }
 
-        Row(
+        if (home.connected) Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy((metrics.baseSp * 0.45f).dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = (metrics.navPaddingHorizontalDp * 0.5f).dp)
         ) {
-            if (home.connected) {
+            run {
                 val batteryPercent = home.batteryPercent
                 val batteryLevel = home.batteryLevel
                 if (batteryPercent != null && batteryLevel != null) {
@@ -355,14 +359,6 @@ private fun DeviceHeader(
                     color = if (globalStatus.stateFault) RpColors.DangerFg else home.bodyState.accentColor(),
                     fontSize = metrics.smallSp.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-            } else {
-                RpStatusDot(color = RpColors.TextMuted, sizeDp = 6f * metrics.scale)
-                Text(
-                    text = home.linkLabel,
-                    color = RpColors.TextSecondary,
-                    fontSize = metrics.smallSp.sp,
                     maxLines = 1
                 )
             }
@@ -438,9 +434,9 @@ private fun PrimaryCta(
                 )
             }
         }
-        if (focused && metrics.hasGamepad) {
+        if (metrics.hasGamepad && focused) {
             RpKeycap(label = "A", sizeDp = metrics.keycapSizeDp, highlighted = true)
-        } else {
+        } else if (!metrics.hasGamepad) {
             Icon(
                 imageVector = Icons.Filled.ChevronRight,
                 contentDescription = null,
@@ -518,20 +514,21 @@ private fun HomeFeatureRow(
                 )
             }
         }
-        if (focused && metrics.hasGamepad) {
-            RpKeycap(
-                label = "A",
-                sizeDp = metrics.keycapSizeDp * if (compact) 0.88f else 0.92f,
-                highlighted = true
-            )
-        } else if (feature.trailing != null) {
+        if (feature.trailing != null) {
             Text(
                 text = feature.trailing,
                 color = RpColors.TextMuted,
                 fontSize = metrics.smallSp.sp,
                 maxLines = 1
             )
-        } else if (!compact) {
+        }
+        if (metrics.hasGamepad) {
+            RpKeycapHint(
+                label = "A",
+                metrics = metrics,
+                highlighted = focused
+            )
+        } else if (focused) {
             Icon(
                 imageVector = Icons.Filled.ChevronRight,
                 contentDescription = null,
@@ -709,8 +706,8 @@ private fun DropdownRow(
                     .padding(horizontal = 7.dp, vertical = 3.dp)
             )
         }
-        if (focused && metrics.hasGamepad) {
-            RpKeycap(label = "A", sizeDp = metrics.keycapSizeDp * 0.9f, highlighted = true)
+        if (metrics.hasGamepad) {
+            RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
         }
     }
 }

@@ -59,6 +59,7 @@ import com.gamepad.controller.domain.model.HomeToolId
 import com.gamepad.controller.domain.model.HomeUiModel
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.components.rp.RpKeycap
+import com.gamepad.controller.presentation.components.rp.RpKeycapHint
 import com.gamepad.controller.presentation.components.rp.rpCenteredTextStyle
 import com.gamepad.controller.presentation.stage.HomeRobotStage
 import com.gamepad.controller.presentation.stage.RobotStage
@@ -77,7 +78,9 @@ fun HomePage(
     metrics: RpLayoutMetrics,
     stage: RobotStage,
     onEvent: (AppSessionEvent) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    rightStickX: Float = 0f,
+    rightStickY: Float = 0f
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -114,6 +117,8 @@ fun HomePage(
                 metrics = metrics,
                 centerRequest = centerRequest,
                 onViewChanged = { stageView.value = it },
+                rightStickX = rightStickX,
+                rightStickY = rightStickY,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -331,8 +336,8 @@ private fun FloatingCallout(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            if (metrics.hasGamepad && focused) {
-                RpKeycap(label = "A", sizeDp = metrics.keycapSizeDp * 0.72f, highlighted = true)
+            if (metrics.hasGamepad) {
+                RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
             } else {
                 Icon(
                     imageVector = Icons.Filled.ChevronRight,
@@ -418,8 +423,8 @@ private fun HomeToolButton(
                 overflow = TextOverflow.Ellipsis,
                 style = rpCenteredTextStyle()
             )
-            if (focused && metrics.hasGamepad) {
-                RpKeycap(label = "A", sizeDp = metrics.keycapSizeDp * 0.85f, highlighted = true)
+            if (metrics.hasGamepad) {
+                RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
             }
         }
     }

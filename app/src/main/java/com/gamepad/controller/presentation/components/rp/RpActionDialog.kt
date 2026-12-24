@@ -48,7 +48,8 @@ fun RpActionDialog(
     modifier: Modifier = Modifier,
     secondaryLabel: String? = null,
     onSecondary: (() -> Unit)? = null,
-    primaryDanger: Boolean = false
+    primaryDanger: Boolean = false,
+    focusedAction: RpDialogAction? = null
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -100,11 +101,15 @@ fun RpActionDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.55f).dp)
                     ) {
+                        val secondaryFocused = focusedAction == RpDialogAction.SECONDARY
                         RpSecondaryButton(
                             text = secondaryLabel,
                             onClick = onSecondary ?: onDismiss,
                             metrics = metrics,
                             modifier = Modifier.weight(1f),
+                            keycap = if (metrics.hasGamepad && secondaryFocused) "B" else null,
+                            keycapHighlighted = secondaryFocused,
+                            focused = secondaryFocused,
                             heightDp = metrics.buttonHeightDp * 0.95f
                         )
                         RpDialogPrimaryButton(
@@ -112,6 +117,8 @@ fun RpActionDialog(
                             danger = primaryDanger,
                             onClick = onPrimary,
                             metrics = metrics,
+                            keycap = if (metrics.hasGamepad && focusedAction == RpDialogAction.PRIMARY) "A" else null,
+                            focused = focusedAction == RpDialogAction.PRIMARY,
                             modifier = Modifier.weight(1.15f)
                         )
                     }
@@ -121,6 +128,8 @@ fun RpActionDialog(
                         danger = primaryDanger,
                         onClick = onPrimary,
                         metrics = metrics,
+                        keycap = if (metrics.hasGamepad && (focusedAction == null || focusedAction == RpDialogAction.PRIMARY)) "A" else null,
+                        focused = focusedAction == null || focusedAction == RpDialogAction.PRIMARY,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -135,6 +144,8 @@ private fun RpDialogPrimaryButton(
     danger: Boolean,
     onClick: () -> Unit,
     metrics: RpLayoutMetrics,
+    keycap: String? = null,
+    focused: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
@@ -143,15 +154,24 @@ private fun RpDialogPrimaryButton(
             .height((metrics.buttonHeightDp * 0.95f).dp)
             .clip(shape)
             .background(if (danger) RpColors.Danger else RpColors.Brand)
+            .then(if (focused) Modifier.background(RpFocusBg, shape) else Modifier)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = text,
-            color = Color.White,
-            fontSize = (metrics.baseSp + 1f).sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy((metrics.baseSp * 0.35f).dp)
+        ) {
+            if (keycap != null) {
+                RpKeycap(label = keycap, sizeDp = metrics.keycapSizeDp * 0.9f, highlighted = focused)
+            }
+            Text(
+                text = text,
+                color = Color.White,
+                fontSize = (metrics.baseSp + 1f).sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
     }
 }

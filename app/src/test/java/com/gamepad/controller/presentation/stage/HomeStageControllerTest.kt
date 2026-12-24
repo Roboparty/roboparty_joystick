@@ -229,4 +229,31 @@ class HomeStageControllerTest {
         c.setDetailMode(false, 1050L)
         assertEquals(movedPose, c.view)
     }
+
+    @Test
+    fun rightStickRotatesPreviewWithDeadzoneAndClampsPitch() {
+        val (c, stage) = controller()
+        assertFalse(c.onRightStick(0.1f, 0.1f, 16f, 100L))
+        assertTrue(stage.views.isEmpty())
+
+        assertTrue(c.onRightStick(0.8f, 0.6f, 100f, 200L))
+        val v = stage.views.last()
+        assertTrue(v.yaw != StageView.DEFAULT_YAW)
+        assertTrue(v.pitch > StageView.DEFAULT_PITCH)
+        val zoomBefore = v.zoom
+        assertEquals(1.0, zoomBefore, 1e-6)
+
+        // 俯仰限幅与手指拖动一致
+        c.onRightStick(0f, 1f, 10_000f, 300L)
+        assertEquals(HomeStageController.MAX_PITCH, c.view.pitch, 1e-6)
+        c.onRightStick(0f, -1f, 10_000f, 400L)
+        assertEquals(HomeStageController.MIN_PITCH, c.view.pitch, 1e-6)
+
+        // 详情模式屏蔽右摇杆
+        c.setDetailMode(true, 500L)
+        val views = stage.views.size
+        assertFalse(c.onRightStick(1f, 0f, 100f, 600L))
+        assertEquals(views, stage.views.size)
+    }
+
 }

@@ -172,27 +172,12 @@ class GuideNavigationModelTest {
         assertEquals(GuideReturnTarget.HOME, state.guideReturnTo)
         assertNull(state.guideFocus)
 
-        // 阅读页：向上聚焦返回按钮，再按 A 返回目录
+        // 阅读页没有可聚焦项：方向键不会聚焦返回按钮；B 返回目录
         state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.UP))
-        assertEquals(GuideCatalog.backFocusKey, state.guideFocus)
-        state = dispatch(state, AppSessionEvent.Confirm)
+        assertNull(state.guideFocus)
+        state = dispatch(state, AppSessionEvent.Back)
         assertEquals(AppRoute.GUIDE, state.route)
         assertNull(state.guideTopic)
-
-        // 阅读页：向下从返回按钮回到内容（不默认显示返回焦点）
-        val topicState = dispatch(
-            AppSessionState(),
-            AppSessionEvent.GuideTopicClick(GuideTopic.QUICKSTART)
-        ).let { dispatch(it, AppSessionEvent.OpenGuide(GuideTopic.QUICKSTART, GuideReturnTarget.HOME)) }
-        var reading = dispatch(
-            AppSessionState(),
-            AppSessionEvent.FeatureClick(HomeFeatureId.GUIDE)
-        ).let { dispatch(it, AppSessionEvent.GuideTopicClick(GuideTopic.QUICKSTART)) }
-        reading = dispatch(reading, AppSessionEvent.MoveFocus(SessionDirection.UP))
-        assertEquals(GuideCatalog.backFocusKey, reading.guideFocus)
-        reading = dispatch(reading, AppSessionEvent.MoveFocus(SessionDirection.DOWN))
-        assertNull(reading.guideFocus)
-        assertTrue(topicState.route == AppRoute.GUIDE)
     }
 
     @Test
@@ -208,19 +193,19 @@ class GuideNavigationModelTest {
         state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT))
         assertEquals(GuideTopic.CONNECT.storageKey, state.guideFocus)
 
-        // 列内向下到底，再向上回到返回按钮，再向左进入左侧导航
+        // 列内向下到底，再向上停在顶部（返回按钮不可选），再向左进入左侧导航
         repeat(4) { state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.DOWN)) }
         assertEquals(GuideTopic.SHUTDOWN.storageKey, state.guideFocus)
         repeat(6) { state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.UP)) }
-        assertEquals(GuideCatalog.backFocusKey, state.guideFocus)
+        assertEquals(GuideTopic.QUICKSTART.storageKey, state.guideFocus)
         state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT))
         assertTrue(state.subpageNavFocused)
         assertEquals(HomeFocusKey.NAV_GUIDE, state.focus)
         state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.RIGHT))
         assertFalse(state.subpageNavFocused)
-        assertEquals(GuideCatalog.backFocusKey, state.guideFocus)
-        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.DOWN))
         assertEquals(GuideTopic.QUICKSTART.storageKey, state.guideFocus)
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.DOWN))
+        assertEquals(GuideTopic.CONNECT.storageKey, state.guideFocus)
     }
 
     @Test
@@ -235,20 +220,18 @@ class GuideNavigationModelTest {
     }
 
     @Test
-    fun myDevicesCanFocusBackAndLeftNav() {
+    fun myDevicesBackIsNotFocusableAndLeftEntersNav() {
         var state = dispatch(AppSessionState(), AppSessionEvent.FeatureClick(HomeFeatureId.DEVICES))
         assertEquals(AppRoute.MY_DEVICES, state.route)
         assertEquals(HomeFocusKey.NAV_DEVICES, state.focus)
         assertFalse(state.subpageNavFocused)
         state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT))
-        assertTrue(state.backFocused)
-        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT))
         assertTrue(state.subpageNavFocused)
+        assertFalse(state.backFocused)
         state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.RIGHT))
         assertFalse(state.subpageNavFocused)
-        assertTrue(state.backFocused)
-        state = dispatch(state, AppSessionEvent.Confirm)
-        assertEquals(AppRoute.HOME, state.route)
+        assertFalse(state.backFocused)
+        assertEquals(AppRoute.MY_DEVICES, state.route)
     }
 
     @Test

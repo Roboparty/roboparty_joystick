@@ -50,7 +50,8 @@ import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 fun DeviceDetailDialog(
     model: DeviceDetailModel,
     metrics: RpLayoutMetrics,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    focusedAction: RpDialogAction? = null
 ) {
     Dialog(
         onDismissRequest = onClose,
@@ -182,6 +183,9 @@ fun DeviceDetailDialog(
                     onClick = onClose,
                     metrics = metrics,
                     modifier = Modifier.fillMaxWidth(),
+                    keycap = if (metrics.hasGamepad && focusedAction == RpDialogAction.PRIMARY) "A" else null,
+                    keycapHighlighted = focusedAction == RpDialogAction.PRIMARY,
+                    focused = focusedAction == RpDialogAction.PRIMARY,
                     heightDp = metrics.buttonHeightDp * 0.95f
                 )
             }

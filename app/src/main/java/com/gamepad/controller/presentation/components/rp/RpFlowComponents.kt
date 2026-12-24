@@ -238,13 +238,18 @@ fun RpTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     focusRequester: FocusRequester? = null,
+    highlighted: Boolean = false,
+    onFocusedChanged: ((Boolean) -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.9f).dp)
     val fieldModifier = modifier
         .height((metrics.buttonHeightDp * 1.15f).dp)
-        .onFocusChanged { focused = it.isFocused }
+        .onFocusChanged {
+            focused = it.isFocused
+            onFocusedChanged?.invoke(it.isFocused)
+        }
         .let { base ->
             if (focusRequester != null) base.focusRequester(focusRequester) else base
         }
@@ -269,10 +274,16 @@ fun RpTextField(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(shape)
-                    .background(if (enabled) RpColors.Surface else RpColors.Surface.copy(alpha = 0.6f))
+                    .background(
+                        when {
+                            focused || highlighted -> RpColors.Raise
+                            enabled -> RpColors.Surface
+                            else -> RpColors.Surface.copy(alpha = 0.6f)
+                        }
+                    )
                     .border(
-                        width = if (focused) 2.dp else 1.dp,
-                        color = if (focused) RpColors.Brand else RpColors.Line,
+                        width = if (focused || highlighted) 2.dp else 1.dp,
+                        color = if (focused || highlighted) RpColors.Brand else RpColors.Line,
                         shape = shape
                     )
                     .padding(start = (metrics.contentPaddingDp * 1.1f).dp, end = 4.dp)
@@ -303,7 +314,8 @@ fun RpCheckboxRow(
     label: String,
     metrics: RpLayoutMetrics,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    highlighted: Boolean = false
 ) {
     val boxSize = (metrics.baseSp * 1.25f).dp
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.42f).dp)
@@ -312,6 +324,7 @@ fun RpCheckboxRow(
         horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.65f).dp),
         modifier = modifier
             .clip(RoundedCornerShape((metrics.cornerRadiusDp * 0.5f).dp))
+            .background(if (highlighted) RpFocusBg else Color.Transparent)
             .toggleable(
                 value = checked,
                 enabled = enabled,
@@ -347,6 +360,7 @@ fun RpCheckboxRow(
             fontWeight = FontWeight.Medium,
             maxLines = 1
         )
+        RpKeycapHint(label = "A", metrics = metrics, highlighted = highlighted)
     }
 }
 

@@ -30,7 +30,9 @@ fun HomeRobotStage(
     metrics: RpLayoutMetrics,
     modifier: Modifier = Modifier,
     centerRequest: Int = 0,
-    onViewChanged: (StageView) -> Unit = {}
+    onViewChanged: (StageView) -> Unit = {},
+    rightStickX: Float = 0f,
+    rightStickY: Float = 0f
 ) {
     // 模型首帧就绪前不叠加静态占位图（避免回到首页时闪白）；未加载时只保留深色背景。
     Box(modifier = modifier) {
@@ -44,6 +46,7 @@ fun HomeRobotStage(
             update = { view ->
                 view.setDetailMode(detailMode)
                 view.syncCenterRequest(centerRequest)
+                view.setRightStick(rightStickX, rightStickY)
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -72,6 +75,25 @@ private class StageSurfaceHostView(
         configProvider = { stage.config.value },
         refreshHzProvider = { refreshHz }
     )
+
+    private var stickX = 0f
+    private var stickY = 0f
+    private var stickFrameActive = false
+    private var lastStickFrameMs = 0L
+    private val stickFrame = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            val dt = if (lastStickFrameMs == 0L) 16f else (now - lastStickFrameMs).toFloat()
+            lastStickFrameMs = now
+            val moving = controller.onRightStick(stickX, stickY, dt.coerceIn(1f, 50f), now)
+            if (moving || stickX != 0f || stickY != 0f) {
+                postOnAnimation(this)
+            } else {
+                stickFrameActive = false
+                lastStickFrameMs = 0L
+            }
+        }
+    }
 
     private val resetFrame = object : Runnable {
         override fun run() {
@@ -103,6 +125,19 @@ private class StageSurfaceHostView(
         if (controller.isDetailMode) {
             resetAnimating = false
             removeCallbacks(resetFrame)
+        }
+    }
+
+    fun setRightStick(x: Float, y: Float) {
+        stickX = x
+        stickY = y
+        if (x == 0f && y == 0f) {
+            lastStickFrameMs = 0L
+        } else if (!stickFrameActive) {
+            stickFrameActive = true
+            lastStickFrameMs = 0L
+            removeCallbacks(stickFrame)
+            postOnAnimation(stickFrame)
         }
     }
 

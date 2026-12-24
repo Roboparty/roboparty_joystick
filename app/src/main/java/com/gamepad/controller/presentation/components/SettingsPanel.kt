@@ -60,6 +60,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -76,6 +78,8 @@ import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.components.rp.RpBanner
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
 import com.gamepad.controller.presentation.components.rp.RpKeycap
+import com.gamepad.controller.presentation.components.rp.RpKeycapHint
+import com.gamepad.controller.presentation.components.rp.RpKeycapHints
 import com.gamepad.controller.presentation.components.rp.RpPageBackButton
 import com.gamepad.controller.presentation.components.rp.RpPrimaryButton
 import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
@@ -311,7 +315,7 @@ fun SettingsCenter(
             Column(modifier = Modifier.fillMaxSize()) {
                 SettingsCenterHeader(
                     metrics = metrics,
-                    backFocused = !navFocused && navController.pane == SettingsPane.BACK,
+                    backFocused = false,
                     showDiscardHint = showDiscardHint,
                     onBack = { applyEvent(SettingsCenterEvent.Exit) }
                 )
@@ -343,6 +347,17 @@ fun SettingsCenter(
                         .fillMaxWidth()
                         .weight(1f)
                         .onSizeChanged { contentViewportHeightPx = it.height }
+                        .onGloballyPositioned { coords ->
+                            val pos = coords.positionInWindow()
+                            navController.setViewport(
+                                androidx.compose.ui.geometry.Rect(
+                                    pos.x,
+                                    pos.y,
+                                    pos.x + coords.size.width,
+                                    pos.y + coords.size.height
+                                )
+                            )
+                        }
                         .padding(
                             horizontal = (metrics.contentPaddingDp * 1.1f).dp,
                             vertical = (metrics.contentPaddingDp * 0.35f).dp
@@ -372,6 +387,7 @@ fun SettingsCenter(
                                 appVersion = appVersion,
                                 showRobotInfoEntry = showRobotInfoEntry,
                                 metrics = metrics,
+                                navController = navController,
                                 onOpenSafety = { currentOnOpenSafety() },
                                 onOpenRobotInfo = { currentOnOpenRobotInfo() }
                             )
@@ -391,6 +407,7 @@ fun SettingsCenter(
                 HighSpeedWarningDialog(
                     targetTenths = targetTenths,
                     metrics = metrics,
+                    navController = navController,
                     onCancel = { applyEvent(SettingsCenterEvent.CancelHighSpeedWarning) },
                     onConfirm = { applyEvent(SettingsCenterEvent.ConfirmHighSpeedWarning) }
                 )
@@ -508,13 +525,9 @@ private fun SettingsTab(
             overflow = TextOverflow.Ellipsis,
             style = rpCenteredTextStyle()
         )
-        if (focused && metrics.hasGamepad) {
+        if (metrics.hasGamepad) {
             Spacer(Modifier.width((metrics.smallSp * 0.25f).dp))
-            RpKeycap(
-                label = "A",
-                sizeDp = metrics.keycapSizeDp * 0.82f,
-                highlighted = true
-            )
+            RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
         }
     }
 }
@@ -523,6 +536,7 @@ private fun SettingsTab(
 private fun SettingsCard(
     metrics: RpLayoutMetrics,
     modifier: Modifier = Modifier,
+    focused: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.35f).dp)
@@ -531,6 +545,7 @@ private fun SettingsCard(
             .fillMaxWidth()
             .clip(shape)
             .background(RpColors.Surface)
+            .then(if (focused) Modifier.background(com.gamepad.controller.presentation.components.rp.RpFocusBg, shape) else Modifier)
             .border(1.dp, RpColors.Line, shape)
             .padding(
                 horizontal = (metrics.contentPaddingDp * 1.15f).dp,
@@ -604,7 +619,7 @@ private fun MotionSettingsPane(
             )
         }
 
-        val sliderShape = RoundedCornerShape((metrics.cornerRadiusDp * 0.85f).dp)
+        val sliderShape = RoundedCornerShape((metrics.cornerRadiusDp).dp)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy((metrics.contentPaddingDp * 0.45f).dp),
@@ -620,7 +635,6 @@ private fun MotionSettingsPane(
                     onAdjustLeft = { onEvent(SettingsCenterEvent.DecreaseSpeed) },
                     onAdjustRight = { onEvent(SettingsCenterEvent.IncreaseSpeed) }
                 )
-                .padding(2.dp)
         ) {
             RpSecondaryButton(
                 text = "− 0.1",
@@ -686,6 +700,11 @@ private fun MotionSettingsPane(
                 modifier = Modifier.width((metrics.baseSp * 4.5f).dp),
                 heightDp = metrics.buttonHeightDp * 0.9f
             )
+            RpKeycapHints(
+                labels = listOf("←", "→"),
+                metrics = metrics,
+                highlighted = sliderFocused
+            )
         }
 
         if (offlineNotice != null) {
@@ -704,53 +723,53 @@ private fun MotionSettingsPane(
             ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val buttonShape = RoundedCornerShape((metrics.cornerRadiusDp * 0.85f).dp)
+            val buttonShape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
+            val resetFocused = navController.pane == SettingsPane.CONTENT &&
+                navController.focusedContentId == ITEM_SPEED_RESET
             // enabled 变化时重建按钮节点：真机上观察到背景/描边颜色切换后未重绘，key 保证状态切换即时生效。
-            key(canReset) {
-            Box(
-                modifier = Modifier
-                    .settingsNavItem(
+            key(canReset, resetFocused) {
+                Box(
+                    modifier = Modifier.settingsNavItem(
                         id = ITEM_SPEED_RESET,
                         shape = buttonShape,
                         enabled = true,
                         focusable = true,
                         onConfirm = { onEvent(SettingsCenterEvent.ResetDefault) }
                     )
-                    .padding(2.dp)
-            ) {
-                RpSecondaryButton(
-                    text = "恢复默认（0.8 m/s）",
-                    onClick = { onEvent(SettingsCenterEvent.ResetDefault) },
-                    metrics = metrics,
-                    enabled = canReset,
-                    heightDp = metrics.buttonHeightDp * 0.9f
-                )
-            }
+                ) {
+                    RpSecondaryButton(
+                        text = "恢复默认（0.8 m/s）",
+                        onClick = { onEvent(SettingsCenterEvent.ResetDefault) },
+                        metrics = metrics,
+                        enabled = canReset,
+                        keycap = if (metrics.hasGamepad && resetFocused) "A" else null,
+                        keycapHighlighted = resetFocused,
+                        focused = resetFocused,
+                        heightDp = metrics.buttonHeightDp * 0.9f
+                    )
+                }
             }
             key(canApply, sliderFocused, applyFocused) {
-            Box(
-                modifier = Modifier
-                    .settingsNavItem(
+                Box(
+                    modifier = Modifier.settingsNavItem(
                         id = ITEM_SPEED_APPLY,
                         shape = buttonShape,
                         enabled = true,
                         focusable = true,
                         onConfirm = { onEvent(SettingsCenterEvent.ConfirmApply) }
                     )
-                    .padding(2.dp)
-            ) {
-                val showKeycap = metrics.hasGamepad && canApply &&
-                    (sliderFocused || applyFocused)
-                RpPrimaryButton(
-                    text = "确认调整",
-                    onClick = { onEvent(SettingsCenterEvent.ConfirmApply) },
-                    metrics = metrics,
-                    enabled = canApply,
-                    keycap = if (showKeycap) "A" else null,
-                    keycapHighlighted = true,
-                    heightDp = metrics.buttonHeightDp * 0.9f
-                )
-            }
+                ) {
+                    RpPrimaryButton(
+                        text = "确认调整",
+                        onClick = { onEvent(SettingsCenterEvent.ConfirmApply) },
+                        metrics = metrics,
+                        enabled = canApply,
+                        keycap = if (metrics.hasGamepad && applyFocused) "A" else null,
+                        keycapHighlighted = applyFocused,
+                        focused = applyFocused,
+                        heightDp = metrics.buttonHeightDp * 0.9f
+                    )
+                }
             }
         }
     }
@@ -806,24 +825,24 @@ private fun ControllerSettingsPane(
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.35f).dp)
     val focused = navController.pane == SettingsPane.CONTENT &&
         navController.focusedContentId == ITEM_HAPTICS
-    SettingsCard(metrics = metrics) {
+    SettingsCard(
+        metrics = metrics,
+        focused = focused,
+        modifier = Modifier.settingsNavItem(
+            id = ITEM_HAPTICS,
+            shape = shape,
+            enabled = true,
+            focusable = true,
+            onConfirm = onToggle,
+            drawHighlight = false
+        )
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .settingsNavItem(
-                    id = ITEM_HAPTICS,
-                    shape = shape,
-                    enabled = true,
-                    focusable = true,
-                    onConfirm = onToggle
-                )
                 .clickable(onClick = onToggle)
-                .padding(
-                    horizontal = (metrics.contentPaddingDp * 0.5f).dp,
-                    vertical = (metrics.smallSp * 0.25f).dp
-                )
         ) {
             Column(
                 modifier = Modifier
@@ -845,11 +864,17 @@ private fun ControllerSettingsPane(
                     lineHeight = (metrics.smallSp * 1.45f).sp
                 )
             }
-            RpToggleSwitch(
-                checked = hapticsEnabled,
-                metrics = metrics,
-                focused = focused
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.4f).dp)
+            ) {
+                RpToggleSwitch(
+                    checked = hapticsEnabled,
+                    metrics = metrics,
+                    focused = focused
+                )
+                RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
+            }
         }
     }
 }
@@ -891,6 +916,7 @@ private fun AboutAppPane(
     appVersion: String,
     showRobotInfoEntry: Boolean,
     metrics: RpLayoutMetrics,
+    navController: SettingsNavController,
     onOpenSafety: () -> Unit,
     onOpenRobotInfo: () -> Unit
 ) {
@@ -931,45 +957,51 @@ private fun AboutAppPane(
                 }
             }
         }
-        val actionShape = RoundedCornerShape((metrics.cornerRadiusDp * 0.85f).dp)
+        val actionShape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
+        val aboutRobotFocused = navController.pane == SettingsPane.CONTENT &&
+            navController.focusedContentId == ITEM_ABOUT_ROBOT
+        val aboutSafetyFocused = navController.pane == SettingsPane.CONTENT &&
+            navController.focusedContentId == ITEM_ABOUT_SAFETY
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val stacked = maxWidth < (metrics.baseSp * 22f).dp
             val content: @Composable () -> Unit = {
                 if (showRobotInfoEntry) {
                     Box(
-                        modifier = Modifier
-                            .settingsNavItem(
-                                id = ITEM_ABOUT_ROBOT,
-                                shape = actionShape,
-                                enabled = true,
-                                focusable = true,
-                                onConfirm = onOpenRobotInfo
-                            )
-                            .padding(2.dp)
+                        modifier = Modifier.settingsNavItem(
+                            id = ITEM_ABOUT_ROBOT,
+                            shape = actionShape,
+                            enabled = true,
+                            focusable = true,
+                            onConfirm = onOpenRobotInfo
+                        )
                     ) {
                         RpSecondaryButton(
                             text = "查看机器人信息",
                             onClick = onOpenRobotInfo,
                             metrics = metrics,
+                            keycap = if (metrics.hasGamepad && aboutRobotFocused) "A" else null,
+                            keycapHighlighted = aboutRobotFocused,
+                            focused = aboutRobotFocused,
                             heightDp = metrics.buttonHeightDp * 0.9f
                         )
                     }
                 }
                 Box(
-                    modifier = Modifier
-                        .settingsNavItem(
-                            id = ITEM_ABOUT_SAFETY,
-                            shape = actionShape,
-                            enabled = true,
-                            focusable = true,
-                            onConfirm = onOpenSafety
-                        )
-                        .padding(2.dp)
+                    modifier = Modifier.settingsNavItem(
+                        id = ITEM_ABOUT_SAFETY,
+                        shape = actionShape,
+                        enabled = true,
+                        focusable = true,
+                        onConfirm = onOpenSafety
+                    )
                 ) {
                     RpSecondaryButton(
                         text = "查看安全须知",
                         onClick = onOpenSafety,
                         metrics = metrics,
+                        keycap = if (metrics.hasGamepad && aboutSafetyFocused) "A" else null,
+                        keycapHighlighted = aboutSafetyFocused,
+                        focused = aboutSafetyFocused,
                         heightDp = metrics.buttonHeightDp * 0.9f
                     )
                 }
@@ -1000,6 +1032,7 @@ private fun AboutAppPane(
 private fun HighSpeedWarningDialog(
     targetTenths: Int,
     metrics: RpLayoutMetrics,
+    navController: SettingsNavController,
     onCancel: () -> Unit,
     onConfirm: () -> Unit
 ) {
@@ -1052,41 +1085,45 @@ private fun HighSpeedWarningDialog(
                         Alignment.End
                     )
                 ) {
-                    val buttonShape = RoundedCornerShape((metrics.cornerRadiusDp * 0.85f).dp)
+                    val buttonShape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
+                    val cancelFocused = navController.dialogFocusedId == "settings-highspeed-cancel"
+                    val confirmFocused = navController.dialogFocusedId == "settings-highspeed-confirm"
                     Box(
-                        modifier = Modifier
-                            .settingsNavItem(
-                                id = "settings-highspeed-cancel",
-                                shape = buttonShape,
-                                enabled = true,
-                                focusable = true,
-                                inDialog = true,
-                                onConfirm = onCancel
-                            )
-                            .padding(2.dp)
+                        modifier = Modifier.settingsNavItem(
+                            id = "settings-highspeed-cancel",
+                            shape = buttonShape,
+                            enabled = true,
+                            focusable = true,
+                            inDialog = true,
+                            onConfirm = onCancel
+                        )
                     ) {
                         RpSecondaryButton(
                             text = "取消",
                             onClick = onCancel,
-                            metrics = metrics
+                            metrics = metrics,
+                            keycap = if (metrics.hasGamepad && cancelFocused) "B" else null,
+                            keycapHighlighted = cancelFocused,
+                            focused = cancelFocused
                         )
                     }
                     Box(
-                        modifier = Modifier
-                            .settingsNavItem(
-                                id = "settings-highspeed-confirm",
-                                shape = buttonShape,
-                                enabled = true,
-                                focusable = true,
-                                inDialog = true,
-                                onConfirm = onConfirm
-                            )
-                            .padding(2.dp)
+                        modifier = Modifier.settingsNavItem(
+                            id = "settings-highspeed-confirm",
+                            shape = buttonShape,
+                            enabled = true,
+                            focusable = true,
+                            inDialog = true,
+                            onConfirm = onConfirm
+                        )
                     ) {
                         RpPrimaryButton(
                             text = "确认调整为 ${SettingsCenterPolicy.formatSpeed(targetTenths)}",
                             onClick = onConfirm,
-                            metrics = metrics
+                            metrics = metrics,
+                            keycap = if (metrics.hasGamepad && confirmFocused) "A" else null,
+                            keycapHighlighted = confirmFocused,
+                            focused = confirmFocused
                         )
                     }
                 }

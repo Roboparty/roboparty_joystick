@@ -189,6 +189,7 @@ fun RpPrimaryButton(
     leadingIcon: ImageVector? = null,
     keycap: String? = null,
     keycapHighlighted: Boolean = false,
+    focused: Boolean = false,
     heightDp: Float = metrics.buttonHeightDp
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
@@ -200,6 +201,7 @@ fun RpPrimaryButton(
             .height(heightDp.dp)
             .clip(shape)
             .background(if (active) RpColors.Brand else RpColors.Control)
+            .then(if (focused) Modifier.background(RpFocusBg, shape) else Modifier)
             .clickable(enabled = active) { onClick() }
             .alpha(if (enabled) 1f else 0.7f)
             .padding(horizontal = (metrics.contentPaddingDp * 1.4f).dp)
@@ -254,6 +256,7 @@ fun RpSecondaryButton(
     leadingIcon: ImageVector? = null,
     keycap: String? = null,
     keycapHighlighted: Boolean = false,
+    focused: Boolean = false,
     heightDp: Float = metrics.buttonHeightDp
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
@@ -265,6 +268,7 @@ fun RpSecondaryButton(
             .height(heightDp.dp)
             .clip(shape)
             .border(2.dp, if (active) RpColors.Edge else RpColors.Line, shape)
+            .then(if (focused) Modifier.background(RpFocusBg, shape) else Modifier)
             .clickable(enabled = active) { onClick() }
             .alpha(if (enabled) 1f else 0.55f)
             .padding(horizontal = (metrics.contentPaddingDp * 1.4f).dp)

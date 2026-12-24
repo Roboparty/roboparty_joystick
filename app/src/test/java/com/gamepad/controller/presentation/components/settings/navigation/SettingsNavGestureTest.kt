@@ -141,4 +141,23 @@ class SettingsNavGestureTest {
         )
         assertTrue(gesture.onButton(GamepadButton.RB, isDown = false, nowMs = 150L).isEmpty())
     }
+
+    @Test
+    fun `reset clears held direction so stale repeat never replays after focus switch`() {
+        val gesture = SettingsNavGesture()
+        assertEquals(
+            listOf(NavGestureEvent.Direction(NavDirection.RIGHT)),
+            gesture.onButton(GamepadButton.DPAD_RIGHT, isDown = true, nowMs = 0L)
+        )
+        // 模拟焦点切到子页后 UP 被外层丢弃：reset 必须清掉按住状态
+        gesture.reset()
+        assertTrue(gesture.tick(100L).isEmpty())
+        assertTrue(gesture.tick(10_000L).isEmpty())
+        // 再次按左只产生一次 LEFT，不会夹杂残留 RIGHT
+        assertEquals(
+            listOf(NavGestureEvent.Direction(NavDirection.LEFT)),
+            gesture.onButton(GamepadButton.DPAD_LEFT, isDown = true, nowMs = 11_000L)
+        )
+    }
+
 }

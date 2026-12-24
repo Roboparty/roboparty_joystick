@@ -43,7 +43,7 @@ class SettingsNavControllerTest {
     }
 
     @Test
-    fun `back button is reachable from tabs and can hand off to left nav`() {
+    fun `back button is not focusable and keys stay on tabs and content`() {
         val nav = SettingsNavController()
         nav.navItemCount = 3
         var backActions = 0
@@ -51,18 +51,18 @@ class SettingsNavControllerTest {
         nav.onBackAction = { backActions++ }
         nav.onRequestNavFocus = { navFocusRequests++ }
 
+        // 上方向不再进入返回按钮
         nav.handle(NavGestureEvent.Direction(NavDirection.UP))
-        assertEquals(SettingsPane.BACK, nav.pane)
-        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
         assertEquals(SettingsPane.SIDEBAR, nav.pane)
-
         nav.handle(NavGestureEvent.Direction(NavDirection.UP))
+        assertEquals(SettingsPane.SIDEBAR, nav.pane)
+        // 第一个 tab 按左进入左侧导航列，不会聚焦返回按钮
         nav.handle(NavGestureEvent.Direction(NavDirection.LEFT))
         assertEquals(1, navFocusRequests)
-        assertEquals(SettingsPane.BACK, nav.pane)
-
+        assertEquals(SettingsPane.SIDEBAR, nav.pane)
         nav.handle(NavGestureEvent.Confirm)
-        assertEquals(1, backActions)
+        assertEquals(SettingsPane.CONTENT, nav.pane)
+        assertEquals(0, backActions)
     }
 
     @Test

@@ -75,6 +75,7 @@ import com.gamepad.controller.presentation.components.rp.DeviceDetailDialog
 import com.gamepad.controller.presentation.components.rp.RpActionDialog
 import com.gamepad.controller.presentation.components.rp.RpBanner
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
+import com.gamepad.controller.presentation.components.rp.RpDialogAction
 import com.gamepad.controller.presentation.components.rp.RpKeycap
 import com.gamepad.controller.presentation.components.rp.RpToast
 import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
@@ -289,6 +290,14 @@ fun MainScreen(
     )
 
     var showDeviceDetail by remember { mutableStateOf(false) }
+    var myDevicesDialogFocus by remember { mutableStateOf(RpDialogAction.SECONDARY) }
+    LaunchedEffect(myDevicesDialog) {
+        myDevicesDialogFocus = if (myDevicesDialog?.secondaryLabel != null) {
+            RpDialogAction.SECONDARY
+        } else {
+            RpDialogAction.PRIMARY
+        }
+    }
 
     val homeUi = remember(
         uiState.connectionStatus,
@@ -388,6 +397,8 @@ fun MainScreen(
     val currentHome by rememberUpdatedState(homeUi)
     val currentHasGamepad by rememberUpdatedState(metrics.hasGamepad)
     val currentShowDeviceDetail by rememberUpdatedState(showDeviceDetail)
+    var homeRightStickX by remember { mutableStateOf(0f) }
+    var homeRightStickY by remember { mutableStateOf(0f) }
 
     val homeEvent: (AppSessionEvent) -> Unit = { event ->
         when {
@@ -421,14 +432,52 @@ fun MainScreen(
         }
     }
 
+    val mainNavGesture = remember { SettingsNavGesture() }
+    LaunchedEffect(session.route, session.subpageNavFocused) {
+        mainNavGesture.reset()
+    }
     // 手柄方向/A/B 导航复用设置页手势解析（方向 + A 确认/B 返回），并复用同一 reducer。
     // A+B 需同时按住满 1s，周期 tick 检查；停止事件优先于弹窗/页面导航。
     LaunchedEffect(Unit) {
-        val gesture = SettingsNavGesture()
+        val gesture = mainNavGesture
         suspend fun handleEvents(events: List<NavGestureEvent>) {
             events.forEach { event ->
                 if (event == NavGestureEvent.Estop) {
                     viewModel.sendIntent(UiIntent.Estop)
+                    return@forEach
+                }
+                val dialog = viewModel.myDevicesDialog.value
+                if (dialog != null) {
+                    when (event) {
+                        is NavGestureEvent.Direction -> when (event.direction) {
+                            NavDirection.LEFT, NavDirection.RIGHT -> {
+                                myDevicesDialogFocus = if (myDevicesDialogFocus == RpDialogAction.SECONDARY) {
+                                    RpDialogAction.PRIMARY
+                                } else {
+                                    RpDialogAction.SECONDARY
+                                }
+                            }
+                            else -> Unit
+                        }
+                        NavGestureEvent.Confirm -> {
+                            if (dialog.secondaryLabel != null &&
+                                myDevicesDialogFocus == RpDialogAction.SECONDARY
+                            ) {
+                                viewModel.onMyDevicesDialogSecondary()
+                            } else {
+                                viewModel.onMyDevicesDialogPrimary()
+                            }
+                        }
+                        NavGestureEvent.Back -> viewModel.dismissMyDevicesDialog()
+                        else -> Unit
+                    }
+                    return@forEach
+                }
+                if (currentShowDeviceDetail) {
+                    when (event) {
+                        NavGestureEvent.Confirm, NavGestureEvent.Back -> showDeviceDetail = false
+                        else -> Unit
+                    }
                     return@forEach
                 }
                 if (viewModel.safetyNotice.value.visible) {
@@ -467,18 +516,20 @@ fun MainScreen(
         coroutineScope {
             launch {
                 viewModel.settingsInputEvents.collect { input ->
-                    if (currentSession.route == AppRoute.SETTINGS &&
-                        !currentSession.subpageNavFocused &&
-                        currentSession.overlay != com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN
-                    ) {
-                        return@collect
+                    if (input.isAxisEvent) {
+                        val onHomeStage = currentSession.route == AppRoute.HOME &&
+                            currentSession.overlay == com.gamepad.controller.domain.model.AppOverlay.NONE &&
+                            !currentSession.detailMode
+                        if (onHomeStage) {
+                            homeRightStickX = input.axes.rx
+                            homeRightStickY = input.axes.ry
+                        } else if (homeRightStickX != 0f || homeRightStickY != 0f) {
+                            homeRightStickX = 0f
+                            homeRightStickY = 0f
+                        }
                     }
-                    if (currentSession.route == AppRoute.MY_DEVICES &&
-                        !currentSession.subpageNavFocused &&
-                        currentSession.overlay != com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN
-                    ) {
-                        return@collect
-                    }
+                    // 始终喂给手势解析器：即使本页面当前不处理输入，也必须消费 UP/回中，
+                    // 否则 activeDirection 残留会在焦点切回时被 tick 重放（返回键按左闪回 bug）。
                     val now = SystemClock.uptimeMillis()
                     val events = when {
                         input.isButtonEvent && input.button != null ->
@@ -486,6 +537,15 @@ fun MainScreen(
                         input.isAxisEvent -> gesture.onAxes(input.axes, now)
                         else -> emptyList()
                     }
+                    val dialogOpen = viewModel.myDevicesDialog.value != null
+                    val discoverOwnsNav = !dialogOpen && currentSession.route == AppRoute.DISCOVER
+                    val settingsOwnsNav = !dialogOpen && currentSession.route == AppRoute.SETTINGS &&
+                        !currentSession.subpageNavFocused &&
+                        currentSession.overlay != com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN
+                    val myDevicesOwnsNav = !dialogOpen && currentSession.route == AppRoute.MY_DEVICES &&
+                        !currentSession.subpageNavFocused &&
+                        currentSession.overlay != com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN
+                    if (discoverOwnsNav || settingsOwnsNav || myDevicesOwnsNav) return@collect
                     if (!currentHasGamepad) {
                         if (NavGestureEvent.Estop in events) viewModel.sendIntent(UiIntent.Estop)
                         return@collect
@@ -496,18 +556,15 @@ fun MainScreen(
             launch {
                 while (true) {
                     delay(25L)
-                    if (currentSession.route == AppRoute.SETTINGS &&
+                    val dialogOpen = viewModel.myDevicesDialog.value != null
+                    val discoverOwnsNav = !dialogOpen && currentSession.route == AppRoute.DISCOVER
+                    val settingsOwnsNav = !dialogOpen && currentSession.route == AppRoute.SETTINGS &&
                         !currentSession.subpageNavFocused &&
                         currentSession.overlay != com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN
-                    ) {
-                        continue
-                    }
-                    if (currentSession.route == AppRoute.MY_DEVICES &&
+                    val myDevicesOwnsNav = !dialogOpen && currentSession.route == AppRoute.MY_DEVICES &&
                         !currentSession.subpageNavFocused &&
                         currentSession.overlay != com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN
-                    ) {
-                        continue
-                    }
+                    if (discoverOwnsNav || settingsOwnsNav || myDevicesOwnsNav) continue
                     val events = gesture.tick(SystemClock.uptimeMillis())
                     if (!currentHasGamepad) {
                         if (NavGestureEvent.Estop in events) viewModel.sendIntent(UiIntent.Estop)
@@ -836,7 +893,8 @@ fun MainScreen(
             DeviceDetailDialog(
                 model = deviceDetailModel,
                 metrics = metrics,
-                onClose = { showDeviceDetail = false }
+                onClose = { showDeviceDetail = false },
+                focusedAction = RpDialogAction.PRIMARY
             )
         }
 
@@ -848,6 +906,7 @@ fun MainScreen(
                 primaryLabel = dialog.primaryLabel,
                 secondaryLabel = dialog.secondaryLabel,
                 primaryDanger = dialog.primaryDanger,
+                focusedAction = myDevicesDialogFocus,
                 onPrimary = viewModel::onMyDevicesDialogPrimary,
                 onSecondary = viewModel::onMyDevicesDialogSecondary,
                 onDismiss = viewModel::dismissMyDevicesDialog,

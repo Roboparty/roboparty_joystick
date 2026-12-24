@@ -19,9 +19,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
+import com.gamepad.controller.presentation.components.rp.RpFocusBg
 
 /** 设置页当前焦点所在区域。 */
 enum class SettingsPane { BACK, SIDEBAR, CONTENT }
@@ -294,11 +299,35 @@ class SettingsNavController {
         if (editingId == id) editingId = null
     }
 
-    /** 移动焦点到指定内容项（供单选等横向控件联动使用）。 */
+    /** 移动焦点到指定内容项（触摸点选也写入同一焦点，供高亮/键帽统一显示）。 */
     fun focusContentItem(id: String) {
-        if (pane != SettingsPane.CONTENT) return
         val item = items[id] ?: return
-        if (item.enabled) focusedContentId = id
+        if (!item.enabled) return
+        if (pane == SettingsPane.CONTENT) {
+            focusedContentId = id
+            adjustingId = null
+        }
+    }
+
+    fun focusTabFromTouch(index: Int) {
+        selectNav(index)
+        pane = SettingsPane.SIDEBAR
+        focusedContentId = null
+    }
+
+    fun focusDialogItem(id: String) {
+        val item = dialogItems[id] ?: return
+        if (item.enabled && item.focusable) dialogFocusedId = id
+    }
+
+    /** 在外部切换弹窗/外框时主动把焦点放到第一个可用项（破坏性弹窗默认由调用方指定）。 */
+    fun focusDialogItemPrefer(id: String, fallbackFirst: Boolean = true) {
+        val item = dialogItems[id]?.takeIf { it.enabled && it.focusable }
+        if (item != null) {
+            dialogFocusedId = id
+        } else if (fallbackFirst) {
+            revalidateDialogFocus()
+        }
     }
 
     /** 控件显隐/禁用变化后保证焦点仍落在可用控件上。 */
@@ -354,27 +383,21 @@ class SettingsNavController {
             return
         }
         when (pane) {
-            SettingsPane.BACK -> when (direction) {
-                NavDirection.RIGHT, NavDirection.DOWN -> {
-                    pane = SettingsPane.SIDEBAR
-                    focusedContentId = null
-                }
-                NavDirection.LEFT -> onRequestNavFocus?.invoke()
-                NavDirection.UP -> Unit
+            // 返回按钮不再是可聚焦项（只保留固定 B 键帽），旧状态一律回落到 tab 行。
+            SettingsPane.BACK -> {
+                pane = SettingsPane.SIDEBAR
+                focusedContentId = null
             }
-            // 设置分类是顶部横向 tab：左右切换分类，上方向回返回按钮，下方向/A 进入内容。
+            // 设置分类是顶部横向 tab：左右切换分类（最左再按左进入左侧导航列），下方向/A 进入内容。
             SettingsPane.SIDEBAR -> when (direction) {
                 NavDirection.LEFT -> if (selectedNavIndex == 0) {
-                    pane = SettingsPane.BACK
+                    onRequestNavFocus?.invoke()
                 } else {
                     selectNav(selectedNavIndex - 1)
                 }
                 NavDirection.RIGHT -> selectNav(selectedNavIndex + 1)
                 NavDirection.DOWN -> enterContent()
-                NavDirection.UP -> {
-                    pane = SettingsPane.BACK
-                    focusedContentId = null
-                }
+                NavDirection.UP -> Unit
             }
             SettingsPane.CONTENT -> when (direction) {
                 NavDirection.UP, NavDirection.DOWN -> navigateContent(direction)
@@ -460,11 +483,8 @@ class SettingsNavController {
         }
         if (editingId != null) return
 
-        if (pane == SettingsPane.BACK) {
-            onBackAction?.invoke()
-            return
-        }
-        if (pane == SettingsPane.SIDEBAR) {
+        if (pane == SettingsPane.SIDEBAR || pane == SettingsPane.BACK) {
+            pane = SettingsPane.SIDEBAR
             enterContent()
             return
         }
@@ -546,7 +566,8 @@ fun Modifier.settingsNavItem(
     onEditStart: (() -> Unit)? = null,
     onEditEnd: (() -> Unit)? = null,
     inDialog: Boolean = false,
-    directAdjust: Boolean = false
+    directAdjust: Boolean = false,
+    drawHighlight: Boolean = true
 ): Modifier {
     val controller = LocalSettingsNavController.current ?: return this
 
@@ -600,16 +621,25 @@ fun Modifier.settingsNavItem(
     }
     val adjustingControl = !inDialog && controller.pane == SettingsPane.CONTENT &&
         controller.adjustingId == id
+    // 用未裁剪的 window 坐标注册，保证屏幕外的项也能参与排序/滚动定位；触摸按下写入同一焦点。
     return this
-        .onGloballyPositioned {
-            if (inDialog) controller.updateDialogItemBounds(id, it.boundsInWindow())
-            else controller.updateItemBounds(id, it.boundsInWindow())
+        .onGloballyPositioned { coords ->
+            val pos = coords.positionInWindow()
+            val bounds = Rect(pos.x, pos.y, pos.x + coords.size.width, pos.y + coords.size.height)
+            if (inDialog) controller.updateDialogItemBounds(id, bounds)
+            else controller.updateItemBounds(id, bounds)
+        }
+        .pointerInput(controller, id, inDialog) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                if (inDialog) controller.focusDialogItem(id) else controller.focusContentItem(id)
+            }
         }
         .then(
-            if (focused || adjustingControl) {
+            if (drawHighlight && (focused || adjustingControl)) {
                 Modifier
                     .clip(shape)
-                    .background(Color(0x24FFFFFF), shape)
+                    .background(RpFocusBg, shape)
             } else {
                 Modifier
             }
