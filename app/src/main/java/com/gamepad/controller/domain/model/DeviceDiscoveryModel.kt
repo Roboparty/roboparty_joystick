@@ -11,10 +11,10 @@ import com.gamepad.controller.data.network.WifiNetworkInfo
 enum class DiscoveryLink { AP }
 
 /**
- * 扫描到的一个 Wi-Fi 热点候选（真实扫描结果）。
+ * 扫描到的一个附近设备热点（真实扫描结果）。
  *
- * 扫描阶段无法确认该热点是否属于机器人：在连接并通过身份校验前只作为候选热点
- * 展示，不冒充已验证机器人名称/记录。
+ * 当前阶段全部按“附近的机器人”展示；后续再增加机器人热点筛选规则，
+ * 连接并通过身份校验后才写入真实机器人记录。
  */
 data class DiscoveredAp(
     val ssid: String,
@@ -51,28 +51,26 @@ object DiscoveryCopy {
     const val PASSWORD_TIMEOUT_ERROR = "密码错误或连接超时，请重新输入"
     const val CONNECTED_BLOCKED = "当前已连接机器人，请先断开连接"
     const val SAVED_PASSWORD_INVALID = "已保存的密码无效，请重新输入"
-    const val WIFI_UNSUPPORTED = "当前设备不支持 Wi-Fi 热点直连"
+    const val WIFI_UNSUPPORTED = "当前设备不支持直连机器人热点"
 
-    // T-02/T-03a 文案：扫描结果只代表候选 Wi-Fi 热点，不冒充已验证机器人。
-    const val TITLE = "附近的 Wi-Fi 热点"
+    // T-02/T-03a 文案：当前阶段将扫描到的 SSID 统一按“附近的机器人”展示。
+    const val TITLE = "附近的机器人"
     const val AP_TITLE = "连接机器人"
-    const val AP_SUBTITLE = "输入机器人热点 Wi-Fi 密码"
-    const val TARGET_HOTSPOT_LABEL = "目标热点"
-    const val CANDIDATE_NOTICE =
-        "扫描结果仅为附近 Wi-Fi 热点候选，连接并通过身份校验后才会确认机器人。"
-    const val SCANNING_DESCRIPTION = "正在扫描附近的 Wi-Fi 热点，请稍候…"
-    const val EMPTY_TITLE = "暂未发现候选热点"
-    const val EMPTY_DESCRIPTION = "请确认机器人已开机并开启热点，再点击下方「重新搜索」"
-    const val ERROR_TITLE = "搜索附近热点失败"
+    const val AP_SUBTITLE = "输入机器人的 Wi-Fi 密码"
+    const val TARGET_HOTSPOT_LABEL = "目标机器人"
+    const val SCANNING_DESCRIPTION = "正在扫描附近的机器人，请稍候…"
+    const val EMPTY_TITLE = "暂未发现附近的机器人"
+    const val EMPTY_DESCRIPTION = "请确认机器人已开机并在附近，再点击下方「重新搜索」"
+    const val ERROR_TITLE = "搜索附近机器人失败"
 
     fun scanStatus(phase: DiscoveryScanPhase, count: Int): String = when (phase) {
-        DiscoveryScanPhase.IDLE, DiscoveryScanPhase.SCANNING -> "正在扫描附近 Wi-Fi 热点…"
-        DiscoveryScanPhase.DONE -> "发现 $count 个候选热点"
-        DiscoveryScanPhase.EMPTY -> "未发现候选热点"
+        DiscoveryScanPhase.IDLE, DiscoveryScanPhase.SCANNING -> "正在扫描附近机器人…"
+        DiscoveryScanPhase.DONE -> "发现 $count 台机器人"
+        DiscoveryScanPhase.EMPTY -> "未发现机器人"
         DiscoveryScanPhase.ERROR -> "搜索失败"
     }
 
-    fun candidateMeta(signalLabel: String): String = "信号$signalLabel · 候选热点"
+    fun deviceMeta(signalLabel: String): String = "信号$signalLabel · 可连接"
 }
 
 fun scanErrorMessage(reason: WifiFailureReason, detail: String = ""): String = when (reason) {
@@ -86,7 +84,7 @@ fun scanErrorMessage(reason: WifiFailureReason, detail: String = ""): String = w
         "系统拒绝发起 Wi-Fi 扫描，请稍后重试"
     WifiFailureReason.SCAN_TIMEOUT ->
         "等待 Wi-Fi 扫描超时，请稍后重试"
-    else -> detail.takeIf { it.isNotBlank() } ?: "搜索附近热点失败，请重试"
+    else -> detail.takeIf { it.isNotBlank() } ?: "搜索附近机器人失败，请重试"
 }
 
 fun connectErrorMessage(reason: WifiFailureReason): String = when (reason) {

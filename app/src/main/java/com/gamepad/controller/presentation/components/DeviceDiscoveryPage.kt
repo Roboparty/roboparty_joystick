@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
@@ -287,21 +288,18 @@ private fun DiscoverPage(
         backEnabled = !connecting,
         background = background,
         modifier = modifier,
+        rightContentTopAlign = true,
         rightContent = { rightModifier ->
             if (expanded != null) {
-                Box(rightModifier) {
-                    ExpandedDeviceControls(
-                        device = expanded,
-                        state = state,
-                        metrics = metrics,
-                        onLinkSelect = onLinkSelect,
-                        onConnect = onConnect,
-                        onRetry = onRetry,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = (metrics.baseSp * 0.4f).dp)
-                    )
-                }
+                ExpandedDeviceControls(
+                    device = expanded,
+                    state = state,
+                    metrics = metrics,
+                    onLinkSelect = onLinkSelect,
+                    onConnect = onConnect,
+                    onRetry = onRetry,
+                    modifier = rightModifier
+                )
             }
         },
         footer = {
@@ -333,8 +331,8 @@ private fun DiscoverPage(
     ) {
         when {
             !state.apSupported -> DiscoverStateCard(
-                title = "当前设备不支持 Wi-Fi 热点直连",
-                description = "该设备没有可用的 Wi-Fi 热点搜索能力，无法扫描候选热点。",
+                title = DiscoveryCopy.WIFI_UNSUPPORTED,
+                description = "该设备没有可用的直连搜索能力，无法扫描附近机器人。",
                 error = true,
                 metrics = metrics
             )
@@ -448,49 +446,46 @@ private fun DeviceApCard(
     val cardId = "ap_card_${device.ssid}"
     val focused = LocalMyDevicesNavController.current?.isFocused(cardId) == true
     Column(
-        verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.25f).dp),
+        verticalArrangement = Arrangement.spacedBy(
+            (metrics.smallSp * 0.22f).dp,
+            Alignment.CenterVertically
+        ),
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = (metrics.navRowHeightDp * 1.15f).dp)
+            .defaultMinSize(minHeight = (metrics.buttonHeightDp * 1.42f).dp)
             .clip(shape)
-            .background(if (expanded) RpColors.Raise else RpColors.Surface)
-            .border(
-                width = if (expanded) 1.dp else 0.dp,
-                color = if (expanded) RpColors.Edge.copy(alpha = 0.6f) else Color.Transparent,
-                shape = shape
-            )
+            .background(if (expanded) RpColors.Raise else Color.Transparent)
             .myDevicesNavItem(cardId, onClick, enabled = !busy, shape = shape)
             .padding(
-                horizontal = (metrics.contentPaddingDp * 1.05f).dp,
-                vertical = (metrics.contentPaddingDp * 0.8f).dp
+                horizontal = (metrics.contentPaddingDp * 1.25f).dp,
+                vertical = (metrics.contentPaddingDp * 0.55f).dp
             )
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = device.ssid,
                 color = RpColors.TextPrimary,
-                fontSize = (metrics.baseSp + 2f * metrics.scale).sp,
+                fontSize = (metrics.baseSp + 1.5f * metrics.scale).sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f, fill = false)
             )
             Spacer(Modifier.width((metrics.smallSp * 0.5f).dp))
             RpSignalBars(bars = device.signalBars, metrics = metrics)
-            Spacer(Modifier.width((metrics.smallSp * 0.5f).dp))
-            RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
-            Spacer(Modifier.width((metrics.smallSp * 0.35f).dp))
+            Spacer(Modifier.weight(1f))
             if (connecting) {
                 CircularProgressIndicator(
                     modifier = Modifier.size((metrics.iconSizeDp * 0.85f).dp),
                     color = RpColors.BrandText,
                     strokeWidth = 2.dp
                 )
-            } else {
+            } else if (expanded) {
+                RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
                 Icon(
-                    imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expanded) "收起" else "展开",
-                    tint = RpColors.TextSecondary,
+                    imageVector = Icons.Filled.KeyboardArrowRight,
+                    contentDescription = "已展开",
+                    tint = RpColors.TextSoft,
                     modifier = Modifier.size(metrics.iconSizeDp.dp)
                 )
             }
@@ -500,7 +495,7 @@ private fun DeviceApCard(
             horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.35f).dp)
         ) {
             Text(
-                text = DiscoveryCopy.candidateMeta(device.signalLabel),
+                text = DiscoveryCopy.deviceMeta(device.signalLabel),
                 color = RpColors.TextSecondary,
                 fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
                 maxLines = 1,
@@ -511,8 +506,8 @@ private fun DeviceApCard(
                 RpTag(
                     text = "已记住密码",
                     metrics = metrics,
-                    color = RpColors.OkFg,
-                    background = RpColors.OkSoft
+                    color = RpColors.TextSoft,
+                    background = Color(0x1FFFFFFF)
                 )
             }
         }
@@ -529,41 +524,35 @@ private fun ExpandedDeviceControls(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
     val connecting = state.connectingSsid == device.ssid
     val busy = state.busyConnecting
     val nav = LocalMyDevicesNavController.current
-    val linkHeight = (metrics.buttonHeightDp * 1.72f).dp
+    val linkHeight = (metrics.buttonHeightDp * 1.85f).dp
     Column(
-        verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.7f).dp),
+        verticalArrangement = Arrangement.SpaceBetween,
         modifier = modifier
-            .clip(shape)
-            .background(RpColors.Surface)
-            .border(1.dp, RpColors.Line, shape)
-            .padding((metrics.contentPaddingDp * 1.25f).dp)
+            .fillMaxSize()
+            .padding(top = (metrics.baseSp * 1.15f).dp)
     ) {
-        Text(
-            text = device.ssid,
-            color = RpColors.TextPrimary,
-            fontSize = (metrics.titleSp + 2f * metrics.scale).sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
         Text(
             text = "选择连接方式",
             color = RpColors.TextSecondary,
-            fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
-            fontWeight = FontWeight.Medium
+            fontSize = (metrics.baseSp - 1f * metrics.scale).sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
         )
-        Text(
-            text = DiscoveryCopy.CANDIDATE_NOTICE,
-            color = RpColors.TextMuted,
-            fontSize = metrics.smallSp.sp,
-            lineHeight = (metrics.smallSp * 1.4f).sp
-        )
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val buttonWidth = (maxWidth * 0.27f).coerceIn(104.dp, 172.dp)
+        Column(
+            verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.6f).dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (state.connectErrorSsid == device.ssid && !state.connectError.isNullOrBlank()) {
+                ConnectErrorBar(
+                    message = state.connectError,
+                    retryEnabled = !busy,
+                    onRetry = onRetry,
+                    metrics = metrics
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.65f).dp),
@@ -589,7 +578,7 @@ private fun ExpandedDeviceControls(
                     },
                     metrics = metrics,
                     modifier = Modifier
-                        .width(buttonWidth)
+                        .width((linkHeight.value * 1.85f).dp)
                         .myDevicesNavTarget(
                             id = connectId,
                             onConfirm = { onConnect(device.ssid) },
@@ -603,14 +592,6 @@ private fun ExpandedDeviceControls(
                     heightDp = linkHeight.value
                 )
             }
-        }
-        if (state.connectErrorSsid == device.ssid && !state.connectError.isNullOrBlank()) {
-            ConnectErrorBar(
-                message = state.connectError,
-                retryEnabled = !busy,
-                onRetry = onRetry,
-                metrics = metrics
-            )
         }
     }
 }
@@ -627,23 +608,43 @@ private fun ApLinkCard(
     val dotSize = (metrics.baseSp * 0.95f).dp
     val linkFocused = LocalMyDevicesNavController.current?.isFocused("ap_link") == true
     Column(
-        verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.3f).dp),
+        verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.35f).dp),
         modifier = modifier
             .clip(shape)
-            .background(if (selected) RpColors.BrandDeep.copy(alpha = 0.42f) else Color.Transparent)
+            .background(if (selected) RpColors.Raise else Color.Transparent)
             .border(
-                width = 2.dp,
-                color = if (selected) RpColors.Brand else RpColors.Edge,
+                width = if (selected) 0.dp else 2.dp,
+                color = if (selected) Color.Transparent else RpColors.Edge.copy(alpha = 0.7f),
                 shape = shape
             )
             .myDevicesNavItem("ap_link", onClick, enabled = enabled, shape = shape)
             .alpha(if (enabled) 1f else 0.55f)
-            .padding(horizontal = (metrics.contentPaddingDp * 0.95f).dp, vertical = (metrics.contentPaddingDp * 0.65f).dp)
+            .padding(
+                horizontal = (metrics.contentPaddingDp * 1.3f).dp,
+                vertical = (metrics.contentPaddingDp * 0.8f).dp
+            )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.4f).dp)
+            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.55f).dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
+            Icon(
+                imageVector = Icons.Filled.Wifi,
+                contentDescription = null,
+                tint = if (selected) RpColors.TextPrimary else RpColors.TextSecondary,
+                modifier = Modifier.size((metrics.iconSizeDp * 1.05f).dp)
+            )
+            Text(
+                text = "AP 直连",
+                color = RpColors.TextPrimary,
+                fontSize = (metrics.baseSp + 0.5f * metrics.scale).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            RpTag(text = "推荐", metrics = metrics)
+            Spacer(Modifier.weight(1f))
+            RpKeycapHint(label = "A", metrics = metrics, highlighted = linkFocused)
             Box(
                 modifier = Modifier
                     .size(dotSize)
@@ -660,26 +661,11 @@ private fun ApLinkCard(
                     )
                 }
             }
-            Icon(
-                imageVector = Icons.Filled.Wifi,
-                contentDescription = null,
-                tint = if (selected) RpColors.BrandText else RpColors.TextSecondary,
-                modifier = Modifier.size((metrics.iconSizeDp * 0.85f).dp)
-            )
-            Text(
-                text = "AP 直连",
-                color = if (selected) RpColors.BrandText else RpColors.TextPrimary,
-                fontSize = (metrics.baseSp + 0.5f * metrics.scale).sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
-            RpTag(text = "推荐", metrics = metrics)
-            RpKeycapHint(label = "A", metrics = metrics, highlighted = linkFocused)
         }
         Text(
             text = "直连机器人热点 · 连接期间通常无法联网",
             color = RpColors.TextSecondary,
-            fontSize = (metrics.smallSp).sp,
+            fontSize = metrics.smallSp.sp,
             lineHeight = (metrics.smallSp * 1.35f).sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
@@ -822,6 +808,7 @@ private fun ApPasswordPage(
         leftWidthFraction = if (metrics.terminal == TerminalType.HANDHELD) 0.52f else 0.40f,
         background = background,
         modifier = modifier,
+        rightContentTopAlign = true,
         rightContent = { rightModifier ->
             Box(rightModifier.fillMaxSize()) {
                 // 说明标签靠右排列，避开居中显示的机器人，保证文字不压在模型上。

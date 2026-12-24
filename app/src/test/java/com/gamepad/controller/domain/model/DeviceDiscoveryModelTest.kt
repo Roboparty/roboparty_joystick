@@ -90,22 +90,21 @@ class DeviceDiscoveryModelTest {
 
 
     @Test
-    fun candidateCopyIsNeutralAndNeverClaimsVerifiedRobots() {
-        assertEquals("附近的 Wi-Fi 热点", DiscoveryCopy.TITLE)
-        assertFalse(DiscoveryCopy.TITLE.contains("附近的机器人"))
-        assertEquals("发现 3 个候选热点", DiscoveryCopy.scanStatus(DiscoveryScanPhase.DONE, 3))
-        assertEquals("未发现候选热点", DiscoveryCopy.scanStatus(DiscoveryScanPhase.EMPTY, 0))
-        assertTrue(DiscoveryCopy.scanStatus(DiscoveryScanPhase.SCANNING, 0).contains("扫描"))
-        assertTrue(DiscoveryCopy.candidateMeta("强").contains("候选热点"))
-        assertEquals("信号强 · 候选热点", DiscoveryCopy.candidateMeta("强"))
-        assertTrue(DiscoveryCopy.CANDIDATE_NOTICE.contains("候选"))
-        assertTrue(DiscoveryCopy.CANDIDATE_NOTICE.contains("身份校验"))
-        assertEquals("目标热点", DiscoveryCopy.TARGET_HOTSPOT_LABEL)
-        assertTrue(DiscoveryCopy.AP_SUBTITLE.contains("热点"))
-        assertEquals("暂未发现候选热点", DiscoveryCopy.EMPTY_TITLE)
+    fun discoveryCopyTreatsScannedSsidsAsNearbyRobotsForNow() {
+        assertEquals("附近的机器人", DiscoveryCopy.TITLE)
+        assertEquals("发现 3 台机器人", DiscoveryCopy.scanStatus(DiscoveryScanPhase.DONE, 3))
+        assertEquals("未发现机器人", DiscoveryCopy.scanStatus(DiscoveryScanPhase.EMPTY, 0))
+        assertTrue(DiscoveryCopy.scanStatus(DiscoveryScanPhase.SCANNING, 0).contains("扫描附近机器人"))
+        assertEquals("信号强 · 可连接", DiscoveryCopy.deviceMeta("强"))
+        assertTrue(DiscoveryCopy.deviceMeta("中").contains("可连接"))
+        assertEquals("目标机器人", DiscoveryCopy.TARGET_HOTSPOT_LABEL)
+        assertEquals("输入机器人的 Wi-Fi 密码", DiscoveryCopy.AP_SUBTITLE)
+        assertEquals("暂未发现附近的机器人", DiscoveryCopy.EMPTY_TITLE)
         assertTrue(DiscoveryCopy.EMPTY_DESCRIPTION.contains("下方「重新搜索」"))
+        assertTrue(DiscoveryCopy.SCANNING_DESCRIPTION.contains("机器人"))
+        assertTrue(DiscoveryCopy.ERROR_TITLE.contains("附近机器人"))
 
-        // 扫描结果只保留真实 Wi-Fi 字段与候选/记住密码标记，不含伪造的机器人名称/验证状态。
+        // 扫描结果只保留真实 Wi-Fi 字段与记住密码标记，不含伪造的机器人名称/验证状态。
         val state = scanned(networks = listOf(network("home-ap", -45)))
         val candidate = state.devices.single()
         assertEquals("home-ap", candidate.ssid)

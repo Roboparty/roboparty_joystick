@@ -80,6 +80,7 @@ fun RpFlowScaffold(
     background: (@Composable () -> Unit)? = null,
     headerTrailing: (@Composable () -> Unit)? = null,
     rightContent: @Composable BoxScope.(Modifier) -> Unit = {},
+    rightContentTopAlign: Boolean = false,
     footer: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -184,7 +185,7 @@ fun RpFlowScaffold(
                 .padding(
                     start = leftWidth + horizontalPad,
                     end = horizontalPad,
-                    top = verticalPad + headerHeight,
+                    top = if (rightContentTopAlign) verticalPad else verticalPad + headerHeight,
                     bottom = verticalPad
                 )
         )

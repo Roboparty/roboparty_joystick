@@ -3912,7 +3912,7 @@ class RobotControlViewModel @Inject constructor(
             val connectionMode = if (connected) {
                 when {
                     VirtualTargets.isVirtualHost(host) -> virtualRobots.connectionModeLabel()
-                    !gateway.isNullOrBlank() && gateway == host -> "WiFi 热点直连"
+                    !gateway.isNullOrBlank() && gateway == host -> "AP"
                     else -> "WiFi 局域网"
                 }
             } else {
