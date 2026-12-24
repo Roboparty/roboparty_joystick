@@ -49,6 +49,9 @@ class GamepadInputManager @Inject constructor(
     private val _activeDevice = MutableStateFlow<DeviceProfile?>(null)
     override val activeDevice: StateFlow<DeviceProfile?> = _activeDevice.asStateFlow()
 
+    private val _hasGamepad = MutableStateFlow(false)
+    override val hasGamepad: StateFlow<Boolean> = _hasGamepad.asStateFlow()
+
     // ==================== 输入流 ====================
 
     private val _rawInputFlow = MutableStateFlow(RawInput())
@@ -72,6 +75,7 @@ class GamepadInputManager @Inject constructor(
     override fun startListening() {
         inputManager.registerInputDeviceListener(this, null)
         scanDevices()
+        refreshHasGamepad()
     }
 
     override fun stopListening() {
@@ -79,6 +83,7 @@ class GamepadInputManager @Inject constructor(
         deviceRegistry.clear()
         lastHatButtons.clear()
         _activeDevice.value = null
+        _hasGamepad.value = false
     }
 
     override fun setDeviceChangeListener(listener: GamepadInputService.DeviceChangeListener?) {
@@ -94,6 +99,15 @@ class GamepadInputManager @Inject constructor(
                 addDevice(device)
             }
         }
+    }
+
+    /** 以系统 InputManager 的真实设备列表为准，忽略 synthetic/keyboard 事件构造的 profile。 */
+    private fun refreshHasGamepad() {
+        val present = inputManager.inputDeviceIds.any { deviceId ->
+            val device = inputManager.getInputDevice(deviceId) ?: return@any false
+            isGamepad(device)
+        }
+        _hasGamepad.value = present
     }
 
     private fun isGamepad(device: InputDevice): Boolean {
@@ -152,6 +166,7 @@ class GamepadInputManager @Inject constructor(
         if (isGamepad(device)) {
             addDevice(device)
         }
+        refreshHasGamepad()
     }
 
     override fun onInputDeviceRemoved(deviceId: Int) {
@@ -161,6 +176,7 @@ class GamepadInputManager @Inject constructor(
             deviceChangeListener?.onDeviceRemoved(deviceId)
             _activeDevice.value = deviceRegistry.values.lastOrNull()
         }
+        refreshHasGamepad()
     }
 
     override fun onInputDeviceChanged(deviceId: Int) {
@@ -174,6 +190,7 @@ class GamepadInputManager @Inject constructor(
         lastHatButtons.remove(deviceId)
         deviceRegistry.remove(deviceId)
         addDevice(device)
+        refreshHasGamepad()
     }
 
     // ==================== 事件处理入口 ====================

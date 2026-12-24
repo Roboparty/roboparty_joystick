@@ -44,6 +44,19 @@ class AdaptiveLayoutTest {
     }
 
     @Test
+    fun gamepadHintsDecoupleFromScreenSizeCategory() {
+        val tabletNoGamepad = RpLayout.resolve(1280f, 800f, TerminalType.TABLET, hasGamepad = false)
+        val tabletWithGamepad = RpLayout.resolve(1280f, 800f, TerminalType.TABLET, hasGamepad = true)
+        val handheld = RpLayout.resolve(731f, 411f, TerminalType.HANDHELD, hasGamepad = true)
+
+        assertTrue(!tabletNoGamepad.hasGamepad)
+        assertTrue(tabletWithGamepad.hasGamepad)
+        assertTrue(handheld.hasGamepad)
+        assertEquals(TerminalType.TABLET, tabletWithGamepad.terminal)
+        assertEquals(tabletNoGamepad.baseSp, tabletWithGamepad.baseSp, 0.0001f)
+    }
+
+    @Test
     fun handheldShrinksWhenHeightIsInsufficientInsteadOfOverflowing() {
         val regular = RpLayout.resolve(731f, 411f, TerminalType.HANDHELD)
         val short = RpLayout.resolve(731f, 360f, TerminalType.HANDHELD)

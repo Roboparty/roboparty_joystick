@@ -33,7 +33,9 @@ data class RpLayoutMetrics(
     val cornerRadiusDp: Float,
     val sceneImageHeightFraction: Float,
     val sceneImageBottomFraction: Float,
-    val contentPaddingDp: Float
+    val contentPaddingDp: Float,
+    /** 当前是否有实体手柄输入（掌机内置或外接手柄）；键帽/焦点提示只看它，不看掌机/平板标签。 */
+    val hasGamepad: Boolean = false
 )
 
 object RpLayout {
@@ -46,7 +48,12 @@ object RpLayout {
             TerminalType.HANDHELD
         }
 
-    fun resolve(widthDp: Float, heightDp: Float, terminal: TerminalType): RpLayoutMetrics {
+    fun resolve(
+        widthDp: Float,
+        heightDp: Float,
+        terminal: TerminalType,
+        hasGamepad: Boolean = false
+    ): RpLayoutMetrics {
         val safeWidth = widthDp.coerceAtLeast(1f)
         val safeHeight = heightDp.coerceAtLeast(1f)
         val scale = when (terminal) {
@@ -69,7 +76,7 @@ object RpLayout {
             smallSp = 12f * scale,
             titleSp = 22f * scale,
             subtitleSp = 13f * scale,
-            navWidthFraction = if (handheld) 0.41f else 0.33f,
+            navWidthFraction = if (handheld) 0.34f else 0.30f,
             navPaddingHorizontalDp = 12f * scale,
             navPaddingVerticalDp = 8f * scale,
             navRowHeightDp = 46f * scale,
@@ -81,7 +88,8 @@ object RpLayout {
             cornerRadiusDp = 12f * scale,
             sceneImageHeightFraction = if (handheld) 0.64f else 0.70f,
             sceneImageBottomFraction = if (handheld) 0.19f else 0.17f,
-            contentPaddingDp = 12f * scale
+            contentPaddingDp = 12f * scale,
+            hasGamepad = hasGamepad
         )
     }
 }

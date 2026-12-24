@@ -54,6 +54,8 @@ data class UiState(
     val connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
     val activeDeviceId: Int = -1,
     val deviceName: String = "",
+    /** 是否有实体手柄输入（掌机内置或外接，含热插拔）；决定键帽提示与手柄焦点导航。 */
+    val hasPhysicalGamepad: Boolean = false,
     val buttons: Int = 0,
     val isEstopping: Boolean = false,
     val estopStatus: EstopStatus = EstopStatus.IDLE,

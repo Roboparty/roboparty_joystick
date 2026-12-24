@@ -36,6 +36,12 @@ interface GamepadInputService {
     val activeDevice: StateFlow<DeviceProfile?>
 
     /**
+     * 当前是否存在真实物理手柄（掌机内置或外接，含热插拔）。
+     * UI 的键帽提示与手柄焦点导航只依赖它，不依赖掌机/平板标签。
+     */
+    val hasGamepad: StateFlow<Boolean>
+
+    /**
      * 已连接的输入设备列表
      */
     fun connectedDevices(): List<DeviceProfile>

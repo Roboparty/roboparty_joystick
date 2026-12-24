@@ -448,7 +448,10 @@ class RobotControlViewModel @Inject constructor(
                 return
             }
         }
-        _sessionState.update { AppSessionReducer.reduce(it, event, homeUi) }
+        val guideTwoColumns = currentTerminalType() == TerminalType.TABLET
+        _sessionState.update {
+            AppSessionReducer.reduce(it, event, homeUi, guideTwoColumns = guideTwoColumns)
+        }
     }
 
     /** 统一返回：安全须知 / 确认页 / T-02 搜索页先处理各自子状态，再退回会话路由。 */
@@ -3870,6 +3873,11 @@ class RobotControlViewModel @Inject constructor(
                     activeDeviceId = device?.deviceId ?: -1,
                     deviceName = device?.name ?: ""
                 )
+            }
+        }
+        viewModelScope.launch {
+            gamepadInputService.hasGamepad.collect { present ->
+                _uiState.value = _uiState.value.copy(hasPhysicalGamepad = present)
             }
         }
     }
