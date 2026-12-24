@@ -3,9 +3,12 @@
 
 package com.gamepad.controller.presentation.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,6 +38,8 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,7 +58,8 @@ import com.gamepad.controller.domain.model.GuideGroupItem
 import com.gamepad.controller.domain.model.GuideTopic
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.components.rp.RpKeycap
-import com.gamepad.controller.presentation.components.rp.rpFocusRing
+import com.gamepad.controller.presentation.components.rp.RpPageBackButton
+import com.gamepad.controller.presentation.components.rp.rpCenteredTextStyle
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 
@@ -74,7 +80,8 @@ fun GuideRoute(
     val safetyRoute = session.route == AppRoute.SAFETY
     val topic = if (safetyRoute) GuideTopic.SAFETY else GuideCatalog.resolve(session.guideTopic)
     val isDirectory = topic == null
-    val backFocused = session.guideFocus == GuideCatalog.backFocusKey || session.guideFocus == null
+    val contentFocused = !session.subpageNavFocused
+    val backFocused = contentFocused && session.guideFocus == GuideCatalog.backFocusKey
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -92,14 +99,17 @@ fun GuideRoute(
             isDirectory -> GuideDirectory(
                 session = session,
                 metrics = metrics,
+                contentFocused = contentFocused,
                 onTopicClick = onTopicClick,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(
-                        horizontal = (metrics.contentPaddingDp * 1.6f).dp,
-                        vertical = (metrics.contentPaddingDp * 1.1f).dp
+                        start = (metrics.contentPaddingDp * 1.6f).dp,
+                        end = (metrics.contentPaddingDp * 1.6f).dp,
+                        top = (metrics.contentPaddingDp * 1.1f).dp,
+                        bottom = (metrics.contentPaddingDp * 3.2f).dp
                     )
             )
             topic == GuideTopic.SAFETY -> GuideSafetyView(
@@ -110,8 +120,10 @@ fun GuideRoute(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(
-                        horizontal = (metrics.contentPaddingDp * 1.6f).dp,
-                        vertical = (metrics.contentPaddingDp * 1.1f).dp
+                        start = (metrics.contentPaddingDp * 1.6f).dp,
+                        end = (metrics.contentPaddingDp * 1.6f).dp,
+                        top = (metrics.contentPaddingDp * 1.1f).dp,
+                        bottom = (metrics.contentPaddingDp * 3.2f).dp
                     )
             )
             else -> GuideArticlesView(
@@ -122,8 +134,10 @@ fun GuideRoute(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(
-                        horizontal = (metrics.contentPaddingDp * 1.6f).dp,
-                        vertical = (metrics.contentPaddingDp * 1.1f).dp
+                        start = (metrics.contentPaddingDp * 1.6f).dp,
+                        end = (metrics.contentPaddingDp * 1.6f).dp,
+                        top = (metrics.contentPaddingDp * 1.1f).dp,
+                        bottom = (metrics.contentPaddingDp * 3.2f).dp
                     )
             )
         }
@@ -154,35 +168,12 @@ private fun GuideHeader(
                     vertical = (metrics.contentPaddingDp * 0.7f).dp
                 )
         ) {
-            Box(
-                modifier = Modifier
-                    .size((metrics.buttonHeightDp * 0.95f).dp)
-                    .rpFocusRing(
-                        focused = backFocused,
-                        terminal = metrics.terminal,
-                        shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.75f).dp)
-                    )
-                    .clip(RoundedCornerShape((metrics.cornerRadiusDp * 0.75f).dp))
-                    .background(RpColors.Control)
-                    .border(1.dp, RpColors.Edge, RoundedCornerShape((metrics.cornerRadiusDp * 0.75f).dp))
-                    .clickable(onClick = onBack),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = backLabel,
-                        tint = RpColors.TextPrimary,
-                        modifier = Modifier.size((metrics.iconSizeDp * 1.05f).dp)
-                    )
-                    if (metrics.terminal == TerminalType.HANDHELD) {
-                        RpKeycap(label = "B", sizeDp = metrics.keycapSizeDp * 0.78f)
-                    }
-                }
-            }
+            RpPageBackButton(
+                onClick = onBack,
+                metrics = metrics,
+                contentDescription = backLabel,
+                focused = backFocused
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -214,6 +205,7 @@ private fun GuideHeader(
 private fun GuideDirectory(
     session: AppSessionState,
     metrics: RpLayoutMetrics,
+    contentFocused: Boolean,
     onTopicClick: (GuideTopic) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -237,7 +229,7 @@ private fun GuideDirectory(
                     rowGroups.forEach { group ->
                         GuideGroupCard(
                             group = group,
-                            focusedKey = session.guideFocus,
+                            focusedKey = if (contentFocused) session.guideFocus else null,
                             metrics = metrics,
                             onTopicClick = onTopicClick,
                             modifier = Modifier.weight(1f)
@@ -300,6 +292,7 @@ private fun GuideGroupCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GuideCardRow(
     topic: GuideTopic,
@@ -308,15 +301,19 @@ private fun GuideCardRow(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.65f).dp)
+    val bringIntoView = remember(topic) { BringIntoViewRequester() }
+    LaunchedEffect(focused) {
+        if (focused) bringIntoView.bringIntoView()
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.8f).dp),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = (metrics.contentPaddingDp * 0.35f).dp, vertical = 2.dp)
-            .rpFocusRing(focused = focused, terminal = metrics.terminal, shape = shape)
+            .bringIntoViewRequester(bringIntoView)
             .clip(shape)
-            .background(if (focused) RpColors.Raise else Color.Transparent)
+            .background(if (focused) NavFocusedBg else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(
                 horizontal = (metrics.contentPaddingDp * 0.75f).dp,
@@ -333,17 +330,27 @@ private fun GuideCardRow(
             text = topic.title,
             color = RpColors.TextPrimary,
             fontSize = (metrics.baseSp + 1.5f * metrics.scale).sp,
+            lineHeight = (metrics.baseSp + 2f * metrics.scale).sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            style = rpCenteredTextStyle(),
             modifier = Modifier.weight(1f)
         )
-        Icon(
-            imageVector = Icons.Filled.ChevronRight,
-            contentDescription = null,
-            tint = if (focused) RpColors.BrandText else RpColors.TextMuted,
-            modifier = Modifier.size(metrics.iconSizeDp.dp)
-        )
+        if (focused && metrics.hasGamepad) {
+            RpKeycap(
+                label = "A",
+                sizeDp = metrics.keycapSizeDp * 0.86f,
+                highlighted = true
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = if (focused) RpColors.TextPrimary else RpColors.TextMuted,
+                modifier = Modifier.size(metrics.iconSizeDp.dp)
+            )
+        }
     }
 }
 

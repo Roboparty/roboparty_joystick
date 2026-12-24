@@ -76,9 +76,10 @@ import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.components.rp.RpBanner
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
 import com.gamepad.controller.presentation.components.rp.RpKeycap
+import com.gamepad.controller.presentation.components.rp.RpPageBackButton
 import com.gamepad.controller.presentation.components.rp.RpPrimaryButton
 import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
-import com.gamepad.controller.presentation.components.rp.rpFocusRing
+import com.gamepad.controller.presentation.components.rp.rpCenteredTextStyle
 import com.gamepad.controller.presentation.components.settings.navigation.LocalSettingsNavController
 import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
 import com.gamepad.controller.presentation.components.settings.navigation.NavGestureEvent
@@ -127,6 +128,9 @@ fun SettingsCenter(
     onEstop: () -> Unit = {},
     externalOverlayOpen: Boolean = false,
     onOverlayDismiss: () -> Unit = {},
+    navFocused: Boolean = false,
+    onRequestNavFocus: () -> Unit = {},
+    onTabChanged: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val navController = remember { SettingsNavController() }
@@ -142,6 +146,10 @@ fun SettingsCenter(
     var contentViewportHeightPx by remember { mutableIntStateOf(0) }
 
     val currentTerminal by rememberUpdatedState(terminal)
+    val currentHasGamepad by rememberUpdatedState(metrics.hasGamepad)
+    val currentNavFocused by rememberUpdatedState(navFocused)
+    val currentOnRequestNavFocus by rememberUpdatedState(onRequestNavFocus)
+    val currentOnTabChanged by rememberUpdatedState(onTabChanged)
     val currentAvailability by rememberUpdatedState(speedAvailability)
     val currentOnBack by rememberUpdatedState(onBack)
     val currentOnToast by rememberUpdatedState(onToast)
@@ -179,6 +187,8 @@ fun SettingsCenter(
     SideEffect {
         navController.navItemCount = SettingsCenterPolicy.visibleGroups(terminal).size
         navController.onClosePanel = { currentOnBack() }
+        navController.onBackAction = { applyEvent(SettingsCenterEvent.Back) }
+        navController.onRequestNavFocus = { currentOnRequestNavFocus() }
         navController.onEstop = { currentOnEstop() }
         navController.onScrollContent = scroll@{ direction ->
             val step = (contentViewportHeightPx * 0.5f).coerceAtLeast(1f)
@@ -222,6 +232,7 @@ fun SettingsCenter(
 
     LaunchedEffect(state.group) {
         contentScroll.scrollTo(0)
+        currentOnTabChanged(state.group.storageKey)
     }
 
     LaunchedEffect(
@@ -234,6 +245,8 @@ fun SettingsCenter(
     }
 
     fun handleNavEvent(event: NavGestureEvent) {
+        // 焦点在左侧导航列时由 MainScreen 统一处理，避免与设置页重复消费。
+        if (currentNavFocused) return
         if (event == NavGestureEvent.Estop) {
             currentOnEstop()
             return
@@ -242,9 +255,13 @@ fun SettingsCenter(
             if (event == NavGestureEvent.Back) currentOnOverlayDismiss()
             return
         }
-        if (currentTerminal != TerminalType.HANDHELD) return
+        if (!currentHasGamepad) return
         if (state.highSpeedWarningTenths != null) {
             navController.handle(event)
+            return
+        }
+        if (event == NavGestureEvent.PreviousTab || event == NavGestureEvent.NextTab) {
+            navController.switchTab(if (event == NavGestureEvent.PreviousTab) -1 else 1)
             return
         }
         if (event == NavGestureEvent.Back) {
@@ -283,96 +300,81 @@ fun SettingsCenter(
     }
 
     val hasDiscardHint = SettingsCenterPolicy.hasUncommittedSpeed(state, speedAvailability)
-    val showDiscardHint = hasDiscardHint && terminal == TerminalType.HANDHELD
+    val showDiscardHint = hasDiscardHint && metrics.hasGamepad
 
-    CompositionLocalProvider(LocalSettingsNavController provides navController) {
+    CompositionLocalProvider(LocalSettingsNavController provides if (navFocused) null else navController) {
         BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
                 .background(RpColors.Canvas)
         ) {
-            val navWidth = maxWidth * 0.25f
             Column(modifier = Modifier.fillMaxSize()) {
                 SettingsCenterHeader(
                     metrics = metrics,
-                    terminal = terminal,
+                    backFocused = !navFocused && navController.pane == SettingsPane.BACK,
                     showDiscardHint = showDiscardHint,
                     onBack = { applyEvent(SettingsCenterEvent.Exit) }
                 )
                 Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy((metrics.contentPaddingDp * 0.45f).dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = (metrics.contentPaddingDp * 1.1f).dp,
+                            vertical = (metrics.contentPaddingDp * 0.35f).dp
+                        )
+                ) {
+                    val groups = SettingsCenterPolicy.visibleGroups(terminal)
+                    groups.forEachIndexed { index, group ->
+                        SettingsTab(
+                            group = group,
+                            selected = state.group == group,
+                            focused = !navFocused &&
+                                navController.pane == SettingsPane.SIDEBAR &&
+                                navController.selectedNavIndex == index,
+                            metrics = metrics,
+                            onClick = { selectGroup(group, focusSidebar = true) }
+                        )
+                    }
+                }
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
+                        .onSizeChanged { contentViewportHeightPx = it.height }
+                        .padding(
+                            horizontal = (metrics.contentPaddingDp * 1.1f).dp,
+                            vertical = (metrics.contentPaddingDp * 0.35f).dp
+                        )
                 ) {
-                    // ---- 左侧 25% 分组导航 ----
                     Column(
                         modifier = Modifier
-                            .width(navWidth)
-                            .fillMaxHeight()
-                            .background(RpColors.Sidebar)
-                            .padding(
-                                horizontal = (metrics.contentPaddingDp * 0.9f).dp,
-                                vertical = (metrics.contentPaddingDp * 0.8f).dp
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(
-                            (metrics.contentPaddingDp * 0.35f).dp
-                        )
+                            .fillMaxSize()
+                            .verticalScroll(contentScroll)
                     ) {
-                        val groups = SettingsCenterPolicy.visibleGroups(terminal)
-                        groups.forEachIndexed { index, group ->
-                            SettingsNavRow(
-                                group = group,
-                                selected = state.group == group,
-                                sidebarFocused = navController.pane == SettingsPane.SIDEBAR &&
-                                    navController.selectedNavIndex == index,
+                        when (state.group) {
+                            SettingsGroup.MOTION -> MotionSettingsPane(
+                                state = state,
+                                availability = speedAvailability,
                                 metrics = metrics,
-                                terminal = terminal,
-                                onClick = { selectGroup(group, focusSidebar = true) }
+                                navController = navController,
+                                onEvent = { applyEvent(it) }
                             )
-                        }
-                    }
-                    // ---- 右侧 75% 内容面板 ----
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .onSizeChanged { contentViewportHeightPx = it.height }
-                            .padding(
-                                start = (metrics.contentPaddingDp * 1.15f).dp,
-                                end = (metrics.contentPaddingDp * 1.15f).dp,
-                                top = (metrics.contentPaddingDp * 0.75f).dp,
-                                bottom = (metrics.contentPaddingDp * 0.75f).dp
+                            SettingsGroup.CONTROLLER -> ControllerSettingsPane(
+                                hapticsEnabled = hapticsEnabled,
+                                metrics = metrics,
+                                metricsTerminal = terminal,
+                                navController = navController,
+                                onToggle = { currentOnHapticsChanged(!hapticsEnabled) }
                             )
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(contentScroll)
-                        ) {
-                            when (state.group) {
-                                SettingsGroup.MOTION -> MotionSettingsPane(
-                                    state = state,
-                                    availability = speedAvailability,
-                                    metrics = metrics,
-                                    terminal = terminal,
-                                    navController = navController,
-                                    onEvent = { applyEvent(it) }
-                                )
-                                SettingsGroup.CONTROLLER -> ControllerSettingsPane(
-                                    hapticsEnabled = hapticsEnabled,
-                                    metrics = metrics,
-                                    metricsTerminal = terminal,
-                                    navController = navController,
-                                    onToggle = { currentOnHapticsChanged(!hapticsEnabled) }
-                                )
-                                SettingsGroup.ABOUT -> AboutAppPane(
-                                    appVersion = appVersion,
-                                    showRobotInfoEntry = showRobotInfoEntry,
-                                    metrics = metrics,
-                                    onOpenSafety = { currentOnOpenSafety() },
-                                    onOpenRobotInfo = { currentOnOpenRobotInfo() }
-                                )
-                            }
+                            SettingsGroup.ABOUT -> AboutAppPane(
+                                appVersion = appVersion,
+                                showRobotInfoEntry = showRobotInfoEntry,
+                                metrics = metrics,
+                                onOpenSafety = { currentOnOpenSafety() },
+                                onOpenRobotInfo = { currentOnOpenRobotInfo() }
+                            )
                         }
                     }
                 }
@@ -400,7 +402,7 @@ fun SettingsCenter(
 @Composable
 private fun SettingsCenterHeader(
     metrics: RpLayoutMetrics,
-    terminal: TerminalType,
+    backFocused: Boolean,
     showDiscardHint: Boolean,
     onBack: () -> Unit
 ) {
@@ -419,28 +421,13 @@ private fun SettingsCenterHeader(
                     vertical = (metrics.contentPaddingDp * 0.45f).dp
                 )
         ) {
-            val backShape = RoundedCornerShape((metrics.cornerRadiusDp * 0.75f).dp)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .height(metrics.buttonHeightDp.dp)
-                    .clip(backShape)
-                    .background(RpColors.Control)
-                    .border(1.dp, RpColors.Edge, backShape)
-                    .clickable(onClick = onBack)
-                    .padding(horizontal = (metrics.baseSp * 0.45f).dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回首页",
-                    tint = RpColors.TextPrimary,
-                    modifier = Modifier.size((metrics.iconSizeDp * 1.05f).dp)
-                )
-                if (terminal == TerminalType.HANDHELD && !showDiscardHint) {
-                    RpKeycap(label = "B", sizeDp = metrics.keycapSizeDp * 0.78f)
-                }
-            }
+            RpPageBackButton(
+                onClick = onBack,
+                metrics = metrics,
+                contentDescription = "返回首页",
+                focused = backFocused,
+                showKeycap = !showDiscardHint
+            )
             Text(
                 text = "设置",
                 color = RpColors.TextPrimary,
@@ -476,15 +463,14 @@ private fun SettingsCenterHeader(
 }
 
 @Composable
-private fun SettingsNavRow(
+private fun SettingsTab(
     group: SettingsGroup,
     selected: Boolean,
-    sidebarFocused: Boolean,
+    focused: Boolean,
     metrics: RpLayoutMetrics,
-    terminal: TerminalType,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.15f).dp)
+    val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.9f).dp)
     val icon: ImageVector = when (group) {
         SettingsGroup.MOTION -> Icons.AutoMirrored.Filled.DirectionsWalk
         SettingsGroup.CONTROLLER -> Icons.Filled.SportsEsports
@@ -492,40 +478,44 @@ private fun SettingsNavRow(
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy((metrics.baseSp * 0.55f).dp),
+        horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp),
         modifier = Modifier
-            .fillMaxWidth()
-            .height((metrics.buttonHeightDp * 1.08f).dp)
+            .height((metrics.buttonHeightDp * 0.95f).dp)
             .clip(shape)
-            .background(if (selected) RpColors.BrandSoft else Color.Transparent)
-            .border(
-                1.dp,
-                if (selected) RpColors.Brand else Color.Transparent,
-                shape
-            )
-            .rpFocusRing(
-                focused = sidebarFocused,
-                terminal = terminal,
-                shape = shape,
-                widthDp = 2f
+            .background(
+                when {
+                    focused -> NavFocusedBg
+                    selected -> RpColors.Raise
+                    else -> Color.Transparent
+                }
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = (metrics.contentPaddingDp * 0.85f).dp)
+            .padding(horizontal = (metrics.contentPaddingDp * 0.9f).dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (selected) RpColors.BrandText else RpColors.TextMuted,
-            modifier = Modifier.size((metrics.iconSizeDp * 1.05f).dp)
+            tint = if (selected) RpColors.TextPrimary else RpColors.TextSecondary,
+            modifier = Modifier.size((metrics.iconSizeDp * 0.95f).dp)
         )
         Text(
             text = group.label,
-            color = if (selected) RpColors.BrandText else RpColors.TextSecondary,
-            fontSize = (metrics.baseSp + 1f * metrics.scale).sp,
+            color = if (selected) RpColors.TextPrimary else RpColors.TextSecondary,
+            fontSize = (metrics.baseSp - 0.5f * metrics.scale).sp,
+            lineHeight = (metrics.baseSp + 0.5f * metrics.scale).sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            style = rpCenteredTextStyle()
         )
+        if (focused && metrics.hasGamepad) {
+            Spacer(Modifier.width((metrics.smallSp * 0.25f).dp))
+            RpKeycap(
+                label = "A",
+                sizeDp = metrics.keycapSizeDp * 0.82f,
+                highlighted = true
+            )
+        }
     }
 }
 
@@ -556,7 +546,6 @@ private fun MotionSettingsPane(
     state: SettingsCenterState,
     availability: SpeedUiAvailability,
     metrics: RpLayoutMetrics,
-    terminal: TerminalType,
     navController: SettingsNavController,
     onEvent: (SettingsCenterEvent) -> Unit
 ) {
@@ -750,7 +739,7 @@ private fun MotionSettingsPane(
                     )
                     .padding(2.dp)
             ) {
-                val showKeycap = terminal == TerminalType.HANDHELD && canApply &&
+                val showKeycap = metrics.hasGamepad && canApply &&
                     (sliderFocused || applyFocused)
                 RpPrimaryButton(
                     text = "确认调整",
@@ -758,6 +747,7 @@ private fun MotionSettingsPane(
                     metrics = metrics,
                     enabled = canApply,
                     keycap = if (showKeycap) "A" else null,
+                    keycapHighlighted = true,
                     heightDp = metrics.buttonHeightDp * 0.9f
                 )
             }
@@ -881,7 +871,7 @@ private fun RpToggleSwitch(
             .background(if (checked) RpColors.Brand else RpColors.Control)
             .border(
                 1.dp,
-                if (focused) RpColors.BrandText else if (checked) RpColors.Brand else RpColors.Edge,
+                if (focused) RpColors.TextSoft else if (checked) RpColors.Brand else RpColors.Edge,
                 RoundedCornerShape(50)
             )
             .padding(3.dp),

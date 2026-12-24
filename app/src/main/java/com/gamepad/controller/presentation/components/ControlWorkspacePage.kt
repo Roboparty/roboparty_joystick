@@ -886,11 +886,12 @@ private fun StateStepper(
                     fontWeight = if (active || role == ControlStepperRole.NEXT) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1
                 )
-                if (handheld && keycap != null) {
+                if (metrics.hasGamepad && keycap != null) {
                     Spacer(Modifier.width(4.dp))
                     RpKeycap(
                         label = keycap,
                         sizeDp = metrics.keycapSizeDp * 0.82f,
+                        highlighted = keycap == "A" && role != ControlStepperRole.LOCKED,
                         modifier = Modifier.alpha(
                             if (role == ControlStepperRole.LOCKED) 0.45f else 1f
                         )
@@ -1500,7 +1501,6 @@ private fun ControlConfirmOverlay(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val handheld = metrics.terminal == TerminalType.HANDHELD
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.4f).dp)
     Box(
         modifier = modifier
@@ -1548,7 +1548,7 @@ private fun ControlConfirmOverlay(
                     onClick = onCancel,
                     metrics = metrics,
                     modifier = Modifier.weight(0.42f),
-                    keycap = if (handheld) "B" else null,
+                    keycap = if (metrics.hasGamepad) "B" else null,
                     heightDp = metrics.buttonHeightDp * 0.95f
                 )
                 Box(
@@ -1566,8 +1566,12 @@ private fun ControlConfirmOverlay(
                             .clickable(onClick = onConfirm)
                             .padding(horizontal = (metrics.contentPaddingDp * 0.9f).dp)
                     ) {
-                        if (handheld) {
-                            RpKeycap(label = "A", sizeDp = metrics.keycapSizeDp * 0.82f)
+                        if (metrics.hasGamepad) {
+                            RpKeycap(
+                                label = "A",
+                                sizeDp = metrics.keycapSizeDp * 0.82f,
+                                highlighted = true
+                            )
                             Spacer(Modifier.width(6.dp))
                         }
                         Text(
@@ -2022,7 +2026,6 @@ private fun EndControlHoistOverlay(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val handheld = metrics.terminal == TerminalType.HANDHELD
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.4f).dp)
     Box(
         modifier = modifier
@@ -2074,7 +2077,7 @@ private fun EndControlHoistOverlay(
                     onClick = onCancel,
                     metrics = metrics,
                     modifier = Modifier.weight(0.42f),
-                    keycap = if (handheld) "B" else null,
+                    keycap = if (metrics.hasGamepad) "B" else null,
                     heightDp = metrics.buttonHeightDp * 0.95f
                 )
                 Box(modifier = Modifier.weight(0.58f)) {
@@ -2089,8 +2092,12 @@ private fun EndControlHoistOverlay(
                             .clickable(onClick = onConfirm)
                             .padding(horizontal = (metrics.contentPaddingDp * 0.7f).dp)
                     ) {
-                        if (handheld) {
-                            RpKeycap(label = "A", sizeDp = metrics.keycapSizeDp * 0.82f)
+                        if (metrics.hasGamepad) {
+                            RpKeycap(
+                                label = "A",
+                                sizeDp = metrics.keycapSizeDp * 0.82f,
+                                highlighted = true
+                            )
                             Spacer(Modifier.width(6.dp))
                         }
                         Text(

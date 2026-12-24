@@ -3,7 +3,7 @@
 
 package com.gamepad.controller.presentation.components.settings.navigation
 
-import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -15,6 +15,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -23,7 +24,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 
 /** 设置页当前焦点所在区域。 */
-enum class SettingsPane { SIDEBAR, CONTENT }
+enum class SettingsPane { BACK, SIDEBAR, CONTENT }
 
 /** 弹窗打开期间接管 A/B 两个键；需要内部方向导航的弹窗可覆写 [onDirection]。 */
 interface SettingsNavDialogHandler {
@@ -82,6 +83,8 @@ class SettingsNavController {
     var onScrollContent: ((NavDirection) -> Unit)? = null
 
     var onClosePanel: (() -> Unit)? = null
+    var onBackAction: (() -> Unit)? = null
+    var onRequestNavFocus: (() -> Unit)? = null
     var onEstop: (() -> Unit)? = null
 
     private var viewportBounds: Rect? = null
@@ -111,6 +114,14 @@ class SettingsNavController {
             pane = SettingsPane.SIDEBAR
             focusedContentId = null
         }
+    }
+
+    /** LB/RB 切换分类：边界不循环；返回按钮聚焦时先回到 tab 行。 */
+    fun switchTab(delta: Int) {
+        if (navItemCount <= 0) return
+        val next = (selectedNavIndex + delta).coerceIn(0, navItemCount - 1)
+        if (next != selectedNavIndex) selectNav(next)
+        if (pane == SettingsPane.BACK) pane = SettingsPane.SIDEBAR
     }
 
     // ==================== 内容区注册 ====================
@@ -317,6 +328,8 @@ class SettingsNavController {
             is NavGestureEvent.Direction -> onDirection(event.direction)
             NavGestureEvent.Confirm -> onConfirm()
             NavGestureEvent.Back -> onBack()
+            NavGestureEvent.PreviousTab -> switchTab(-1)
+            NavGestureEvent.NextTab -> switchTab(1)
             NavGestureEvent.Estop -> onEstop?.invoke()
         }
     }
@@ -341,11 +354,27 @@ class SettingsNavController {
             return
         }
         when (pane) {
+            SettingsPane.BACK -> when (direction) {
+                NavDirection.RIGHT, NavDirection.DOWN -> {
+                    pane = SettingsPane.SIDEBAR
+                    focusedContentId = null
+                }
+                NavDirection.LEFT -> onRequestNavFocus?.invoke()
+                NavDirection.UP -> Unit
+            }
+            // 设置分类是顶部横向 tab：左右切换分类，上方向回返回按钮，下方向/A 进入内容。
             SettingsPane.SIDEBAR -> when (direction) {
-                NavDirection.UP -> selectNav(selectedNavIndex - 1)
-                NavDirection.DOWN -> selectNav(selectedNavIndex + 1)
-                NavDirection.RIGHT -> enterContent()
-                NavDirection.LEFT -> Unit
+                NavDirection.LEFT -> if (selectedNavIndex == 0) {
+                    pane = SettingsPane.BACK
+                } else {
+                    selectNav(selectedNavIndex - 1)
+                }
+                NavDirection.RIGHT -> selectNav(selectedNavIndex + 1)
+                NavDirection.DOWN -> enterContent()
+                NavDirection.UP -> {
+                    pane = SettingsPane.BACK
+                    focusedContentId = null
+                }
             }
             SettingsPane.CONTENT -> when (direction) {
                 NavDirection.UP, NavDirection.DOWN -> navigateContent(direction)
@@ -384,13 +413,24 @@ class SettingsNavController {
     private fun navigateContent(direction: NavDirection) {
         val enabledItems = enabledItemsSorted()
         if (enabledItems.isEmpty()) {
-            onScrollContent?.invoke(direction)
+            if (direction == NavDirection.UP) {
+                pane = SettingsPane.SIDEBAR
+                focusedContentId = null
+            } else {
+                onScrollContent?.invoke(direction)
+            }
             return
         }
 
         var currentIndex = enabledItems.indexOfFirst { it.id == focusedContentId }
         if (currentIndex == -1) {
             focusedContentId = enabledItems.first().id
+            return
+        }
+
+        if (direction == NavDirection.UP && currentIndex == 0) {
+            pane = SettingsPane.SIDEBAR
+            focusedContentId = null
             return
         }
 
@@ -420,6 +460,10 @@ class SettingsNavController {
         }
         if (editingId != null) return
 
+        if (pane == SettingsPane.BACK) {
+            onBackAction?.invoke()
+            return
+        }
         if (pane == SettingsPane.SIDEBAR) {
             enterContent()
             return
@@ -487,7 +531,7 @@ class SettingsNavController {
 val LocalSettingsNavController = staticCompositionLocalOf<SettingsNavController?> { null }
 
 /**
- * 把可交互控件登记为设置页导航焦点项，并在获得焦点时画蓝色描边。
+ * 把可交互控件登记为设置页导航焦点项，并在获得焦点时用灰底高亮（不使用蓝框）。
  * 没有外层控制器（例如单独预览）时原样返回。
  */
 @Composable
@@ -563,7 +607,9 @@ fun Modifier.settingsNavItem(
         }
         .then(
             if (focused || adjustingControl) {
-                Modifier.border(2.dp, Color(0xFF2D7FF9), shape)
+                Modifier
+                    .clip(shape)
+                    .background(Color(0x24FFFFFF), shape)
             } else {
                 Modifier
             }

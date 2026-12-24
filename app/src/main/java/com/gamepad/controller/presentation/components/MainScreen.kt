@@ -75,6 +75,7 @@ import com.gamepad.controller.presentation.components.rp.DeviceDetailDialog
 import com.gamepad.controller.presentation.components.rp.RpActionDialog
 import com.gamepad.controller.presentation.components.rp.RpBanner
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
+import com.gamepad.controller.presentation.components.rp.RpKeycap
 import com.gamepad.controller.presentation.components.rp.RpToast
 import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
 import com.gamepad.controller.presentation.components.settings.navigation.NavGestureEvent
@@ -158,12 +159,14 @@ fun MainScreen(
     val metrics = remember(
         configuration.screenWidthDp,
         configuration.screenHeightDp,
-        terminal
+        terminal,
+        uiState.hasPhysicalGamepad
     ) {
         RpLayout.resolve(
             configuration.screenWidthDp.toFloat(),
             configuration.screenHeightDp.toFloat(),
-            terminal
+            terminal,
+            hasGamepad = uiState.hasPhysicalGamepad
         )
     }
 
@@ -238,6 +241,8 @@ fun MainScreen(
         validationError = validationError
     )
     val speedLabel = SettingsCenterPolicy.effectiveSpeedLabel(speedAvailability)
+    val homeSpeedLimitLabel = SettingsCenterPolicy.formatSpeed(SettingsCenterPolicy.SPEED_DEFAULT_TENTHS) +
+        "（${SettingsCenterPolicy.EFFECTIVE_UNSYNCED}）"
     val myDevicesState = remember(
         uiState.isConnected,
         deviceSummary,
@@ -293,6 +298,8 @@ fun MainScreen(
         robotName,
         firmwareVersion,
         connectionMode,
+        homeSpeedLimitLabel,
+        uiState.hasPhysicalGamepad,
         batterySoc,
         skillState,
         uiState.leaseState,
@@ -313,12 +320,14 @@ fun MainScreen(
                 robotName = robotName,
                 firmwareVersion = firmwareVersion,
                 connectionMode = connectionMode,
+                speedLimitLabel = if (uiState.isConnected) homeSpeedLimitLabel else null,
                 batterySoc = batterySoc,
                 skillState = skillState,
                 leaseState = uiState.leaseState,
                 appBlocked = uiState.appBlocked,
                 appVersion = appVersion,
                 terminalType = terminal,
+                hasGamepad = uiState.hasPhysicalGamepad,
                 detailMode = session.detailMode,
                 confirmStatus = homeConfirmStatus,
                 confirmInSession = confirmState.inSession,
@@ -377,8 +386,28 @@ fun MainScreen(
 
     val currentSession by rememberUpdatedState(session)
     val currentHome by rememberUpdatedState(homeUi)
-    val currentTerminal by rememberUpdatedState(terminal)
+    val currentHasGamepad by rememberUpdatedState(metrics.hasGamepad)
     val currentShowDeviceDetail by rememberUpdatedState(showDeviceDetail)
+
+    val homeEvent: (AppSessionEvent) -> Unit = { event ->
+        when {
+            event is AppSessionEvent.CalloutClick &&
+                event.action == HomeCalloutAction.OPEN_ABOUT &&
+                homeUi.connected -> showDeviceDetail = true
+            event is AppSessionEvent.CalloutClick &&
+                event.action == HomeCalloutAction.OPEN_GUIDE_CONTROL &&
+                !uiState.hasPhysicalGamepad -> {
+                viewModel.dispatchSession(
+                    AppSessionEvent.OpenGuide(
+                        GuideTopic.JOYSTICK,
+                        GuideReturnTarget.HOME_SHORTCUT
+                    ),
+                    homeUi
+                )
+            }
+            else -> viewModel.dispatchSession(event, homeUi)
+        }
+    }
 
     // 首页/确认 → 控制转场（HTML camera intro 的 Compose 状态层对应）；仅在进入控制时播放一次。
     val controlIntro = remember { Animatable(1f) }
@@ -408,6 +437,7 @@ fun MainScreen(
                             viewModel.onSafetyMoveFocus(event.direction.toSessionDirection())
                         NavGestureEvent.Confirm -> viewModel.onSafetyActivateFocused()
                         NavGestureEvent.Back -> viewModel.onSafetyCancel()
+                        NavGestureEvent.PreviousTab, NavGestureEvent.NextTab -> Unit
                         NavGestureEvent.Estop -> Unit
                     }
                     return@forEach
@@ -418,6 +448,7 @@ fun MainScreen(
                     )
                     NavGestureEvent.Confirm -> AppSessionEvent.Confirm
                     NavGestureEvent.Back -> AppSessionEvent.Back
+                    NavGestureEvent.PreviousTab, NavGestureEvent.NextTab -> null
                     NavGestureEvent.Estop -> null
                 }
                 if (sessionEvent != null) {
@@ -436,7 +467,18 @@ fun MainScreen(
         coroutineScope {
             launch {
                 viewModel.settingsInputEvents.collect { input ->
-                    if (currentSession.route == AppRoute.SETTINGS) return@collect
+                    if (currentSession.route == AppRoute.SETTINGS &&
+                        !currentSession.subpageNavFocused &&
+                        currentSession.overlay != com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN
+                    ) {
+                        return@collect
+                    }
+                    if (currentSession.route == AppRoute.MY_DEVICES &&
+                        !currentSession.subpageNavFocused &&
+                        currentSession.overlay != com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN
+                    ) {
+                        return@collect
+                    }
                     val now = SystemClock.uptimeMillis()
                     val events = when {
                         input.isButtonEvent && input.button != null ->
@@ -444,7 +486,7 @@ fun MainScreen(
                         input.isAxisEvent -> gesture.onAxes(input.axes, now)
                         else -> emptyList()
                     }
-                    if (currentTerminal != TerminalType.HANDHELD) {
+                    if (!currentHasGamepad) {
                         if (NavGestureEvent.Estop in events) viewModel.sendIntent(UiIntent.Estop)
                         return@collect
                     }
@@ -454,9 +496,20 @@ fun MainScreen(
             launch {
                 while (true) {
                     delay(25L)
-                    if (currentSession.route == AppRoute.SETTINGS) continue
+                    if (currentSession.route == AppRoute.SETTINGS &&
+                        !currentSession.subpageNavFocused &&
+                        currentSession.overlay != com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN
+                    ) {
+                        continue
+                    }
+                    if (currentSession.route == AppRoute.MY_DEVICES &&
+                        !currentSession.subpageNavFocused &&
+                        currentSession.overlay != com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN
+                    ) {
+                        continue
+                    }
                     val events = gesture.tick(SystemClock.uptimeMillis())
-                    if (currentTerminal != TerminalType.HANDHELD) {
+                    if (!currentHasGamepad) {
                         if (NavGestureEvent.Estop in events) viewModel.sendIntent(UiIntent.Estop)
                         continue
                     }
@@ -494,101 +547,143 @@ fun MainScreen(
                 globalStatus = globalStatus,
                 metrics = metrics,
                 stage = robotStage,
-                onEvent = { event ->
-                    when {
-                        event is AppSessionEvent.CalloutClick &&
-                            event.action == HomeCalloutAction.OPEN_ABOUT &&
-                            homeUi.connected -> showDeviceDetail = true
-                        event is AppSessionEvent.CalloutClick &&
-                            event.action == HomeCalloutAction.OPEN_GUIDE_CONTROL &&
-                            terminal == TerminalType.TABLET -> {
-                            viewModel.dispatchSession(
-                                AppSessionEvent.OpenGuide(
-                                    GuideTopic.JOYSTICK,
-                                    GuideReturnTarget.HOME_SHORTCUT
-                                ),
-                                homeUi
-                            )
-                        }
-                        else -> viewModel.dispatchSession(event, homeUi)
-                    }
-                },
+                onEvent = homeEvent,
                 modifier = Modifier.fillMaxSize()
             )
-            AppRoute.SETTINGS -> SettingsCenter(
-                terminal = terminal,
-                metrics = metrics,
-                initialTab = session.settingsTab,
-                speedAvailability = speedAvailability,
-                appVersion = appVersion,
-                showRobotInfoEntry = SettingsCenterPolicy.hasRobotInfo(
-                    connected = uiState.isConnected,
-                    hasPublicAbout = aboutState.publicAbout != null,
-                    hasFullAbout = aboutState.fullAbout != null
-                ),
-                hapticsEnabled = hapticsEnabled,
-                onHapticsChanged = { viewModel.setHapticsEnabled(it) },
-                onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) },
-                onOpenSafety = {
-                    viewModel.dispatchSession(
-                        AppSessionEvent.OpenGuide(GuideTopic.SAFETY, GuideReturnTarget.SETTINGS),
-                        homeUi
-                    )
-                },
-                onOpenRobotInfo = { showDeviceDetail = true },
-                onToast = { message, warning -> viewModel.showSettingsToast(message, warning) },
-                settingsInputEvents = viewModel.settingsInputEvents,
-                onEstop = { viewModel.sendIntent(UiIntent.Estop) },
-                externalOverlayOpen = showDeviceDetail,
-                onOverlayDismiss = { showDeviceDetail = false },
-                modifier = Modifier.fillMaxSize()
-            )
-            AppRoute.MY_DEVICES -> MyDevicesRoute(
-                state = myDevicesState,
-                trust = myDevicesTrust,
-                primaryAction = myDevicesPrimary,
-                currentSummary = deviceSummary.takeIf { myDevicesState.current != null },
-                appVersion = appVersion,
-                globalStatus = globalStatus,
+            AppRoute.SETTINGS -> RpNavPaneRoute(
                 home = homeUi,
-                speedLabel = speedLabel,
-                metrics = metrics,
-                onBack = { viewModel.handleBack(homeUi) },
-                onSearchNew = {
-                    viewModel.dispatchSession(AppSessionEvent.OpenRoute(AppRoute.DISCOVER), homeUi)
-                },
-                onPrimaryAction = { viewModel.onMyDevicesPrimaryAction(myDevicesPrimary.action) },
-                onRequestDisconnect = viewModel::onMyDevicesRequestDisconnect,
-                onConnectBinding = viewModel::onMyDevicesConnectBinding,
-                onRefreshBindings = viewModel::refreshBindings,
-                onRefreshTrust = viewModel::refreshTrustDevices,
-                onRevokeTrust = viewModel::revokeTrustedDevice,
-                modifier = Modifier.fillMaxSize()
-            )
-            AppRoute.GUIDE -> GuideRoute(
                 session = session,
+                globalStatus = globalStatus,
                 metrics = metrics,
-                onBack = { viewModel.handleBack(homeUi) },
-                onTopicClick = { topic ->
-                    viewModel.dispatchSession(
-                        AppSessionEvent.GuideTopicClick(topic),
-                        homeUi
-                    )
-                },
+                onEvent = homeEvent,
                 modifier = Modifier.fillMaxSize()
-            )
-            AppRoute.SAFETY -> GuideRoute(
+            ) {
+                SettingsCenter(
+                    terminal = terminal,
+                    metrics = metrics,
+                    initialTab = session.settingsTab,
+                    speedAvailability = speedAvailability,
+                    appVersion = appVersion,
+                    showRobotInfoEntry = SettingsCenterPolicy.hasRobotInfo(
+                        connected = uiState.isConnected,
+                        hasPublicAbout = aboutState.publicAbout != null,
+                        hasFullAbout = aboutState.fullAbout != null
+                    ),
+                    hapticsEnabled = hapticsEnabled,
+                    onHapticsChanged = { viewModel.setHapticsEnabled(it) },
+                    onBack = { viewModel.dispatchSession(AppSessionEvent.Back, homeUi) },
+                    onOpenSafety = {
+                        viewModel.dispatchSession(
+                            AppSessionEvent.OpenGuide(GuideTopic.SAFETY, GuideReturnTarget.SETTINGS),
+                            homeUi
+                        )
+                    },
+                    onOpenRobotInfo = { showDeviceDetail = true },
+                    onToast = { message, warning -> viewModel.showSettingsToast(message, warning) },
+                    settingsInputEvents = viewModel.settingsInputEvents,
+                    onEstop = { viewModel.sendIntent(UiIntent.Estop) },
+                    externalOverlayOpen = showDeviceDetail,
+                    onOverlayDismiss = { showDeviceDetail = false },
+                    navFocused = session.subpageNavFocused ||
+                        session.overlay == com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN,
+                    onRequestNavFocus = {
+                        viewModel.dispatchSession(
+                            AppSessionEvent.SetSubpageNavFocus(true),
+                            homeUi
+                        )
+                    },
+                    onTabChanged = { tab ->
+                        viewModel.dispatchSession(
+                            AppSessionEvent.SettingsTabChanged(tab),
+                            homeUi
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            AppRoute.MY_DEVICES -> RpNavPaneRoute(
+                home = homeUi,
                 session = session,
+                globalStatus = globalStatus,
                 metrics = metrics,
-                onBack = { viewModel.handleBack(homeUi) },
-                onTopicClick = { topic ->
-                    viewModel.dispatchSession(
-                        AppSessionEvent.GuideTopicClick(topic),
-                        homeUi
-                    )
-                },
+                onEvent = homeEvent,
                 modifier = Modifier.fillMaxSize()
-            )
+            ) {
+                MyDevicesRoute(
+                    state = myDevicesState,
+                    trust = myDevicesTrust,
+                    primaryAction = myDevicesPrimary,
+                    currentSummary = deviceSummary.takeIf { myDevicesState.current != null },
+                    appVersion = appVersion,
+                    speedLabel = speedLabel,
+                    metrics = metrics,
+                    backFocused = session.backFocused,
+                    reserveStopHint = uiState.isConnected && metrics.hasGamepad,
+                    onBack = { viewModel.handleBack(homeUi) },
+                    onSearchNew = {
+                        viewModel.dispatchSession(AppSessionEvent.OpenRoute(AppRoute.DISCOVER), homeUi)
+                    },
+                    onPrimaryAction = { viewModel.onMyDevicesPrimaryAction(myDevicesPrimary.action) },
+                    onRequestDisconnect = viewModel::onMyDevicesRequestDisconnect,
+                    onConnectBinding = viewModel::onMyDevicesConnectBinding,
+                    onRefreshBindings = viewModel::refreshBindings,
+                    onRefreshTrust = viewModel::refreshTrustDevices,
+                    onRevokeTrust = viewModel::revokeTrustedDevice,
+                    settingsInputEvents = viewModel.settingsInputEvents,
+                    navFocused = session.subpageNavFocused ||
+                        session.overlay == com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN,
+                    onRequestNavFocus = {
+                        viewModel.dispatchSession(
+                            AppSessionEvent.SetSubpageNavFocus(true),
+                            homeUi
+                        )
+                    },
+                    onEstop = { viewModel.sendIntent(UiIntent.Estop) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            AppRoute.GUIDE -> RpNavPaneRoute(
+                home = homeUi,
+                session = session,
+                globalStatus = globalStatus,
+                metrics = metrics,
+                onEvent = homeEvent,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                GuideRoute(
+                    session = session,
+                    metrics = metrics,
+                    onBack = { viewModel.handleBack(homeUi) },
+                    onTopicClick = { topic ->
+                        viewModel.dispatchSession(
+                            AppSessionEvent.GuideTopicClick(topic),
+                            homeUi
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            AppRoute.SAFETY -> RpNavPaneRoute(
+                home = homeUi,
+                session = session,
+                globalStatus = globalStatus,
+                metrics = metrics,
+                onEvent = homeEvent,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                GuideRoute(
+                    session = session,
+                    metrics = metrics,
+                    onBack = { viewModel.handleBack(homeUi) },
+                    onTopicClick = { topic ->
+                        viewModel.dispatchSession(
+                            AppSessionEvent.GuideTopicClick(topic),
+                            homeUi
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             AppRoute.DISCOVER -> DeviceDiscoveryRoute(
                 viewModel = viewModel,
                 metrics = metrics,
@@ -618,6 +713,32 @@ fun MainScreen(
                 modifier = Modifier.fillMaxSize()
             )
         }
+        }
+
+        // ---- 全局设备下拉菜单（首页与保留左侧导航的子页面共用） ----
+        if (session.overlay == com.gamepad.controller.domain.model.AppOverlay.DEVICE_DROPDOWN) {
+            DeviceDropdownOverlay(
+                home = homeUi,
+                session = session,
+                metrics = metrics,
+                navWidth = (configuration.screenWidthDp * metrics.navWidthFraction).dp,
+                onEvent = homeEvent,
+                modifier = Modifier.align(Alignment.TopStart)
+            )
+        }
+
+        // ---- 非控制页右上角 A+B 停止提示（有实体手柄输入且已连接时显示） ----
+        if (session.route != AppRoute.CONTROL && uiState.isConnected && metrics.hasGamepad) {
+            StopComboHint(
+                metrics = metrics,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(
+                        end = (metrics.contentPaddingDp * 1.2f).dp,
+                        top = (metrics.navPaddingVerticalDp * 1.2f).dp
+                    )
+                    .zIndex(7f)
+            )
         }
 
         // ---- 机器人通知 / 接管提示（沿用既有业务能力） ----
@@ -817,6 +938,39 @@ private fun TakeoverRequestBanner(
         TextButton(onClick = onAccept) {
             Text("确认让出", fontSize = 13.sp, color = RpColors.BrandText)
         }
+    }
+}
+
+@Composable
+private fun StopComboHint(
+    metrics: RpLayoutMetrics,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.25f).dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(RpColors.Canvas.copy(alpha = 0.62f))
+            .padding(
+                horizontal = (metrics.smallSp * 0.55f).dp,
+                vertical = (metrics.smallSp * 0.28f).dp
+            )
+    ) {
+        RpKeycap(label = "A", sizeDp = metrics.keycapSizeDp * 0.78f)
+        Text(
+            text = "+",
+            color = RpColors.TextSecondary,
+            fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
+            fontWeight = FontWeight.Medium
+        )
+        RpKeycap(label = "B", sizeDp = metrics.keycapSizeDp * 0.78f)
+        Text(
+            text = "停止",
+            color = RpColors.TextSecondary,
+            fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

@@ -46,6 +46,7 @@ import com.gamepad.controller.domain.model.SafetyNoticeState
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.components.rp.RpPrimaryButton
 import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
+import com.gamepad.controller.presentation.components.rp.RpKeycap
 import com.gamepad.controller.presentation.components.rp.rpFocusRing
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
@@ -172,7 +173,7 @@ fun SafetyNoticeModal(
                         .weight(0.42f)
                         .rpFocusRing(
                             focused = cancelFocused,
-                            terminal = metrics.terminal,
+                            showFocus = metrics.hasGamepad,
                             shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
                         )
                 ) {
@@ -181,7 +182,8 @@ fun SafetyNoticeModal(
                         onClick = onCancel,
                         metrics = metrics,
                         modifier = Modifier.fillMaxWidth(),
-                        keycap = if (metrics.terminal == TerminalType.HANDHELD) "B" else null,
+                        keycap = if (metrics.hasGamepad) "B" else null,
+                        keycapHighlighted = cancelFocused,
                         heightDp = metrics.buttonHeightDp * 1.08f
                     )
                 }
@@ -190,7 +192,7 @@ fun SafetyNoticeModal(
                         .weight(0.58f)
                         .rpFocusRing(
                             focused = confirmFocused && state.canConfirm,
-                            terminal = metrics.terminal,
+                            showFocus = metrics.hasGamepad,
                             shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
                         )
                 ) {
@@ -203,6 +205,8 @@ fun SafetyNoticeModal(
                         modifier = Modifier.fillMaxWidth(),
                         enabled = state.canConfirm,
                         leadingIcon = Icons.Filled.Check,
+                        keycap = if (metrics.hasGamepad) "A" else null,
+                        keycapHighlighted = confirmFocused,
                         heightDp = metrics.buttonHeightDp * 1.08f
                     )
                 }
@@ -226,9 +230,14 @@ private fun SafetyChecklistRow(
         horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.8f).dp),
         modifier = Modifier
             .fillMaxWidth()
-            .rpFocusRing(focused = focused, terminal = metrics.terminal, shape = shape)
             .clip(shape)
-            .background(if (checked) Color(0xFF293830) else RpColors.Raise)
+            .background(
+                when {
+                    focused -> Color(0xFF38393B)
+                    checked -> Color(0xFF293830)
+                    else -> RpColors.Raise
+                }
+            )
             .toggleable(
                 value = checked,
                 role = Role.Checkbox,
@@ -275,6 +284,13 @@ private fun SafetyChecklistRow(
                 color = RpColors.TextSoft,
                 fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
                 lineHeight = ((metrics.smallSp + 1.5f) * 1.42f).sp
+            )
+        }
+        if (focused && metrics.hasGamepad) {
+            RpKeycap(
+                label = "A",
+                sizeDp = metrics.keycapSizeDp * 0.82f,
+                highlighted = true
             )
         }
     }

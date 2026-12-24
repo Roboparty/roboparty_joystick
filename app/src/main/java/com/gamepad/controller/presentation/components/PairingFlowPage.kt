@@ -351,7 +351,7 @@ private fun ColorPairingPage(
                         metrics = metrics,
                         modifier = Modifier.weight(1f),
                         enabled = !state.busy,
-                        keycap = if (metrics.terminal == TerminalType.HANDHELD) "B" else null,
+                        keycap = if (metrics.hasGamepad) "B" else null,
                         heightDp = metrics.buttonHeightDp * 1.05f
                     )
                     RpPrimaryButton(
@@ -650,7 +650,7 @@ private fun CodePairingPage(
                         metrics = metrics,
                         modifier = Modifier.weight(1f),
                         enabled = !state.busy,
-                        keycap = if (metrics.terminal == TerminalType.HANDHELD) "B" else null,
+                        keycap = if (metrics.hasGamepad) "B" else null,
                         heightDp = metrics.buttonHeightDp * 1.05f
                     )
                     RpPrimaryButton(
@@ -811,7 +811,7 @@ private fun OccupiedPage(
                 onClick = onBack,
                 metrics = metrics,
                 modifier = Modifier.fillMaxWidth(),
-                keycap = if (metrics.terminal == TerminalType.HANDHELD) "B" else null,
+                keycap = if (metrics.hasGamepad) "B" else null,
                 heightDp = metrics.buttonHeightDp * 1.05f
             )
         }

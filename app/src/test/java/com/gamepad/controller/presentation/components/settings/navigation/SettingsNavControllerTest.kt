@@ -29,15 +29,40 @@ class SettingsNavControllerTest {
     }
 
     @Test
-    fun `sidebar selection clamps and resets content focus`() {
+    fun `horizontal tab selection clamps and resets content focus`() {
         val nav = SettingsNavController()
         nav.navItemCount = 3
-        nav.handle(NavGestureEvent.Direction(NavDirection.UP))
+        nav.handle(NavGestureEvent.Direction(NavDirection.LEFT))
         assertEquals(0, nav.selectedNavIndex)
-        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
-        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
-        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
+        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
         assertEquals(2, nav.selectedNavIndex)
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
+        assertEquals(SettingsPane.CONTENT, nav.pane)
+    }
+
+    @Test
+    fun `back button is reachable from tabs and can hand off to left nav`() {
+        val nav = SettingsNavController()
+        nav.navItemCount = 3
+        var backActions = 0
+        var navFocusRequests = 0
+        nav.onBackAction = { backActions++ }
+        nav.onRequestNavFocus = { navFocusRequests++ }
+
+        nav.handle(NavGestureEvent.Direction(NavDirection.UP))
+        assertEquals(SettingsPane.BACK, nav.pane)
+        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        assertEquals(SettingsPane.SIDEBAR, nav.pane)
+
+        nav.handle(NavGestureEvent.Direction(NavDirection.UP))
+        nav.handle(NavGestureEvent.Direction(NavDirection.LEFT))
+        assertEquals(1, navFocusRequests)
+        assertEquals(SettingsPane.BACK, nav.pane)
+
+        nav.handle(NavGestureEvent.Confirm)
+        assertEquals(1, backActions)
     }
 
     @Test
@@ -50,7 +75,7 @@ class SettingsNavControllerTest {
         nav.addItem("b", 100f, 140f)
         nav.addItem("offscreen", 250f, 290f)
 
-        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
         assertEquals("a", nav.focusedContentId)
 
         nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
@@ -74,14 +99,47 @@ class SettingsNavControllerTest {
         nav.updateItemBounds("disabled", Rect(0f, 0f, 100f, 40f))
         nav.updateItem("disabled", false, null, null, null, null, null)
 
-        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
         assertNull(nav.focusedContentId)
 
         val dirs = mutableListOf<NavDirection>()
         nav.onScrollContent = { dirs += it }
         nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
         nav.handle(NavGestureEvent.Direction(NavDirection.UP))
-        assertEquals(listOf(NavDirection.DOWN, NavDirection.UP), dirs)
+        assertEquals(listOf(NavDirection.DOWN), dirs)
+        assertEquals(SettingsPane.SIDEBAR, nav.pane)
+    }
+
+    @Test
+    fun `LB RB switch tabs without wrapping and content up returns to tabs`() {
+        val nav = SettingsNavController()
+        nav.navItemCount = 3
+        nav.handle(NavGestureEvent.PreviousTab)
+        assertEquals(0, nav.selectedNavIndex)
+        nav.handle(NavGestureEvent.NextTab)
+        nav.handle(NavGestureEvent.NextTab)
+        assertEquals(2, nav.selectedNavIndex)
+        nav.handle(NavGestureEvent.NextTab)
+        assertEquals(2, nav.selectedNavIndex)
+        nav.handle(NavGestureEvent.PreviousTab)
+        assertEquals(1, nav.selectedNavIndex)
+
+        nav.setViewport(Rect(0f, 0f, 500f, 200f))
+        nav.addItem("first", 0f, 40f)
+        nav.addItem("second", 60f, 100f)
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
+        nav.handle(NavGestureEvent.Confirm)
+        assertEquals("first", nav.focusedContentId)
+        nav.handle(NavGestureEvent.Direction(NavDirection.UP))
+        assertEquals(SettingsPane.SIDEBAR, nav.pane)
+        nav.handle(NavGestureEvent.Confirm)
+        assertEquals(SettingsPane.CONTENT, nav.pane)
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
+        assertEquals("second", nav.focusedContentId)
+        nav.handle(NavGestureEvent.Direction(NavDirection.UP))
+        assertEquals("first", nav.focusedContentId)
+        nav.handle(NavGestureEvent.Direction(NavDirection.UP))
+        assertEquals(SettingsPane.SIDEBAR, nav.pane)
     }
 
     @Test
@@ -92,7 +150,7 @@ class SettingsNavControllerTest {
         var clicks = 0
         nav.addItem("button", 0f, 40f, confirm = { clicks++ })
 
-        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
         nav.handle(NavGestureEvent.Confirm)
         assertEquals(1, clicks)
 
@@ -127,7 +185,7 @@ class SettingsNavControllerTest {
             adjustLeft = { value-- },
             adjustRight = { value++ }
         )
-        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
         assertEquals("slider-card", nav.focusedContentId)
         assertNull(nav.adjustingId)
 
@@ -138,7 +196,7 @@ class SettingsNavControllerTest {
         assertEquals(SettingsPane.SIDEBAR, nav.pane)
 
         // A 二次确认选中卡片内控件，再左右调整
-        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
         nav.handle(NavGestureEvent.Confirm)
         assertEquals("slider", nav.adjustingId)
         assertEquals("slider-card", nav.focusedContentId)
@@ -186,7 +244,7 @@ class SettingsNavControllerTest {
             focusable = true,
             directAdjust = true
         )
-        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
         assertEquals("speed-slider", nav.focusedContentId)
         nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
         nav.handle(NavGestureEvent.Direction(NavDirection.LEFT))
@@ -216,7 +274,7 @@ class SettingsNavControllerTest {
         )
         nav.addItem("button", 60f, 100f)
 
-        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
         nav.handle(NavGestureEvent.Confirm)
         assertEquals("field", nav.editingId)
         assertEquals(1, editStart)
@@ -239,7 +297,7 @@ class SettingsNavControllerTest {
         var dismissed = 0
         var itemClicks = 0
         nav.addItem("button", 0f, 40f, confirm = { itemClicks++ })
-        nav.handle(NavGestureEvent.Direction(NavDirection.RIGHT))
+        nav.handle(NavGestureEvent.Direction(NavDirection.DOWN))
         nav.pushDialog(object : SettingsNavDialogHandler {
             override fun confirm() { confirmed++ }
             override fun dismiss() { dismissed++ }

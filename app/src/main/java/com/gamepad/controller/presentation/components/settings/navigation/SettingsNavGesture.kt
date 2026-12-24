@@ -17,6 +17,8 @@ sealed interface NavGestureEvent {
     data class Direction(val direction: NavDirection) : NavGestureEvent
     data object Confirm : NavGestureEvent
     data object Back : NavGestureEvent
+    data object PreviousTab : NavGestureEvent
+    data object NextTab : NavGestureEvent
     data object Estop : NavGestureEvent
 }
 
@@ -41,6 +43,16 @@ class SettingsNavGesture {
         val out = mutableListOf<NavGestureEvent>()
         if (button == GamepadButton.A || button == GamepadButton.B) {
             handleAb(button == GamepadButton.A, isDown, nowMs, out)
+            return out
+        }
+        if (button == GamepadButton.LB || button == GamepadButton.RB) {
+            if (isDown) {
+                out += if (button == GamepadButton.LB) {
+                    NavGestureEvent.PreviousTab
+                } else {
+                    NavGestureEvent.NextTab
+                }
+            }
             return out
         }
 

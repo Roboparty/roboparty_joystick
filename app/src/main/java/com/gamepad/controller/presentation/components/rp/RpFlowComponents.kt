@@ -129,7 +129,7 @@ fun RpFlowScaffold(
                     metrics = metrics,
                     enabled = backEnabled,
                     showLabel = false,
-                    showKeycap = showBackKeycap && metrics.terminal == TerminalType.HANDHELD
+                    showKeycap = showBackKeycap && metrics.hasGamepad
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(

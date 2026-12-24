@@ -749,7 +749,7 @@ private fun ApPasswordPage(
                     metrics = metrics,
                     modifier = Modifier.weight(1f),
                     enabled = !connecting,
-                    keycap = if (metrics.terminal == TerminalType.HANDHELD) "B" else null,
+                    keycap = if (metrics.hasGamepad) "B" else null,
                     heightDp = metrics.buttonHeightDp * 1.05f
                 )
                 RpPrimaryButton(

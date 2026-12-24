@@ -3,6 +3,7 @@
 
 package com.gamepad.controller.presentation.components
 
+import android.os.SystemClock
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,14 +30,17 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -55,10 +59,15 @@ import com.gamepad.controller.domain.model.MyDevicesPrimaryActionUi
 import com.gamepad.controller.domain.model.MyDevicesState
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.TrustedDeviceItem
+import com.gamepad.controller.domain.model.RawInput
 import com.gamepad.controller.domain.model.TrustedDevicesState
+import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
+import com.gamepad.controller.presentation.components.settings.navigation.NavGestureEvent
+import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavGesture
 import com.gamepad.controller.presentation.components.rp.DeviceDetailDialog
 import com.gamepad.controller.presentation.components.rp.RpActionDialog
 import com.gamepad.controller.presentation.components.rp.RpKeycap
+import com.gamepad.controller.presentation.components.rp.RpPageBackButton
 import com.gamepad.controller.presentation.components.rp.accentColor
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
@@ -77,10 +86,10 @@ fun MyDevicesRoute(
     primaryAction: MyDevicesPrimaryActionUi,
     currentSummary: DeviceSummary?,
     appVersion: String,
-    globalStatus: GlobalStatusUi,
-    home: HomeUiModel,
     speedLabel: String,
     metrics: RpLayoutMetrics,
+    backFocused: Boolean = false,
+    reserveStopHint: Boolean = false,
     onBack: () -> Unit,
     onSearchNew: () -> Unit,
     onPrimaryAction: () -> Unit,
@@ -89,9 +98,57 @@ fun MyDevicesRoute(
     onRefreshBindings: () -> Unit,
     onRefreshTrust: (String?) -> Unit,
     onRevokeTrust: (String, String?) -> Unit,
+    settingsInputEvents: kotlinx.coroutines.flow.SharedFlow<RawInput>? = null,
+    navFocused: Boolean = false,
+    onRequestNavFocus: () -> Unit = {},
+    onEstop: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     LaunchedEffect(Unit) { onRefreshBindings() }
+
+    val navController = remember { MyDevicesNavController() }
+    val gesture = remember { SettingsNavGesture() }
+    val currentNavFocused by rememberUpdatedState(navFocused)
+    val currentOnBack by rememberUpdatedState(onBack)
+    val currentOnRequestNavFocus by rememberUpdatedState(onRequestNavFocus)
+    val currentOnEstop by rememberUpdatedState(onEstop)
+
+    fun handleEvents(events: List<NavGestureEvent>) {
+        if (currentNavFocused) return
+        events.forEach { event ->
+            when (event) {
+                is NavGestureEvent.Direction -> when (event.direction) {
+                    NavDirection.UP -> navController.moveVertical(-1)
+                    NavDirection.DOWN -> navController.moveVertical(1)
+                    NavDirection.LEFT -> currentOnRequestNavFocus()
+                    NavDirection.RIGHT -> Unit
+                }
+                NavGestureEvent.Confirm -> navController.confirmFocused()
+                NavGestureEvent.Back -> currentOnBack()
+                NavGestureEvent.PreviousTab, NavGestureEvent.NextTab -> Unit
+                NavGestureEvent.Estop -> currentOnEstop()
+            }
+        }
+    }
+
+    LaunchedEffect(settingsInputEvents) {
+        settingsInputEvents?.collect { input ->
+            val now = SystemClock.uptimeMillis()
+            val events = when {
+                input.isButtonEvent && input.button != null ->
+                    gesture.onButton(input.button, input.isActionDown, now)
+                input.isAxisEvent -> gesture.onAxes(input.axes, now)
+                else -> emptyList()
+            }
+            handleEvents(events)
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(25L)
+            handleEvents(gesture.tick(SystemClock.uptimeMillis()))
+        }
+    }
 
     var detailRecord by remember { mutableStateOf<MyDeviceRecord?>(null) }
     var selectedTrustKey by remember { mutableStateOf<String?>(null) }
@@ -106,6 +163,7 @@ fun MyDevicesRoute(
         if (trustTargetKey != null) onRefreshTrust(trustTargetKey)
     }
 
+    CompositionLocalProvider(LocalMyDevicesNavController provides navController) {
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -113,12 +171,9 @@ fun MyDevicesRoute(
     ) {
         MyDevicesHeader(
             subtitle = state.subtitle,
-            globalStatus = globalStatus,
-            home = home,
-            current = state.current,
-            connected = state.connected,
-            disconnectedInSession = state.disconnectedInSession,
             metrics = metrics,
+            backFocused = backFocused,
+            reserveStopHint = reserveStopHint,
             onBack = onBack,
             onSearchNew = onSearchNew
         )
@@ -217,20 +272,20 @@ fun MyDevicesRoute(
             modifier = Modifier.fillMaxSize()
         )
     }
+    }
 }
 
 @Composable
 private fun MyDevicesHeader(
     subtitle: String,
-    globalStatus: GlobalStatusUi,
-    home: HomeUiModel,
-    current: MyDeviceRecord?,
-    connected: Boolean,
-    disconnectedInSession: Boolean,
     metrics: RpLayoutMetrics,
+    backFocused: Boolean,
+    reserveStopHint: Boolean,
     onBack: () -> Unit,
     onSearchNew: () -> Unit
 ) {
+    val navController = LocalMyDevicesNavController.current
+    val backFocusedNow = navController?.focusedId == "back"
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -246,28 +301,16 @@ private fun MyDevicesHeader(
                     vertical = (metrics.contentPaddingDp * 0.55f).dp
                 )
         ) {
-            val backShape = RoundedCornerShape((metrics.cornerRadiusDp * 0.75f).dp)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .height(metrics.buttonHeightDp.dp)
-                    .clip(backShape)
-                    .background(RpColors.Control)
-                    .border(1.dp, RpColors.Edge, backShape)
-                    .clickable(onClick = onBack)
-                    .padding(horizontal = (metrics.baseSp * 0.45f).dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回首页",
-                    tint = RpColors.TextPrimary,
-                    modifier = Modifier.size((metrics.iconSizeDp * 1.05f).dp)
-                )
-                if (metrics.terminal == TerminalType.HANDHELD) {
-                    RpKeycap(label = "B", sizeDp = metrics.keycapSizeDp * 0.78f)
-                }
-            }
+            RpPageBackButton(
+                onClick = {
+                    navController?.focus("back")
+                    onBack()
+                },
+                metrics = metrics,
+                contentDescription = "返回首页",
+                focused = backFocusedNow,
+                modifier = Modifier.myDevicesNavTarget("back", onBack)
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
@@ -297,7 +340,7 @@ private fun MyDevicesHeader(
                     .clip(actionShape)
                     .background(RpColors.Raise)
                     .border(1.dp, RpColors.Edge, actionShape)
-                    .clickable(onClick = onSearchNew)
+                    .myDevicesNavItem("new_device", onSearchNew, shape = actionShape)
                     .padding(horizontal = (metrics.contentPaddingDp * 0.85f).dp)
             ) {
                 Icon(
@@ -314,148 +357,16 @@ private fun MyDevicesHeader(
                     maxLines = 1
                 )
             }
+            if (reserveStopHint) {
+                Spacer(Modifier.width((metrics.baseSp * 5.4f).dp))
+            }
         }
-        MyDevicesGlobalStatusBar(
-            globalStatus = globalStatus,
-            home = home,
-            current = current,
-            connected = connected,
-            disconnectedInSession = disconnectedInSession,
-            metrics = metrics,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    start = (metrics.contentPaddingDp * 1.45f).dp,
-                    end = (metrics.contentPaddingDp * 1.45f).dp,
-                    bottom = (metrics.contentPaddingDp * 0.5f).dp
-                )
-        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(1.dp)
                 .background(RpColors.Line)
         )
-    }
-}
-
-@Composable
-private fun MyDevicesGlobalStatusBar(
-    globalStatus: GlobalStatusUi,
-    home: HomeUiModel,
-    current: MyDeviceRecord?,
-    connected: Boolean,
-    disconnectedInSession: Boolean,
-    metrics: RpLayoutMetrics,
-    modifier: Modifier = Modifier
-) {
-    val alert = globalStatus.alert
-    val fallbackAlert = home.alert
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.3f).dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.42f).dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            val dotColor = when {
-                disconnectedInSession || globalStatus.stateFault -> RpColors.DangerHover
-                connected -> RpColors.OkFg
-                else -> RpColors.TextMuted
-            }
-            GsbStatusDot(color = dotColor, sizeDp = (6f * metrics.scale).coerceAtLeast(5f))
-            when {
-                connected -> {
-                    Text(
-                        text = home.deviceTitle,
-                        color = RpColors.TextPrimary,
-                        fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = home.linkLabel,
-                        color = RpColors.TextSecondary,
-                        fontSize = metrics.smallSp.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    globalStatus.battery?.let { battery ->
-                        GsbBatteryPill(
-                            percent = battery.percent,
-                            level = battery.level,
-                            metrics = metrics
-                        )
-                    }
-                    Text(
-                        text = globalStatus.stateLabelOverride ?: home.bodyLabel,
-                        color = if (globalStatus.stateFault) RpColors.DangerFg else home.bodyState.accentColor(),
-                        fontSize = metrics.smallSp.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                disconnectedInSession -> {
-                    Text(
-                        text = current?.displayName ?: home.deviceTitle,
-                        color = RpColors.TextPrimary,
-                        fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "连接已中断",
-                        color = RpColors.DangerFg,
-                        fontSize = metrics.smallSp.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = globalStatus.stateLabelOverride ?: home.bodyLabel,
-                        color = RpColors.DangerFg,
-                        fontSize = metrics.smallSp.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                else -> {
-                    Text(
-                        text = "未连接设备",
-                        color = RpColors.TextSecondary,
-                        fontSize = metrics.smallSp.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-        if (alert != null || fallbackAlert != null) {
-            val fallbackTone = if (home.connectionStatus == ConnectionStatus.CONNECTED) {
-                GlobalStatusTone.WARN
-            } else {
-                GlobalStatusTone.DANGER
-            }
-            if (alert != null) {
-                GsbAlertBanner(
-                    alert = alert,
-                    metrics = metrics,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
-                GsbAlertBanner(
-                    text = fallbackAlert.orEmpty(),
-                    tone = fallbackTone,
-                    metrics = metrics,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
     }
 }
 
@@ -593,6 +504,7 @@ private fun CurrentDeviceCard(
         )
         Row(modifier = Modifier.fillMaxWidth()) {
             DeviceCardAction(
+                id = "current_detail",
                 text = "设备详情",
                 color = RpColors.TextPrimary,
                 metrics = metrics,
@@ -606,6 +518,7 @@ private fun CurrentDeviceCard(
                     .background(RpColors.Line)
             )
             DeviceCardAction(
+                id = "current_disconnect",
                 text = "断开连接",
                 color = RpColors.DangerText,
                 metrics = metrics,
@@ -619,6 +532,7 @@ private fun CurrentDeviceCard(
                     .background(RpColors.Line)
             )
             DeviceCardAction(
+                id = "current_primary",
                 text = primaryAction.label,
                 color = RpColors.BrandText,
                 metrics = metrics,
@@ -631,16 +545,18 @@ private fun CurrentDeviceCard(
 
 @Composable
 private fun DeviceCardAction(
+    id: String,
     text: String,
     color: androidx.compose.ui.graphics.Color,
     metrics: RpLayoutMetrics,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val focused = LocalMyDevicesNavController.current?.focusedId == id
     Box(
         modifier = modifier
             .height((metrics.buttonHeightDp * 1.05f).dp)
-            .clickable(onClick = onClick)
+            .myDevicesNavItem(id, onClick, shape = RoundedCornerShape(0.dp))
             .padding(horizontal = (metrics.smallSp * 0.4f).dp),
         contentAlignment = Alignment.Center
     ) {
@@ -720,6 +636,7 @@ private fun EmptyCurrentDeviceCard(
                 .background(RpColors.Line)
         )
         DeviceCardAction(
+            id = "empty_connect",
             text = "连接机器人",
             color = RpColors.BrandText,
             metrics = metrics,
@@ -765,8 +682,7 @@ private fun HistoryDeviceRow(
         horizontalArrangement = Arrangement.spacedBy((metrics.contentPaddingDp * 0.7f).dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .clickable(onClick = onDetail)
+            .myDevicesNavItem("history_row_${record.key}", onDetail, shape = shape)
             .padding(
                 horizontal = (metrics.smallSp * 0.55f).dp,
                 vertical = (metrics.smallSp * 0.55f).dp
@@ -811,12 +727,14 @@ private fun HistoryDeviceRow(
             horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.4f).dp)
         ) {
             HistoryActionButton(
+                id = "history_detail_${record.key}",
                 text = "详情",
                 metrics = metrics,
                 filled = false,
                 onClick = onDetail
             )
             HistoryActionButton(
+                id = "history_connect_${record.key}",
                 text = if (connected) "切换连接" else "连接",
                 metrics = metrics,
                 filled = true,
@@ -828,6 +746,7 @@ private fun HistoryDeviceRow(
 
 @Composable
 private fun HistoryActionButton(
+    id: String,
     text: String,
     metrics: RpLayoutMetrics,
     filled: Boolean,
@@ -840,7 +759,7 @@ private fun HistoryActionButton(
             .clip(shape)
             .background(if (filled) RpColors.Brand else RpColors.Control)
             .then(if (filled) Modifier else Modifier.border(1.dp, RpColors.Edge, shape))
-            .clickable(onClick = onClick)
+            .myDevicesNavItem(id, onClick, shape = shape)
             .padding(horizontal = (metrics.smallSp * 0.7f).dp),
         contentAlignment = Alignment.Center
     ) {
@@ -916,7 +835,12 @@ private fun TrustDevicesSection(
                     .clip(refreshShape)
                     .background(RpColors.Control)
                     .border(1.dp, RpColors.Edge, refreshShape)
-                    .clickable(enabled = !state.loading && state.busyAppKeyId == null, onClick = onRefresh)
+                    .myDevicesNavItem(
+                        "trust_refresh",
+                        onRefresh,
+                        enabled = !state.loading && state.busyAppKeyId == null,
+                        shape = refreshShape
+                    )
                     .padding(horizontal = (metrics.smallSp * 0.65f).dp)
             ) {
                 if (state.loading) {
@@ -960,9 +884,12 @@ private fun TrustDevicesSection(
                                 if (selected) RpColors.Brand else RpColors.Line,
                                 chipShape
                             )
-                            .clickable(enabled = state.busyAppKeyId == null) {
-                                onSelectTarget(record.key)
-                            }
+                            .myDevicesNavItem(
+                                "trust_target_${record.key}",
+                                { onSelectTarget(record.key) },
+                                enabled = state.busyAppKeyId == null,
+                                shape = chipShape
+                            )
                             .padding(
                                 horizontal = (metrics.smallSp * 0.55f).dp,
                                 vertical = 3.dp
@@ -1106,7 +1033,12 @@ private fun TrustDeviceRow(
                     .clip(btnShape)
                     .background(RpColors.DangerSoft)
                     .border(1.dp, RpColors.Danger.copy(alpha = 0.35f), btnShape)
-                    .clickable(enabled = enabled && item.canDelete, onClick = onDelete)
+                    .myDevicesNavItem(
+                        "trust_delete_${item.appKeyId}",
+                        onDelete,
+                        enabled = enabled && item.canDelete,
+                        shape = btnShape
+                    )
                     .padding(horizontal = (metrics.smallSp * 0.65f).dp),
                 contentAlignment = Alignment.Center
             ) {

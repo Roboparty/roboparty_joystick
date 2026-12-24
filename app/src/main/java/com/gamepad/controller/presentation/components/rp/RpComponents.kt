@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +34,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,40 +46,89 @@ import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 
+/** 去掉字体默认上下留白，避免 CJK 文字在按钮/keycap 中视觉偏下。 */
+@Composable
+fun rpCenteredTextStyle(): TextStyle = LocalTextStyle.current.copy(
+    platformStyle = PlatformTextStyle(includeFontPadding = false)
+)
+
 /** 掌机实体键帽（neutral 风格：白底深字，圆角胶囊）。 */
 @Composable
 fun RpKeycap(
     label: String,
     sizeDp: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false
 ) {
+    val fontSizeDp = sizeDp * if (label.length <= 1) 0.64f else 0.46f
+    val background = if (highlighted) Color.White else Color(0x24FFFFFF)
+    val foreground = if (highlighted) Color(0xFF22242B) else Color(0xFFF1F5FA)
+    val borderColor = if (highlighted) Color.White else Color(0x47FFFFFF)
     Box(
         modifier = modifier
             .size(sizeDp.dp)
             .clip(CircleShape)
-            .background(RpColors.KeycapBg),
+            .background(background)
+            .border(1.2.dp, borderColor, CircleShape),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = RpColors.KeycapFg,
-            fontSize = (sizeDp * 0.55f).sp,
+            color = foreground,
+            fontSize = fontSizeDp.sp,
+            lineHeight = fontSizeDp.sp,
             fontWeight = FontWeight.Bold,
-            maxLines = 1
+            maxLines = 1,
+            style = rpCenteredTextStyle(),
+            modifier = Modifier.offset(y = (-sizeDp * 0.035f).dp)
         )
     }
 }
 
-/** 掌机焦点蓝框；平板不显示焦点框。 */
+/** 旧蓝框接口保留为空实现；焦点改用灰底/白色键帽，不再绘制蓝色选择框。 */
+@Suppress("UNUSED_PARAMETER")
 fun Modifier.rpFocusRing(
     focused: Boolean,
-    terminal: TerminalType,
+    showFocus: Boolean,
     shape: Shape,
     widthDp: Float = 2f
-): Modifier = if (focused && terminal == TerminalType.HANDHELD) {
-    border(widthDp.dp, RpColors.Brand, shape)
-} else {
-    this
+): Modifier = this
+
+/** 内容区页面返回按钮：长条圆角（箭头 + B 键帽），默认无底色，仅聚焦时显示灰底。 */
+@Composable
+fun RpPageBackButton(
+    onClick: () -> Unit,
+    metrics: RpLayoutMetrics,
+    contentDescription: String = "返回",
+    focused: Boolean = false,
+    showKeycap: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.75f).dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
+            .height(metrics.buttonHeightDp.dp)
+            .clip(shape)
+            .background(if (focused) Color(0x28FFFFFF) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = (metrics.baseSp * 0.8f).dp)
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = contentDescription,
+            tint = RpColors.TextPrimary,
+            modifier = Modifier.size((metrics.iconSizeDp * 1.05f).dp)
+        )
+        if (metrics.hasGamepad && showKeycap) {
+            RpKeycap(
+                label = "B",
+                sizeDp = metrics.keycapSizeDp * 0.78f,
+                highlighted = focused
+            )
+        }
+    }
 }
 
 enum class RpBannerLevel { DANGER, WARN, INFO }
@@ -135,6 +188,7 @@ fun RpPrimaryButton(
     loading: Boolean = false,
     leadingIcon: ImageVector? = null,
     keycap: String? = null,
+    keycapHighlighted: Boolean = false,
     heightDp: Float = metrics.buttonHeightDp
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
@@ -159,7 +213,11 @@ fun RpPrimaryButton(
             Spacer(Modifier.width((metrics.baseSp * 0.4f).dp))
         } else {
             if (keycap != null) {
-                RpKeycap(label = keycap, sizeDp = metrics.keycapSizeDp * 0.9f)
+                RpKeycap(
+                    label = keycap,
+                    sizeDp = metrics.keycapSizeDp * 0.9f,
+                    highlighted = keycapHighlighted
+                )
                 Spacer(Modifier.width((metrics.baseSp * 0.35f).dp))
             }
             if (leadingIcon != null) {
@@ -178,7 +236,8 @@ fun RpPrimaryButton(
             fontSize = (metrics.baseSp + 1f).sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            style = rpCenteredTextStyle()
         )
     }
 }
@@ -194,6 +253,7 @@ fun RpSecondaryButton(
     loading: Boolean = false,
     leadingIcon: ImageVector? = null,
     keycap: String? = null,
+    keycapHighlighted: Boolean = false,
     heightDp: Float = metrics.buttonHeightDp
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
@@ -218,7 +278,11 @@ fun RpSecondaryButton(
             Spacer(Modifier.width((metrics.baseSp * 0.4f).dp))
         } else {
             if (keycap != null) {
-                RpKeycap(label = keycap, sizeDp = metrics.keycapSizeDp * 0.9f)
+                RpKeycap(
+                    label = keycap,
+                    sizeDp = metrics.keycapSizeDp * 0.9f,
+                    highlighted = keycapHighlighted
+                )
                 Spacer(Modifier.width((metrics.baseSp * 0.35f).dp))
             }
             if (leadingIcon != null) {
@@ -237,7 +301,8 @@ fun RpSecondaryButton(
             fontSize = (metrics.baseSp + 1f).sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            style = rpCenteredTextStyle()
         )
     }
 }
@@ -277,10 +342,11 @@ fun RpBackButton(
                 text = label,
                 color = RpColors.TextPrimary,
                 fontSize = metrics.baseSp.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                style = rpCenteredTextStyle()
             )
         }
-        if (showKeycap && metrics.terminal == TerminalType.HANDHELD) {
+        if (showKeycap && metrics.hasGamepad) {
             RpKeycap(label = "B", sizeDp = metrics.keycapSizeDp)
         }
     }

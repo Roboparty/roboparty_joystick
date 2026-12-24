@@ -126,4 +126,19 @@ class SettingsNavGestureTest {
             gesture.onButton(GamepadButton.B, isDown = false, nowMs = 150L)
         )
     }
+
+    @Test
+    fun `LB and RB emit previous and next tab on press`() {
+        val gesture = SettingsNavGesture()
+        assertEquals(
+            listOf(NavGestureEvent.PreviousTab),
+            gesture.onButton(GamepadButton.LB, isDown = true, nowMs = 0L)
+        )
+        assertTrue(gesture.onButton(GamepadButton.LB, isDown = false, nowMs = 50L).isEmpty())
+        assertEquals(
+            listOf(NavGestureEvent.NextTab),
+            gesture.onButton(GamepadButton.RB, isDown = true, nowMs = 100L)
+        )
+        assertTrue(gesture.onButton(GamepadButton.RB, isDown = false, nowMs = 150L).isEmpty())
+    }
 }
