@@ -4,6 +4,7 @@
 package com.gamepad.controller.command
 
 import com.gamepad.controller.data.network.WifiStatusFormatter
+import com.gamepad.controller.data.virtual.VirtualTargets
 import com.gamepad.controller.domain.model.DiscoveryScanPhase
 import com.gamepad.controller.domain.model.DiscoveryUiState
 import java.util.Locale
@@ -21,16 +22,26 @@ interface DiscoveryCommandBackend {
     fun cancelPassword(): CommandReply
 }
 
-/** `discover status` 的纯文本输出：只报告候选 Wi-Fi 热点与当前步骤，不输出密码/不发假机器人记录。 */
+/** `discover status` 的纯文本输出：报告真实 Wi-Fi 热点与开发者模式注入的虚拟候选及当前步骤，不输出密码。 */
 object DiscoveryStatusFormatter {
 
     fun format(state: DiscoveryUiState): String = buildString {
+        val virtualCount = state.devices.count { it.isVirtual }
+        val realCount = state.devices.size - virtualCount
+        val kind = when {
+            virtualCount > 0 && realCount > 0 -> "mixed"
+            virtualCount > 0 -> "virtual"
+            else -> "wifi_hotspot"
+        }
         append("screen=").append(state.screen.name.lowercase(Locale.ROOT))
         append(" scan=").append(scanPhaseName(state.scanPhase))
         append(" candidates=").append(state.devices.size)
-        append(" candidate_kind=wifi_hotspot")
+        append(" candidate_kind=").append(kind)
+        append(" virtual_candidates=").append(virtualCount)
         append(" ap_supported=").append(if (state.apSupported) 1 else 0)
-        append(" expanded=").append(WifiStatusFormatter.quote(state.expandedSsid.orEmpty()))
+        append(" expanded=").append(
+            WifiStatusFormatter.quote(state.selectedDevice?.ssid ?: state.expandedSsid.orEmpty())
+        )
         append(" link=").append(state.selectedLink.name.lowercase(Locale.ROOT))
         state.connectingSsid?.let {
             append(" connecting_ssid=").append(WifiStatusFormatter.quote(it))
@@ -52,14 +63,24 @@ object DiscoveryStatusFormatter {
         state.devices.forEach { device ->
             append('\n')
             append("candidate ssid=").append(WifiStatusFormatter.quote(device.ssid))
-            append(" rssi=").append(device.rssi)
-            append(" level=").append(device.level)
-            append(" security=").append(WifiStatusFormatter.quote(device.security))
-            append(" signal=").append(WifiStatusFormatter.quote(device.signalLabel))
-            append(" remembered=").append(if (device.remembered) 1 else 0)
-            append(" links=").append(
-                device.supportedLinks.joinToString(",") { it.name.lowercase(Locale.ROOT) }
-            )
+            if (device.isVirtual) {
+                append(" kind=virtual")
+                append(" virtual_id=").append(WifiStatusFormatter.quote(device.virtualId.orEmpty()))
+                append(" key=").append(WifiStatusFormatter.quote(device.key))
+                append(" signal=").append(WifiStatusFormatter.quote(device.signalLabel))
+                append(" remembered=0")
+                append(" links=virtual")
+            } else {
+                append(" kind=wifi_hotspot")
+                append(" rssi=").append(device.rssi)
+                append(" level=").append(device.level)
+                append(" security=").append(WifiStatusFormatter.quote(device.security))
+                append(" signal=").append(WifiStatusFormatter.quote(device.signalLabel))
+                append(" remembered=").append(if (device.remembered) 1 else 0)
+                append(" links=").append(
+                    device.supportedLinks.joinToString(",") { it.name.lowercase(Locale.ROOT) }
+                )
+            }
         }
     }
 
@@ -93,12 +114,12 @@ class DiscoveryCommandHandler(
         CommandSpec(
             listOf("discover", "select"),
             "discover select <ssid>",
-            "展开/收起候选热点卡片（与界面 T-02 同实现）"
+            "展开/收起候选卡片（虚拟项可传显示名或 virtual://<id>；与界面 T-02 同实现）"
         ) { discoverySelect(it) },
         CommandSpec(
             listOf("discover", "connect"),
             "discover connect <ssid> [--password <password>] [--remember 0|1]",
-            "连接候选热点（带 --password 走 T-03a 校验；密码不输出/不入日志；异步）"
+            "连接候选热点；虚拟项直接进入现有配对页（虚拟项不接受 --password；异步）"
         ) { discoveryConnect(it) },
         CommandSpec(
             listOf("discover", "password"),
@@ -123,7 +144,7 @@ class DiscoveryCommandHandler(
 
     private fun discoverySelect(rest: List<String>): CommandReply {
         val ssid = rest.singleOrNull() ?: throw CommandBadArgs("用法: discover select <ssid>")
-        return backend.select(WifiInputRules.requireValidSsid(ssid))
+        return backend.select(WifiInputRules.requireValidDiscoverySelector(ssid))
     }
 
     private fun discoveryConnect(rest: List<String>): CommandReply {
@@ -138,7 +159,7 @@ class DiscoveryCommandHandler(
         val password = args.flag("password")?.let { requirePassword(it) }
         val remember = parseRemember(args.flag("remember"))
         return backend.connect(
-            ssid = WifiInputRules.requireValidSsid(ssid),
+            ssid = WifiInputRules.requireValidDiscoverySelector(ssid),
             password = password,
             remember = remember
         )

@@ -425,4 +425,126 @@ class DeviceDiscoveryModelTest {
         assertEquals(state, result.state)
         assertTrue(result.effects.isEmpty())
     }
+
+    @Test
+    fun virtualCandidatesArePinnedAndSurviveRealScanStates() {
+        val reset = reduce(
+            DiscoveryUiState(),
+            DiscoveryEvent.Reset(
+                apSupported = true,
+                virtualRobots = listOf(
+                    VirtualRobotCandidate("1", "客厅"),
+                    VirtualRobotCandidate("2", "实验室")
+                )
+            )
+        ).state
+        assertEquals(listOf("虚拟 · 客厅", "虚拟 · 实验室"), reset.devices.map { it.ssid })
+        assertEquals(listOf("virtual://1", "virtual://2"), reset.devices.map { it.key })
+        assertTrue(reset.devices.all { it.isVirtual })
+        assertTrue(reset.devices.all { it.supportedLinks.isEmpty() })
+
+        val done = reduce(
+            reset,
+            DiscoveryEvent.ScanFinished(listOf(network("office-wifi", -75)))
+        ).state
+        assertEquals(DiscoveryScanPhase.DONE, done.scanPhase)
+        assertEquals(
+            listOf("虚拟 · 客厅", "虚拟 · 实验室", "office-wifi"),
+            done.devices.map { it.ssid }
+        )
+        // 虚拟项置顶且默认展开第一台虚拟机器人。
+        assertEquals("virtual://1", done.expandedSsid)
+        assertEquals("虚拟 · 客厅", done.selectedDevice?.ssid)
+
+        val scanning = reduce(done, DiscoveryEvent.StartScan).state
+        assertEquals(DiscoveryScanPhase.SCANNING, scanning.scanPhase)
+        assertEquals(listOf("虚拟 · 客厅", "虚拟 · 实验室"), scanning.devices.map { it.ssid })
+        assertEquals("virtual://1", scanning.expandedSsid)
+
+        val failed = reduce(
+            scanning,
+            DiscoveryEvent.ScanFailed(WifiFailureReason.LOCATION_DISABLED)
+        ).state
+        assertEquals(DiscoveryScanPhase.ERROR, failed.scanPhase)
+        assertEquals(listOf("虚拟 · 客厅", "虚拟 · 实验室"), failed.devices.map { it.ssid })
+        assertEquals("virtual://1", failed.expandedSsid)
+
+        val empty = reduce(scanning, DiscoveryEvent.ScanFinished(emptyList())).state
+        assertEquals(DiscoveryScanPhase.EMPTY, empty.scanPhase)
+        assertEquals(listOf("虚拟 · 客厅", "虚拟 · 实验室"), empty.devices.map { it.ssid })
+        assertEquals("virtual://1", empty.expandedSsid)
+        assertEquals("发现 2 台机器人", DiscoveryCopy.scanStatus(empty.scanPhase, empty.devices.size))
+    }
+
+    @Test
+    fun virtualDeviceAlwaysLaunchesPairingPageWithoutPasswordStep() {
+        val base = reduce(
+            DiscoveryUiState(),
+            DiscoveryEvent.Reset(
+                apSupported = true,
+                virtualRobots = listOf(VirtualRobotCandidate("1", "客厅"))
+            )
+        ).state
+        val clicked = reduce(base, DiscoveryEvent.CardClick("虚拟 · 客厅")).state
+        assertEquals("virtual://1", clicked.expandedSsid)
+        assertEquals("虚拟 · 客厅", clicked.selectedDevice?.ssid)
+
+        val byKey = reduce(
+            clicked,
+            DiscoveryEvent.ConnectClick("virtual://1", savedPassword = "ignored", robotConnected = false)
+        )
+        assertEquals(DiscoveryScreen.LIST, byKey.state.screen)
+        assertEquals(
+            listOf(DiscoveryEffect.LaunchVirtualPairing("1", "虚拟 · 客厅")),
+            byKey.effects
+        )
+
+        val byName = reduce(
+            clicked,
+            DiscoveryEvent.ConnectClick("虚拟 · 客厅", savedPassword = null, robotConnected = false)
+        )
+        assertEquals(
+            listOf(DiscoveryEffect.LaunchVirtualPairing("1", "虚拟 · 客厅")),
+            byName.effects
+        )
+
+        val blocked = reduce(
+            clicked,
+            DiscoveryEvent.ConnectClick("virtual://1", savedPassword = null, robotConnected = true)
+        )
+        assertTrue(blocked.effects.isEmpty())
+        assertEquals(DiscoveryCopy.CONNECTED_BLOCKED, blocked.state.connectError)
+        assertEquals("virtual://1", blocked.state.connectErrorSsid)
+        assertNull(blocked.state.connectingSsid)
+    }
+
+    @Test
+    fun virtualCandidatesUpdateKeepsValidExpansionAndClearsRemovedSelection() {
+        val base = reduce(
+            DiscoveryUiState(),
+            DiscoveryEvent.Reset(
+                apSupported = true,
+                virtualRobots = listOf(
+                    VirtualRobotCandidate("1", "客厅"),
+                    VirtualRobotCandidate("2", "实验室")
+                )
+            )
+        ).state.let { reduce(it, DiscoveryEvent.ScanFinished(listOf(network("office-wifi", -70)))).state }
+        val renamed = reduce(
+            base,
+            DiscoveryEvent.VirtualCandidatesChanged(
+                listOf(VirtualRobotCandidate("1", "会议室"), VirtualRobotCandidate("2", "实验室"))
+            )
+        ).state
+        assertEquals("virtual://1", renamed.expandedSsid)
+        assertEquals("虚拟 · 会议室", renamed.selectedDevice?.ssid)
+        assertEquals(listOf("虚拟 · 会议室", "虚拟 · 实验室", "office-wifi"), renamed.devices.map { it.ssid })
+
+        val removed = reduce(
+            base,
+            DiscoveryEvent.VirtualCandidatesChanged(listOf(VirtualRobotCandidate("2", "实验室")))
+        ).state
+        assertNull(removed.expandedSsid)
+        assertEquals(listOf("虚拟 · 实验室", "office-wifi"), removed.devices.map { it.ssid })
+    }
 }

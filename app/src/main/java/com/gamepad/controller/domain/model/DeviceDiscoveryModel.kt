@@ -6,6 +6,7 @@ package com.gamepad.controller.domain.model
 import com.gamepad.controller.data.network.WifiConnectOutcome
 import com.gamepad.controller.data.network.WifiFailureReason
 import com.gamepad.controller.data.network.WifiNetworkInfo
+import com.gamepad.controller.data.virtual.VirtualTargets
 
 /** 当前真实支持的连接方式：只有 AP 直连（蓝牙未实现，不展示入口）。 */
 enum class DiscoveryLink { AP }
@@ -21,13 +22,21 @@ data class DiscoveredAp(
     val rssi: Int,
     val level: Int,
     val security: String,
-    val remembered: Boolean = false
+    val remembered: Boolean = false,
+    val virtualId: String? = null
 ) {
-    /** 能力清单：只声明 AP，UI 据此隐藏未实现的蓝牙入口。 */
-    val supportedLinks: Set<DiscoveryLink> get() = setOf(DiscoveryLink.AP)
+    val isVirtual: Boolean get() = virtualId != null
+
+    /** 稳定卡片/选中键；真实热点用 SSID，虚拟项用保留 host，避免同名冲突。 */
+    val key: String get() = virtualId?.let(VirtualTargets::host) ?: ssid
+
+    /** 能力清单：虚拟项只走虚拟连接，真实热点只声明 AP。 */
+    val supportedLinks: Set<DiscoveryLink>
+        get() = if (isVirtual) emptySet() else setOf(DiscoveryLink.AP)
 
     val signalLabel: String
         get() = when {
+            isVirtual -> DiscoveryCopy.VIRTUAL_CONNECTION
             rssi >= -55 -> "强"
             rssi >= -70 -> "中"
             else -> "弱"
@@ -35,11 +44,18 @@ data class DiscoveredAp(
 
     val signalBars: Int
         get() = when {
+            isVirtual -> 0
             rssi >= -55 -> 3
             rssi >= -70 -> 2
             else -> 1
         }
 }
+
+/** 开发者模式下注入搜索列表的虚拟机器人候选（不来自 Wi-Fi 扫描）。 */
+data class VirtualRobotCandidate(
+    val id: String,
+    val name: String
+)
 
 enum class DiscoveryScreen { LIST, AP_PASSWORD }
 
@@ -62,11 +78,13 @@ object DiscoveryCopy {
     const val EMPTY_TITLE = "暂未发现附近的机器人"
     const val EMPTY_DESCRIPTION = "请确认机器人已开机并在附近，再点击下方「重新搜索」"
     const val ERROR_TITLE = "搜索附近机器人失败"
+    const val VIRTUAL_CONNECTION = "虚拟连接"
+    const val VIRTUAL_META = "本地模拟 · 配对提示请到 设置 → 开发者 页查看"
 
     fun scanStatus(phase: DiscoveryScanPhase, count: Int): String = when (phase) {
         DiscoveryScanPhase.IDLE, DiscoveryScanPhase.SCANNING -> "正在扫描附近机器人…"
         DiscoveryScanPhase.DONE -> "发现 $count 台机器人"
-        DiscoveryScanPhase.EMPTY -> "未发现机器人"
+        DiscoveryScanPhase.EMPTY -> if (count > 0) "发现 $count 台机器人" else "未发现机器人"
         DiscoveryScanPhase.ERROR -> "搜索失败"
     }
 
@@ -127,10 +145,15 @@ data class DiscoveryUiState(
         get() = scanPhase == DiscoveryScanPhase.SCANNING
 
     val selectedDevice: DiscoveredAp?
-        get() = devices.firstOrNull { it.ssid == expandedSsid }
+        get() = expandedSsid?.let { findDevice(it) }
 
     val busyConnecting: Boolean
         get() = connectingSsid != null || passwordConnecting
+
+    /** 同时支持稳定 key 与展示名（命令可直接用 `虚拟 · 名称` 或 `virtual://<id>`）。 */
+    fun findDevice(selector: String): DiscoveredAp? =
+        devices.firstOrNull { it.key == selector }
+            ?: devices.firstOrNull { it.ssid == selector }
 }
 
 /** 纯模型向编排层（ViewModel）发出的副作用，便于在 JVM 单测中断言真实分支。 */
@@ -144,6 +167,10 @@ sealed interface DiscoveryEffect {
 
     data class PersistPassword(val ssid: String, val password: String) : DiscoveryEffect
     data class ForgetPassword(val ssid: String) : DiscoveryEffect
+    data class LaunchVirtualPairing(
+        val robotId: String,
+        val displayName: String
+    ) : DiscoveryEffect
     data object FocusPassword : DiscoveryEffect
     data object ProceedAfterLinkEstablished : DiscoveryEffect
 }
@@ -154,7 +181,13 @@ data class DiscoveryTransition(
 )
 
 sealed interface DiscoveryEvent {
-    data class Reset(val apSupported: Boolean = true) : DiscoveryEvent
+    data class Reset(
+        val apSupported: Boolean = true,
+        val virtualRobots: List<VirtualRobotCandidate> = emptyList()
+    ) : DiscoveryEvent
+    data class VirtualCandidatesChanged(
+        val robots: List<VirtualRobotCandidate>
+    ) : DiscoveryEvent
     data object StartScan : DiscoveryEvent
     data class ScanFinished(
         val networks: List<WifiNetworkInfo>,
@@ -201,7 +234,14 @@ object DeviceDiscoveryReducer {
     )
 
     fun reduce(state: DiscoveryUiState, event: DiscoveryEvent): DiscoveryTransition = when (event) {
-        is DiscoveryEvent.Reset -> DiscoveryTransition(DiscoveryUiState(apSupported = event.apSupported))
+        is DiscoveryEvent.Reset -> DiscoveryTransition(
+            DiscoveryUiState(
+                apSupported = event.apSupported,
+                devices = virtualDevices(event.virtualRobots)
+            )
+        )
+        is DiscoveryEvent.VirtualCandidatesChanged ->
+            virtualCandidatesChanged(state, event.robots)
         DiscoveryEvent.StartScan -> startScan(state)
         is DiscoveryEvent.ScanFinished -> scanFinished(state, event)
         is DiscoveryEvent.ScanFailed -> scanFailed(state, event)
@@ -222,18 +262,44 @@ object DeviceDiscoveryReducer {
         DiscoveryEvent.CancelPassword -> cancelPassword(state)
     }
 
+    private fun virtualDevices(robots: List<VirtualRobotCandidate>): List<DiscoveredAp> =
+        robots.map { candidate ->
+            DiscoveredAp(
+                ssid = VirtualTargets.displayName(candidate.name),
+                rssi = 0,
+                level = 0,
+                security = "",
+                remembered = false,
+                virtualId = candidate.id
+            )
+        }
+
+    private fun virtualCandidatesChanged(
+        state: DiscoveryUiState,
+        robots: List<VirtualRobotCandidate>
+    ): DiscoveryTransition {
+        val virtual = virtualDevices(robots)
+        val real = state.devices.filterNot { it.isVirtual }
+        val devices = virtual + real
+        val keepExpanded = state.expandedSsid?.takeIf { key ->
+            devices.any { it.key == key || it.ssid == key }
+        }
+        return DiscoveryTransition(state.copy(devices = devices, expandedSsid = keepExpanded))
+    }
+
     private fun startScan(state: DiscoveryUiState): DiscoveryTransition {
         if (state.screen != DiscoveryScreen.LIST || state.busyConnecting) {
             return DiscoveryTransition(state)
         }
+        val virtual = state.devices.filter { it.isVirtual }
         if (!state.apSupported) {
             return DiscoveryTransition(
                 state.copy(
                     screen = DiscoveryScreen.LIST,
                     scanPhase = DiscoveryScanPhase.ERROR,
-                    devices = emptyList(),
+                    devices = virtual,
                     scanMessage = DiscoveryCopy.WIFI_UNSUPPORTED,
-                    expandedSsid = null,
+                    expandedSsid = state.expandedSsid?.takeIf { key -> virtual.any { it.key == key } },
                     connectErrorSsid = null,
                     connectError = null
                 )
@@ -243,9 +309,9 @@ object DeviceDiscoveryReducer {
             state.copy(
                 screen = DiscoveryScreen.LIST,
                 scanPhase = DiscoveryScanPhase.SCANNING,
-                devices = emptyList(),
+                devices = virtual,
                 scanMessage = null,
-                expandedSsid = null,
+                expandedSsid = state.expandedSsid?.takeIf { key -> virtual.any { it.key == key } },
                 connectErrorSsid = null,
                 connectError = null
             )
@@ -259,7 +325,8 @@ object DeviceDiscoveryReducer {
         if (state.screen != DiscoveryScreen.LIST || state.busyConnecting) {
             return DiscoveryTransition(state)
         }
-        val devices = event.networks
+        val virtual = state.devices.filter { it.isVirtual }
+        val real = event.networks
             .filter { it.ssid.isNotBlank() }
             .sortedWith(compareByDescending<WifiNetworkInfo> { it.rssi }.thenBy { it.ssid })
             .distinctBy { it.ssid }
@@ -272,6 +339,7 @@ object DeviceDiscoveryReducer {
                     remembered = network.ssid in event.savedSsids
                 )
             }
+        val devices = virtual + real
         if (devices.isEmpty()) {
             return DiscoveryTransition(
                 state.copy(
@@ -284,14 +352,28 @@ object DeviceDiscoveryReducer {
                 )
             )
         }
-        val keepExpanded = state.expandedSsid?.takeIf { ssid -> devices.any { it.ssid == ssid } }
+        val keepExpanded = state.expandedSsid?.takeIf { key -> devices.any { it.key == key } }
+        if (real.isEmpty()) {
+            // 只扫到虚拟项时真实 Wi-Fi 侧仍是“未发现”，但保留虚拟项和展开状态。
+            return DiscoveryTransition(
+                state.copy(
+                    screen = DiscoveryScreen.LIST,
+                    scanPhase = DiscoveryScanPhase.EMPTY,
+                    devices = devices,
+                    scanMessage = null,
+                    expandedSsid = keepExpanded,
+                    connectErrorSsid = null,
+                    connectError = null
+                )
+            )
+        }
         return DiscoveryTransition(
             state.copy(
                 screen = DiscoveryScreen.LIST,
                 scanPhase = DiscoveryScanPhase.DONE,
                 devices = devices,
                 scanMessage = null,
-                expandedSsid = keepExpanded ?: devices.first().ssid,
+                expandedSsid = keepExpanded ?: devices.first().key,
                 selectedLink = DiscoveryLink.AP,
                 connectErrorSsid = null,
                 connectError = null
@@ -304,13 +386,14 @@ object DeviceDiscoveryReducer {
         event: DiscoveryEvent.ScanFailed
     ): DiscoveryTransition {
         if (state.busyConnecting) return DiscoveryTransition(state)
+        val virtual = state.devices.filter { it.isVirtual }
         return DiscoveryTransition(
             state.copy(
                 screen = DiscoveryScreen.LIST,
                 scanPhase = DiscoveryScanPhase.ERROR,
-                devices = emptyList(),
+                devices = virtual,
                 scanMessage = scanErrorMessage(event.reason, event.detail),
-                expandedSsid = null,
+                expandedSsid = state.expandedSsid?.takeIf { key -> virtual.any { it.key == key } },
                 connectErrorSsid = null,
                 connectError = null
             )
@@ -321,8 +404,9 @@ object DeviceDiscoveryReducer {
         if (state.screen != DiscoveryScreen.LIST || state.busyConnecting) {
             return DiscoveryTransition(state)
         }
-        if (state.devices.none { it.ssid == ssid }) return DiscoveryTransition(state)
-        val nextExpanded = if (state.expandedSsid == ssid) null else ssid
+        val device = state.findDevice(ssid) ?: return DiscoveryTransition(state)
+        val key = device.key
+        val nextExpanded = if (state.expandedSsid == key) null else key
         val clearError = state.connectErrorSsid != null && state.connectErrorSsid != nextExpanded
         return DiscoveryTransition(
             state.copy(
@@ -351,13 +435,34 @@ object DeviceDiscoveryReducer {
         if (state.screen != DiscoveryScreen.LIST || state.busyConnecting) {
             return DiscoveryTransition(state)
         }
-        if (state.devices.none { it.ssid == ssid }) return DiscoveryTransition(state)
+        val device = state.findDevice(ssid) ?: return DiscoveryTransition(state)
+        val key = device.key
         if (robotConnected) {
             return DiscoveryTransition(
                 state.copy(
-                    expandedSsid = ssid,
-                    connectErrorSsid = ssid,
+                    expandedSsid = key,
+                    connectErrorSsid = key,
                     connectError = DiscoveryCopy.CONNECTED_BLOCKED
+                )
+            )
+        }
+        val virtualId = device.virtualId
+        if (virtualId != null) {
+            // 无论是否已配对，虚拟项都进入现有配对页，由开发者页提示完成校验。
+            return DiscoveryTransition(
+                state.copy(
+                    screen = DiscoveryScreen.LIST,
+                    expandedSsid = key,
+                    selectedLink = DiscoveryLink.AP,
+                    connectingSsid = null,
+                    connectErrorSsid = null,
+                    connectError = null
+                ),
+                listOf(
+                    DiscoveryEffect.LaunchVirtualPairing(
+                        robotId = virtualId,
+                        displayName = device.ssid
+                    )
                 )
             )
         }
@@ -366,15 +471,15 @@ object DeviceDiscoveryReducer {
             return DiscoveryTransition(
                 state.copy(
                     screen = DiscoveryScreen.LIST,
-                    expandedSsid = ssid,
+                    expandedSsid = key,
                     selectedLink = DiscoveryLink.AP,
-                    connectingSsid = ssid,
+                    connectingSsid = key,
                     connectErrorSsid = null,
                     connectError = null
                 ),
                 listOf(
                     DiscoveryEffect.LaunchApConnect(
-                        ssid = ssid,
+                        ssid = key,
                         password = saved,
                         fromSavedPassword = true,
                         remember = true
@@ -382,7 +487,7 @@ object DeviceDiscoveryReducer {
                 )
             )
         }
-        return DiscoveryTransition(openPasswordPage(state, ssid))
+        return DiscoveryTransition(openPasswordPage(state, key))
     }
 
     private fun retryConnect(
@@ -393,25 +498,45 @@ object DeviceDiscoveryReducer {
         if (state.screen != DiscoveryScreen.LIST || state.busyConnecting) {
             return DiscoveryTransition(state)
         }
-        val ssid = state.connectErrorSsid ?: state.expandedSsid ?: return DiscoveryTransition(state)
-        if (state.devices.none { it.ssid == ssid }) return DiscoveryTransition(state)
+        val selector = state.connectErrorSsid ?: state.expandedSsid ?: return DiscoveryTransition(state)
+        val device = state.findDevice(selector) ?: return DiscoveryTransition(state)
+        val key = device.key
         if (robotConnected) {
             return DiscoveryTransition(
-                state.copy(connectErrorSsid = ssid, connectError = DiscoveryCopy.CONNECTED_BLOCKED)
+                state.copy(connectErrorSsid = key, connectError = DiscoveryCopy.CONNECTED_BLOCKED)
+            )
+        }
+        val virtualId = device.virtualId
+        if (virtualId != null) {
+            return DiscoveryTransition(
+                state.copy(
+                    screen = DiscoveryScreen.LIST,
+                    expandedSsid = key,
+                    selectedLink = DiscoveryLink.AP,
+                    connectingSsid = null,
+                    connectErrorSsid = null,
+                    connectError = null
+                ),
+                listOf(
+                    DiscoveryEffect.LaunchVirtualPairing(
+                        robotId = virtualId,
+                        displayName = device.ssid
+                    )
+                )
             )
         }
         val saved = savedPassword?.takeIf { it.isNotBlank() }
         if (saved != null) {
             return DiscoveryTransition(
                 state.copy(
-                    expandedSsid = ssid,
-                    connectingSsid = ssid,
+                    expandedSsid = key,
+                    connectingSsid = key,
                     connectErrorSsid = null,
                     connectError = null
                 ),
                 listOf(
                     DiscoveryEffect.LaunchApConnect(
-                        ssid = ssid,
+                        ssid = key,
                         password = saved,
                         fromSavedPassword = true,
                         remember = true
@@ -419,7 +544,7 @@ object DeviceDiscoveryReducer {
                 )
             )
         }
-        return DiscoveryTransition(openPasswordPage(state, ssid))
+        return DiscoveryTransition(openPasswordPage(state, key))
     }
 
     private fun openPasswordPage(state: DiscoveryUiState, ssid: String): DiscoveryUiState =
@@ -504,7 +629,7 @@ object DeviceDiscoveryReducer {
             connectErrorMessage(reason)
         }
         val devices = if (credentialFailure) {
-            state.devices.map { if (it.ssid == ssid) it.copy(remembered = false) else it }
+            state.devices.map { if (it.key == ssid) it.copy(remembered = false) else it }
         } else {
             state.devices
         }

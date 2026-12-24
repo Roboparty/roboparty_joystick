@@ -275,8 +275,10 @@ private fun DiscoverPage(
         state.scanPhase == DiscoveryScanPhase.IDLE
     val connecting = state.connectingSsid != null
     val status = DiscoveryCopy.scanStatus(state.scanPhase, state.devices.size)
+    val virtualDevices = state.devices.filter { it.isVirtual }
+    val realDevices = state.devices.filterNot { it.isVirtual }
     val expanded = state.selectedDevice
-        ?.takeIf { !scanning && state.scanPhase == DiscoveryScanPhase.DONE }
+        ?.takeIf { it.isVirtual || (!scanning && state.scanPhase == DiscoveryScanPhase.DONE) }
     val nav = LocalMyDevicesNavController.current
 
     RpFlowScaffold(
@@ -329,47 +331,76 @@ private fun DiscoverPage(
             }
         }
     ) {
-        when {
-            !state.apSupported -> DiscoverStateCard(
-                title = DiscoveryCopy.WIFI_UNSUPPORTED,
-                description = "该设备没有可用的直连搜索能力，无法扫描附近机器人。",
-                error = true,
-                metrics = metrics
-            )
-            state.scanPhase == DiscoveryScanPhase.IDLE ||
-                state.scanPhase == DiscoveryScanPhase.SCANNING -> DiscoverStateCard(
-                title = null,
-                description = DiscoveryCopy.SCANNING_DESCRIPTION,
-                loading = true,
-                metrics = metrics
-            )
-            state.scanPhase == DiscoveryScanPhase.ERROR -> DiscoverStateCard(
-                title = DiscoveryCopy.ERROR_TITLE,
-                description = state.scanMessage ?: "请检查 Wi-Fi 权限与系统定位后重试",
-                error = true,
-                metrics = metrics
-            )
-            state.scanPhase == DiscoveryScanPhase.EMPTY || state.devices.isEmpty() ->
-                DiscoverStateCard(
+        val listVisible = virtualDevices.isNotEmpty() ||
+            (state.scanPhase == DiscoveryScanPhase.DONE && realDevices.isNotEmpty())
+        if (!listVisible) {
+            when {
+                !state.apSupported -> DiscoverStateCard(
+                    title = DiscoveryCopy.WIFI_UNSUPPORTED,
+                    description = "该设备没有可用的直连搜索能力，无法扫描附近机器人。",
+                    error = true,
+                    metrics = metrics
+                )
+                state.scanPhase == DiscoveryScanPhase.IDLE ||
+                    state.scanPhase == DiscoveryScanPhase.SCANNING -> DiscoverStateCard(
+                    title = null,
+                    description = DiscoveryCopy.SCANNING_DESCRIPTION,
+                    loading = true,
+                    metrics = metrics
+                )
+                state.scanPhase == DiscoveryScanPhase.ERROR -> DiscoverStateCard(
+                    title = DiscoveryCopy.ERROR_TITLE,
+                    description = state.scanMessage ?: "请检查 Wi-Fi 权限与系统定位后重试",
+                    error = true,
+                    metrics = metrics
+                )
+                else -> DiscoverStateCard(
                     title = DiscoveryCopy.EMPTY_TITLE,
                     description = DiscoveryCopy.EMPTY_DESCRIPTION,
                     metrics = metrics
                 )
-            else -> Column(
+            }
+        } else {
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.55f).dp)
             ) {
-                state.devices.forEach { device ->
+                // 虚拟机器人置顶；即使 Wi-Fi 扫描中/失败/无热点也保留展示。
+                (virtualDevices + realDevices).forEach { device ->
                     DeviceApCard(
                         device = device,
-                        expanded = state.expandedSsid == device.ssid,
-                        connecting = state.connectingSsid == device.ssid,
+                        expanded = state.expandedSsid == device.key,
+                        connecting = state.connectingSsid == device.key,
                         busy = state.busyConnecting,
                         metrics = metrics,
-                        onClick = { onCardClick(device.ssid) }
+                        onClick = { onCardClick(device.key) }
                     )
+                }
+                if (realDevices.isEmpty()) {
+                    when {
+                        !state.apSupported -> DiscoverStateCard(
+                            title = DiscoveryCopy.WIFI_UNSUPPORTED,
+                            description = "该设备没有可用的直连搜索能力，无法扫描附近机器人。",
+                            error = true,
+                            metrics = metrics
+                        )
+                        state.scanPhase == DiscoveryScanPhase.IDLE ||
+                            state.scanPhase == DiscoveryScanPhase.SCANNING -> DiscoverStateCard(
+                            title = null,
+                            description = DiscoveryCopy.SCANNING_DESCRIPTION,
+                            loading = true,
+                            metrics = metrics
+                        )
+                        state.scanPhase == DiscoveryScanPhase.ERROR -> DiscoverStateCard(
+                            title = DiscoveryCopy.ERROR_TITLE,
+                            description = state.scanMessage ?: "请检查 Wi-Fi 权限与系统定位后重试",
+                            error = true,
+                            metrics = metrics
+                        )
+                        else -> Unit
+                    }
                 }
             }
         }
@@ -443,7 +474,7 @@ private fun DeviceApCard(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
-    val cardId = "ap_card_${device.ssid}"
+    val cardId = "ap_card_${device.key}"
     val focused = LocalMyDevicesNavController.current?.isFocused(cardId) == true
     Column(
         verticalArrangement = Arrangement.spacedBy(
@@ -471,8 +502,10 @@ private fun DeviceApCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            Spacer(Modifier.width((metrics.smallSp * 0.5f).dp))
-            RpSignalBars(bars = device.signalBars, metrics = metrics)
+            if (!device.isVirtual) {
+                Spacer(Modifier.width((metrics.smallSp * 0.5f).dp))
+                RpSignalBars(bars = device.signalBars, metrics = metrics)
+            }
             Spacer(Modifier.weight(1f))
             if (connecting) {
                 CircularProgressIndicator(
@@ -495,14 +528,22 @@ private fun DeviceApCard(
             horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.35f).dp)
         ) {
             Text(
-                text = DiscoveryCopy.deviceMeta(device.signalLabel),
+                text = if (device.isVirtual) DiscoveryCopy.VIRTUAL_META
+                else DiscoveryCopy.deviceMeta(device.signalLabel),
                 color = RpColors.TextSecondary,
                 fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                maxLines = 1,
+                maxLines = if (device.isVirtual) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            if (device.remembered) {
+            if (device.isVirtual) {
+                RpTag(
+                    text = DiscoveryCopy.VIRTUAL_CONNECTION,
+                    metrics = metrics,
+                    color = RpColors.TextSecondary,
+                    background = Color(0x1FFFFFFF)
+                )
+            } else if (device.remembered) {
                 RpTag(
                     text = "已记住密码",
                     metrics = metrics,
@@ -524,7 +565,7 @@ private fun ExpandedDeviceControls(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val connecting = state.connectingSsid == device.ssid
+    val connecting = state.connectingSsid == device.key
     val busy = state.busyConnecting
     val nav = LocalMyDevicesNavController.current
     val linkHeight = (metrics.buttonHeightDp * 1.85f).dp
@@ -545,7 +586,7 @@ private fun ExpandedDeviceControls(
             verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.6f).dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (state.connectErrorSsid == device.ssid && !state.connectError.isNullOrBlank()) {
+            if (state.connectErrorSsid == device.key && !state.connectError.isNullOrBlank()) {
                 ConnectErrorBar(
                     message = state.connectError,
                     retryEnabled = !busy,
@@ -558,30 +599,39 @@ private fun ExpandedDeviceControls(
                 horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.65f).dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 蓝牙未实现，不展示入口；AP 是当前唯一真实能力。
-                ApLinkCard(
-                    selected = state.selectedLink == DiscoveryLink.AP,
-                    enabled = !busy,
-                    metrics = metrics,
-                    onClick = { onLinkSelect(DiscoveryLink.AP) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(linkHeight)
-                )
-                val connectId = "ap_connect_${device.ssid}"
+                // 蓝牙未实现，不展示入口；真实项走 AP，虚拟项走本机虚拟连接。
+                if (device.isVirtual) {
+                    VirtualLinkCard(
+                        metrics = metrics,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(linkHeight)
+                    )
+                } else {
+                    ApLinkCard(
+                        selected = state.selectedLink == DiscoveryLink.AP,
+                        enabled = !busy,
+                        metrics = metrics,
+                        onClick = { onLinkSelect(DiscoveryLink.AP) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(linkHeight)
+                    )
+                }
+                val connectId = "ap_connect_${device.key}"
                 val connectFocused = LocalMyDevicesNavController.current?.isFocused(connectId) == true
                 RpPrimaryButton(
                     text = if (connecting) "连接中" else "连接",
                     onClick = {
                         nav?.focus(connectId)
-                        onConnect(device.ssid)
+                        onConnect(device.key)
                     },
                     metrics = metrics,
                     modifier = Modifier
                         .width((linkHeight.value * 1.85f).dp)
                         .myDevicesNavTarget(
                             id = connectId,
-                            onConfirm = { onConnect(device.ssid) },
+                            onConfirm = { onConnect(device.key) },
                             enabled = !busy
                         ),
                     enabled = !busy,
@@ -593,6 +643,72 @@ private fun ExpandedDeviceControls(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun VirtualLinkCard(
+    metrics: RpLayoutMetrics,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
+    val dotSize = (metrics.baseSp * 0.95f).dp
+    val linkFocused = LocalMyDevicesNavController.current?.isFocused("ap_link") == true
+    Column(
+        verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.35f).dp),
+        modifier = modifier
+            .clip(shape)
+            .background(RpColors.Raise)
+            .myDevicesNavItem("ap_link", {}, enabled = true, shape = shape)
+            .padding(
+                horizontal = (metrics.contentPaddingDp * 1.3f).dp,
+                vertical = (metrics.contentPaddingDp * 0.8f).dp
+            )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.55f).dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Devices,
+                contentDescription = null,
+                tint = RpColors.TextPrimary,
+                modifier = Modifier.size((metrics.iconSizeDp * 1.05f).dp)
+            )
+            Text(
+                text = DiscoveryCopy.VIRTUAL_CONNECTION,
+                color = RpColors.TextPrimary,
+                fontSize = (metrics.baseSp + 0.5f * metrics.scale).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            RpTag(text = "调试", metrics = metrics)
+            Spacer(Modifier.weight(1f))
+            RpKeycapHint(label = "A", metrics = metrics, highlighted = linkFocused)
+            Box(
+                modifier = Modifier
+                    .size(dotSize)
+                    .clip(CircleShape)
+                    .border(2.dp, RpColors.Brand, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(dotSize * 0.42f)
+                        .clip(CircleShape)
+                        .background(RpColors.Brand)
+                )
+            }
+        }
+        Text(
+            text = "本机模拟 · 配对提示请到 设置 → 开发者 页查看",
+            color = RpColors.TextSecondary,
+            fontSize = metrics.smallSp.sp,
+            lineHeight = (metrics.smallSp * 1.35f).sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

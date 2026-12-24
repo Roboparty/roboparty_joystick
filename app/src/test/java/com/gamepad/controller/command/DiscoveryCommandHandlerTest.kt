@@ -141,6 +141,41 @@ class DiscoveryCommandHandlerTest {
     }
 
     @Test
+    fun statusReportsVirtualCandidatesWithStableKeyAndKind() {
+        val state = DiscoveryUiState(
+            screen = DiscoveryScreen.LIST,
+            scanPhase = DiscoveryScanPhase.ERROR,
+            scanMessage = "等待 Wi-Fi 扫描超时，请稍后重试",
+            devices = listOf(
+                DiscoveredAp("虚拟 · 客厅", 0, 0, "", virtualId = "1"),
+                DiscoveredAp("home-ap", -40, 4, "WPA2", remembered = true)
+            ),
+            expandedSsid = "virtual://1"
+        )
+        val reply = dispatch(FakeBackend(state), "discover status")
+        assertEquals(CommandReply.OK, reply.code)
+        val data = reply.resultData()
+        assertTrue(data.contains("scan=error"))
+        assertTrue(data.contains("candidates=2"))
+        assertTrue(data.contains("candidate_kind=mixed"))
+        assertTrue(data.contains("virtual_candidates=1"))
+        assertTrue(data.contains("expanded=\"虚拟 · 客厅\""))
+        assertTrue(data.contains("candidate ssid=\"虚拟 · 客厅\" kind=virtual virtual_id=\"1\" key=\"virtual://1\""))
+        assertTrue(data.contains("links=virtual"))
+        assertTrue(data.contains("candidate ssid=\"home-ap\" kind=wifi_hotspot"))
+    }
+
+    @Test
+    fun virtualDisplayNameLongerThanWifiSsidLimitIsAcceptedForSelectAndConnect() {
+        val backend = FakeBackend()
+        val name = "虚拟 · 一二三四五六七八九十甲乙丙丁戊己庚辛壬癸"
+        assertTrue(name.toByteArray(Charsets.UTF_8).size > 32)
+        assertEquals(CommandReply.OK, dispatch(backend, "discover select \"$name\"").code)
+        assertEquals(CommandReply.OK, dispatch(backend, "discover connect \"virtual://1\"").code)
+        assertEquals(listOf("select:$name", "connect:virtual://1"), backend.calls)
+    }
+
+    @Test
     fun statusInApPasswordStepNeverOutputsEnteredPassword() {
         val state = DiscoveryUiState(
             screen = DiscoveryScreen.AP_PASSWORD,

@@ -176,6 +176,7 @@ import com.gamepad.controller.domain.model.TelemetryState
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.domain.model.UiState
+import com.gamepad.controller.domain.model.VirtualRobotCandidate
 import com.gamepad.controller.domain.model.VirtualRobotDebugUi
 import com.gamepad.controller.domain.model.VirtualRobotUiItem
 import com.gamepad.controller.domain.service.ControlChannel
@@ -228,6 +229,7 @@ import roboparty.v1.Status.Notice
 import roboparty.v1.Status.RouteState
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
+import java.util.Locale
 import javax.inject.Inject
 
 /**
@@ -308,8 +310,18 @@ class RobotControlViewModel @Inject constructor(
     val developerModeEnabled: StateFlow<Boolean> = developerModeStore.enabledFlow
     val showVirtualDebug: StateFlow<Boolean> = developerModeStore.showVirtualDebugFlow
     private var virtualPairingActive = false
+    private var virtualPairingFromDiscovery = false
     private var virtualPairingReturnHost: String? = null
     private var virtualPairingReturnPort: Int? = null
+
+    private fun currentVirtualCandidates(): List<VirtualRobotCandidate> =
+        if (!developerModeStore.enabled) emptyList()
+        else virtualRobots.all().map { VirtualRobotCandidate(it.id, it.name) }
+
+    /** 开发者页增删改名/开关变化时同步 T-02 搜索列表里的虚拟项（不依赖 Wi-Fi 扫描）。 */
+    private fun syncVirtualDiscovery() {
+        applyDiscovery(DiscoveryEvent.VirtualCandidatesChanged(currentVirtualCandidates()))
+    }
 
     private fun loadVisibleBindings(): List<RobotBindingStore.Binding> =
         bindingStore.loadAll().filter {
@@ -479,9 +491,17 @@ class RobotControlViewModel @Inject constructor(
     }
 
     fun startVirtualPairing(id: String) {
+        startVirtualPairingInternal(id, fromDiscovery = false)
+    }
+
+    private fun startVirtualPairingFromDiscovery(id: String): Boolean {
+        return startVirtualPairingInternal(id, fromDiscovery = true)
+    }
+
+    private fun startVirtualPairingInternal(id: String, fromDiscovery: Boolean): Boolean {
         val profile = virtualRobots.get(id) ?: run {
             showUiToast("虚拟机器人不存在", warn = true)
-            return
+            return false
         }
         val ui = _uiState.value
         if (ui.connectionStatus == ConnectionStatus.CONNECTED ||
@@ -489,14 +509,15 @@ class RobotControlViewModel @Inject constructor(
             reconnecting.get()
         ) {
             showUiToast("请先结束控制并断开当前机器人", warn = true)
-            return
+            return false
         }
-        if (_pairingPage.value.isFlowVisible) return
+        if (_pairingPage.value.isFlowVisible) return false
         val host = VirtualTargets.host(id)
         val port = VirtualTargets.DEFAULT_PORT
         virtualPairingReturnHost = endpoints.serverHost
         virtualPairingReturnPort = endpoints.serverPort
         virtualPairingActive = true
+        virtualPairingFromDiscovery = fromDiscovery
         endpoints.setServerHost(host)
         endpoints.setServerPort(port)
         _uiState.update { it.copy(serverHost = host, serverPort = port) }
@@ -511,6 +532,7 @@ class RobotControlViewModel @Inject constructor(
         } else {
             launchColorPairing(target, colorSupported = true, notice = null)
         }
+        return true
     }
 
     private fun switchEndpointsOffVirtual() {
@@ -553,6 +575,7 @@ class RobotControlViewModel @Inject constructor(
 
     private fun finishVirtualPairingReturn() {
         virtualPairingActive = false
+        virtualPairingFromDiscovery = false
         restoreVirtualPairingEndpoints()
         _sessionState.update { state ->
             val base = if (state.route == AppRoute.SETTINGS) state
@@ -563,6 +586,15 @@ class RobotControlViewModel @Inject constructor(
                 null
             )
         }
+        recomputeDeveloperUiState()
+    }
+
+    /** 从 T-02 搜索列表发起的虚拟配对取消/返回时回到搜索列表，而不是开发者页。 */
+    private fun finishVirtualPairingReturnToDiscovery() {
+        virtualPairingActive = false
+        virtualPairingFromDiscovery = false
+        restoreVirtualPairingEndpoints()
+        restoreDiscoveryList()
         recomputeDeveloperUiState()
     }
 
@@ -579,6 +611,7 @@ class RobotControlViewModel @Inject constructor(
             refreshBindings()
         }
         recomputeDeveloperUiState()
+        syncVirtualDiscovery()
     }
 
     private fun observeDeveloperState() {
@@ -589,7 +622,10 @@ class RobotControlViewModel @Inject constructor(
             developerModeStore.showVirtualDebugFlow.collect { recomputeDeveloperUiState() }
         }
         viewModelScope.launch {
-            virtualRobots.profiles.collect { recomputeDeveloperUiState() }
+            virtualRobots.profiles.collect {
+                recomputeDeveloperUiState()
+                syncVirtualDiscovery()
+            }
         }
         viewModelScope.launch {
             virtualRobots.debugStates.collect { recomputeDeveloperUiState() }
@@ -601,6 +637,7 @@ class RobotControlViewModel @Inject constructor(
             _uiState.collect { recomputeDeveloperUiState() }
         }
         recomputeDeveloperUiState()
+        syncVirtualDiscovery()
     }
 
     private fun recomputeDeveloperUiState() {
@@ -2256,7 +2293,12 @@ class RobotControlViewModel @Inject constructor(
         discoveryScanJob = null
         lastDiscoverySnapshot = null
         val wifiSupported = appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)
-        applyDiscovery(DiscoveryEvent.Reset(apSupported = wifiSupported))
+        applyDiscovery(
+            DiscoveryEvent.Reset(
+                apSupported = wifiSupported,
+                virtualRobots = currentVirtualCandidates()
+            )
+        )
     }
 
     /** 离开 T-02/T-03a/T-03c/T-04 路由时停止扫描并清掉本次流程内存状态。 */
@@ -2420,6 +2462,7 @@ class RobotControlViewModel @Inject constructor(
             is DiscoveryEffect.LaunchApConnect -> startApConnect(effect)
             is DiscoveryEffect.PersistPassword -> savedApPasswords.remember(effect.ssid, effect.password)
             is DiscoveryEffect.ForgetPassword -> savedApPasswords.forget(effect.ssid)
+            is DiscoveryEffect.LaunchVirtualPairing -> startVirtualPairingFromDiscovery(effect.robotId)
             DiscoveryEffect.FocusPassword -> Unit // UI 通过 passwordFocusRequest 触发聚焦并全选
             DiscoveryEffect.ProceedAfterLinkEstablished -> startLinkEstablishedFlow()
         }
@@ -2442,7 +2485,8 @@ class RobotControlViewModel @Inject constructor(
             if (outcome is com.gamepad.controller.data.network.WifiConnectOutcome.Connected) {
                 lastDiscoverySnapshot = before.copy(
                     screen = DiscoveryScreen.LIST,
-                    scanPhase = if (before.devices.isEmpty()) before.scanPhase else DiscoveryScanPhase.DONE,
+                    scanPhase = if (before.devices.none { !it.isVirtual }) before.scanPhase
+                    else DiscoveryScanPhase.DONE,
                     connectingSsid = null,
                     connectErrorSsid = null,
                     connectError = null,
@@ -2800,6 +2844,7 @@ class RobotControlViewModel @Inject constructor(
         }
         _pairingPage.value = PairingPageState()
         virtualPairingActive = false
+        virtualPairingFromDiscovery = false
         virtualPairingReturnHost = null
         virtualPairingReturnPort = null
         endpoints.setServerHost(target.host)
@@ -2829,7 +2874,11 @@ class RobotControlViewModel @Inject constructor(
         pairingEntryJob = null
         fun finishReturn() {
             if (virtualTarget) {
-                finishVirtualPairingReturn()
+                if (virtualPairingFromDiscovery) {
+                    finishVirtualPairingReturnToDiscovery()
+                } else {
+                    finishVirtualPairingReturn()
+                }
             } else {
                 restoreDiscoveryList()
             }
@@ -2900,7 +2949,8 @@ class RobotControlViewModel @Inject constructor(
         if (snapshot != null) {
             _discoveryState.value = snapshot.copy(
                 screen = DiscoveryScreen.LIST,
-                scanPhase = if (snapshot.devices.isEmpty()) snapshot.scanPhase else DiscoveryScanPhase.DONE
+                scanPhase = if (snapshot.devices.none { !it.isVirtual }) snapshot.scanPhase
+                else DiscoveryScanPhase.DONE
             )
         } else if (_discoveryState.value.devices.isEmpty()) {
             startDiscoveryScan()
@@ -3131,13 +3181,13 @@ class RobotControlViewModel @Inject constructor(
             if (current.screen != DiscoveryScreen.LIST) {
                 return CommandReply.busy("AP password step active; run: discover cancel")
             }
-            if (current.devices.none { it.ssid == ssid }) {
-                return CommandReply.badArgs("候选热点不存在: $ssid；先 discover scan")
+            if (current.findDevice(ssid) == null) {
+                return CommandReply.badArgs("候选机器人不存在: $ssid；先 discover scan")
             }
             onDiscoverCardClick(ssid)
             val next = _discoveryState.value
             return CommandReply.ok(
-                "expanded=${WifiStatusFormatter.quote(next.expandedSsid.orEmpty())}"
+                "expanded=${WifiStatusFormatter.quote(next.selectedDevice?.ssid ?: next.expandedSsid.orEmpty())}"
             )
         }
 
@@ -3159,8 +3209,25 @@ class RobotControlViewModel @Inject constructor(
                     "already connected host=${state.serverHost} port=${state.serverPort}; disconnect first"
                 )
             }
-            if (current.devices.none { it.ssid == ssid }) {
-                return CommandReply.badArgs("候选热点不存在: $ssid；先 discover scan")
+            val targetDevice = current.findDevice(ssid)
+            if (targetDevice == null) {
+                return CommandReply.badArgs("候选机器人不存在: $ssid；先 discover scan")
+            }
+            if (targetDevice.isVirtual) {
+                if (password != null) {
+                    return CommandReply.badArgs("虚拟机器人不走 Wi-Fi AP 密码，请省略 --password")
+                }
+                val robotId = targetDevice.virtualId.orEmpty()
+                onDiscoverConnect(targetDevice.key)
+                val pairing = _pairingPage.value
+                return if (pairing.isFlowVisible) {
+                    CommandReply.ok(
+                        "pairing=virtual id=$robotId method=${pairing.mode.name.lowercase(Locale.ROOT)}; " +
+                            "prompt 在 设置 → 开发者 页；poll: pair status"
+                    )
+                } else {
+                    CommandReply.failed("虚拟配对未启动: 当前已连接机器人或已有配对进行中")
+                }
             }
             if (password != null) {
                 // 与界面无保存密码路径共用同一 reducer：打开 T-03a → 写入密码/记住选项 → 提交。
