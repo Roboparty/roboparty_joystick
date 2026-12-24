@@ -18,7 +18,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
-import com.gamepad.controller.presentation.components.RobotStagePlaceholder
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 import java.util.Locale
 
@@ -49,13 +48,6 @@ fun ControlRobotStage(
                     ControlStageSurfaceView(context, stage).also { it.setSceneState(sceneState) }
                 },
                 update = { view -> view.setSceneState(sceneState) },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        if (presentation.showStaticFallback) {
-            RobotStagePlaceholder(
-                detailMode = false,
-                metrics = metrics,
                 modifier = Modifier.fillMaxSize()
             )
         }

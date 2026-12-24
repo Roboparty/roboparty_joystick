@@ -14,12 +14,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
-import com.gamepad.controller.presentation.components.RobotStagePlaceholder
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 import java.util.Locale
 
@@ -32,28 +28,25 @@ fun HomeRobotStage(
     stage: RobotStage,
     detailMode: Boolean,
     metrics: RpLayoutMetrics,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    centerRequest: Int = 0,
+    onViewChanged: (StageView) -> Unit = {}
 ) {
-    val lifecycle by stage.lifecycle.collectAsState()
-    val presentation = remember(lifecycle) { StagePresentationPolicy.resolve(lifecycle) }
-
+    // 模型首帧就绪前不叠加静态占位图（避免回到首页时闪白）；未加载时只保留深色背景。
     Box(modifier = modifier) {
-        if (presentation.mountGlHost) {
-            AndroidView(
-                factory = { context ->
-                    StageSurfaceHostView(context, stage).also { it.setDetailMode(detailMode) }
-                },
-                update = { view -> view.setDetailMode(detailMode) },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        if (presentation.showStaticFallback) {
-            RobotStagePlaceholder(
-                detailMode = detailMode,
-                metrics = metrics,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        AndroidView(
+            factory = { context ->
+                StageSurfaceHostView(context, stage, onViewChanged).also {
+                    it.setDetailMode(detailMode)
+                    it.syncCenterRequest(centerRequest)
+                }
+            },
+            update = { view ->
+                view.setDetailMode(detailMode)
+                view.syncCenterRequest(centerRequest)
+            },
+            modifier = Modifier.fillMaxSize()
+        )
     }
 
     DisposableEffect(stage) {
@@ -63,33 +56,22 @@ fun HomeRobotStage(
 
 private class StageSurfaceHostView(
     context: Context,
-    private val stage: RobotStage
+    private val stage: RobotStage,
+    onViewChanged: (StageView) -> Unit
 ) : SurfaceView(context), SurfaceHolder.Callback {
-    private val controller = HomeStageController(stage, resources.displayMetrics.density)
+    private val controller = HomeStageController(stage, resources.displayMetrics.density, onViewChanged)
     private var attached = false
     private var resetAnimating = false
+    private var lastCenterRequest = 0
     private var viewWidth = 0
     private var viewHeight = 0
     private var refreshHz = 60.0
-    private var capabilities: DeviceCapabilities? = null
-    private var selectedTier: QualityTier = QualityTier.FULL
-    private var degradeTracker: HomeFrameTimeDegradeTracker? = null
-    private var prevStatsFrames = 0L
-    private var prevStatsNs = 0L
 
     private val pacer = StageFramePacer(
         stage = stage,
         configProvider = { stage.config.value },
         refreshHzProvider = { refreshHz }
     )
-
-    private val qualityMonitor = object : Runnable {
-        override fun run() {
-            if (!attached) return
-            monitorQualityWindow()
-            postDelayed(this, QUALITY_MONITOR_INTERVAL_MS)
-        }
-    }
 
     private val resetFrame = object : Runnable {
         override fun run() {
@@ -124,6 +106,13 @@ private class StageSurfaceHostView(
         }
     }
 
+    fun syncCenterRequest(request: Int) {
+        if (request == lastCenterRequest) return
+        lastCenterRequest = request
+        controller.centerView(SystemClock.uptimeMillis())
+        scheduleResetAnimation()
+    }
+
     override fun surfaceCreated(holder: SurfaceHolder) = Unit
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -138,20 +127,14 @@ private class StageSurfaceHostView(
                 Log.w(TAG, "HOME capability probe failed: ${t.message}")
                 DeviceCapabilities(fallbacks = listOf("probe_failed"))
             }
-            capabilities = caps
             val tier = StageQualityPolicy.selectHomeTier(caps)
-            selectedTier = tier
             val config = StageQualityPolicy.applyHomeTier(
                 base = base,
                 tier = tier,
                 displayRefreshHz = refreshHz,
                 configRevision = base.configRevision + 1
             )
-            degradeTracker = HomeFrameTimeDegradeTracker(
-                initialTier = tier,
-                targetFps = config.targetFps,
-                enabled = true
-            )
+            // 首页固定初始画质，不做运行时自动降档/重挂载；后续由用户画质设置控制。
             stage.configure(config)
             Log.i(
                 TAG,
@@ -169,13 +152,11 @@ private class StageSurfaceHostView(
                 surfaceMaxDimension = maxOf(width, height)
             )
             pacer.start()
-            startQualityMonitor()
         }
         controller.syncView(SystemClock.uptimeMillis())
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        removeCallbacks(qualityMonitor)
         pacer.stop()
         if (attached) {
             attached = false
@@ -219,77 +200,6 @@ private class StageSurfaceHostView(
         return true
     }
 
-    private fun startQualityMonitor() {
-        removeCallbacks(qualityMonitor)
-        prevStatsFrames = stage.stats.value.framesRendered
-        prevStatsNs = System.nanoTime()
-        postDelayed(qualityMonitor, QUALITY_MONITOR_INTERVAL_MS)
-    }
-
-    /** 观察实际渲染帧窗口；空闲零帧窗口由 tracker 重置计数，不会误降档。 */
-    private fun monitorQualityWindow() {
-        val stats = stage.stats.value
-        val lifecycle = stage.lifecycle.value
-        val nowNs = System.nanoTime()
-        if (lifecycle == StageLifecycle.READY && prevStatsNs > 0L) {
-            val elapsedSec = (nowNs - prevStatsNs) / 1e9
-            val frames = (stats.framesRendered - prevStatsFrames).coerceAtLeast(0L)
-            if (elapsedSec > 0.05) {
-                val nextTier = degradeTracker?.observe(frames.toInt(), elapsedSec)
-                if (nextTier != null && applyQualityTier(nextTier, observedFps = frames / elapsedSec)) {
-                    // 降档后舞台重挂，基线已在 applyQualityTier 内重置，保留完整下一观察窗口。
-                    return
-                }
-            }
-        }
-        prevStatsFrames = stats.framesRendered
-        prevStatsNs = nowNs
-    }
-
-    private fun applyQualityTier(nextTier: QualityTier, observedFps: Double): Boolean {
-        val from = selectedTier
-        if (from == nextTier) return false
-        selectedTier = nextTier
-        val base = stage.config.value
-        val config = StageQualityPolicy.applyHomeTier(
-            base = base,
-            tier = nextTier,
-            displayRefreshHz = refreshHz,
-            configRevision = base.configRevision + 1
-        )
-        degradeTracker = HomeFrameTimeDegradeTracker(
-            initialTier = nextTier,
-            targetFps = config.targetFps,
-            enabled = true
-        )
-        Log.i(
-            TAG,
-            String.format(
-                Locale.US,
-                "HOME_QUALITY_DOWNGRADE from=%s to=%s observedFps=%.2f target=%d home=%d/msaa%d shadow=%s bg=%s",
-                from.key, nextTier.key, observedFps, config.targetFps,
-                nextTier.homeResolution, nextTier.homeMsaa, nextTier.shadow, nextTier.background
-            )
-        )
-        if (attached && viewWidth > 0 && viewHeight > 0 && holder.surface.isValid) {
-            attached = false
-            runCatching { stage.detach() }
-            stage.configure(config)
-            stage.attach(
-                surface = holder.surface,
-                assets = context.applicationContext.assets,
-                surfaceMaxDimension = maxOf(viewWidth, viewHeight)
-            )
-            attached = true
-            controller.syncView(SystemClock.uptimeMillis())
-        } else {
-            stage.configure(config)
-        }
-        prevStatsFrames = stage.stats.value.framesRendered
-        prevStatsNs = System.nanoTime()
-        return true
-    }
-
     private fun pointerAt(event: MotionEvent, index: Int): StagePointer =
         StagePointer(event.getPointerId(index), event.getX(index), event.getY(index))
 
@@ -313,6 +223,5 @@ private class StageSurfaceHostView(
 
     private companion object {
         const val TAG = "RpHomeStage"
-        const val QUALITY_MONITOR_INTERVAL_MS = 500L
     }
 }

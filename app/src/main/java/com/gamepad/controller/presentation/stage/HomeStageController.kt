@@ -40,7 +40,8 @@ object StagePresentationPolicy {
  */
 class HomeStageController(
     private val stage: RobotStage,
-    var density: Float = 1f
+    var density: Float = 1f,
+    private val onViewChanged: (StageView) -> Unit = {}
 ) {
     var view: StageView = StageView()
         private set
@@ -256,6 +257,7 @@ class HomeStageController(
 
     private fun pushView(timeMs: Long) {
         stage.setView(view, timeMs * 1_000_000L)
+        onViewChanged(view)
     }
 
     private fun pointerDistance(): Double {
