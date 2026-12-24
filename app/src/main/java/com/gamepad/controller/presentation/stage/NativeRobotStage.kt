@@ -37,6 +37,9 @@ class NativeRobotStage(
     private var attached = false
     private var startTimeMs = 0L
     private var lastView = StageView()
+    private var lastDriveX = 0f
+    private var lastDriveY = 0f
+    private var lastDriveYaw = 0f
     private var lastError: String? = null
 
     private val statusPoll = object : Runnable {
@@ -137,6 +140,7 @@ class NativeRobotStage(
         h.removeCallbacks(statusPoll)
         h.removeCallbacks(statsPoll)
         host.setSceneState(_sceneState.value)
+        host.setControlDrive(lastDriveX, lastDriveY, lastDriveYaw)
         host.setView(lastView, 0L)
         h.postDelayed(statusPoll, STATUS_POLL_MS)
     }
@@ -157,6 +161,14 @@ class NativeRobotStage(
     override fun setSceneState(state: StageSceneState) {
         _sceneState.value = state
         host.setSceneState(state)
+    }
+
+    override fun setControlDrive(x: Float, y: Float, yaw: Float) {
+        if (x == lastDriveX && y == lastDriveY && yaw == lastDriveYaw) return
+        lastDriveX = x
+        lastDriveY = y
+        lastDriveYaw = yaw
+        host.setControlDrive(x, y, yaw)
     }
 
     override fun setView(view: StageView, eventTimeNanos: Long) {

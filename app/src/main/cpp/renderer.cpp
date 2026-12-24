@@ -1237,6 +1237,10 @@ public:
     JointStream joint;
     JointRing jointRing;
     std::atomic<int> sceneState{0};
+    // 控制页连续输入（与原型 STATE.move.x/y、STATE.yaw 同语义：x 右正、y 前正、yaw 右转正）
+    std::atomic<float> controlDriveX{0.0f};
+    std::atomic<float> controlDriveY{0.0f};
+    std::atomic<float> controlDriveYaw{0.0f};
     bool sceneDirty = true;
     std::atomic<bool> benchSampling{false};
 
@@ -1331,6 +1335,11 @@ public:
             sceneDirty = true;
         }
         viewCv.notify_all();
+    }
+    void setControlDrive(float x, float y, float yaw) {
+        controlDriveX.store(x, std::memory_order_relaxed);
+        controlDriveY.store(y, std::memory_order_relaxed);
+        controlDriveYaw.store(yaw, std::memory_order_relaxed);
     }
     void stop() {
         running.exchange(false);
@@ -1827,14 +1836,14 @@ public:
         glBindVertexArray(0);
     }
 
-    void drawRoute(const Mat4& baseModel, const Mat4& viewM, const Mat4& projM) {
-        if (!cfg.route) return;
-        // Update path vertices from prototype setPath with STATE.move=(0.18,0.72), STATE.yaw=-1
-        const float STATE_move_x = 0.18f, STATE_move_y = 0.72f, STATE_yaw = -1.0f;
-        float dist = std::sqrt(STATE_move_x * STATE_move_x + STATE_move_y * STATE_move_y);
+    void drawRoute(const Mat4& baseModel, const Mat4& viewM, const Mat4& projM,
+                   bool visible, float moveX, float moveY, float yaw) {
+        if (!cfg.route || !visible) return;
+        // 与原型 setPath 一致：路径长度/弯曲/朝向跟随当前左摇杆与转向输入。
+        float dist = std::sqrt(moveX * moveX + moveY * moveY);
         for (int i = 0; i < 26; ++i) {
             float t = i / 25.0f;
-            float bend = STATE_yaw * 1.24f * t * t;
+            float bend = yaw * 1.24f * t * t;
             float z = -0.24f - t * (1.7f + dist * 3.1f);
             const float offs[4] = {-0.372f, -0.348f, 0.348f, 0.372f};
             for (int j = 0; j < 4; ++j) {
@@ -1846,7 +1855,7 @@ public:
         }
         glBindBuffer(GL_ARRAY_BUFFER, routeVbo);
         glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(routeVerts.size() * 4), routeVerts.data());
-        float routeAngle = -std::atan2(STATE_move_x, STATE_move_y);
+        float routeAngle = dist > 0.02f ? -std::atan2(moveX, moveY) : 0.0f;
         Mat4 routeModel = baseModel * Mat4::rotationY(routeAngle);
         Mat4 vp = projM * viewM;
         glUseProgram(routeProg);
@@ -1874,13 +1883,18 @@ public:
         bool frozen = (ss & 1) != 0;
         int motion = (ss >> 2) & 3;
         bool firstPerson = (ss & 16) != 0;
+        float driveXIn = controlDriveX.load(std::memory_order_relaxed);
+        float driveYIn = controlDriveY.load(std::memory_order_relaxed);
+        float yawIn = controlDriveYaw.load(std::memory_order_relaxed);
         int64_t t0 = nowNs();
         if (!frozen) {
+            // 与原型 cameraView.tick 一致：x=move.x*min(.46, maxSpeed), y=move.y*maxSpeed, yaw=-STATE.yaw*1.02
+            constexpr double kMaxSpeed = 0.8;
             Drive drive;
             drive.active = motion != 0;
-            drive.x = 0.18 * std::min(0.46, 0.8);
-            drive.y = 0.72 * 0.8;
-            drive.yaw = -(-1.0) * 1.02;
+            drive.x = driveXIn * std::min(0.46, kMaxSpeed);
+            drive.y = driveYIn * kMaxSpeed;
+            drive.yaw = -yawIn * 1.02;
             gait.advance(pose, dt, drive, false);
         }
         double gaitMs = (nowNs() - t0) / 1e6;
@@ -1978,8 +1992,9 @@ public:
         // background
         drawBackgroundT14(viewM, projM, camPos, look);
 
-        // route
-        if (cfg.route) drawRoute(base, viewM, projM);
+        // route：仅移动且左摇杆位移 >0.06 时显示，与原型一致
+        bool routeVisible = !frozen && motion != 0 && std::hypot(driveXIn, driveYIn) > 0.06f;
+        drawRoute(base, viewM, projM, routeVisible, driveXIn, driveYIn, yawIn);
 
         if (!firstPerson) {
             // body
@@ -2525,6 +2540,13 @@ Java_com_gamepad_controller_presentation_stage_NativeGlSceneHost_nativeSetSceneS
         JNIEnv*, jclass, jint state) {
     std::lock_guard<std::mutex> g(gMu);
     if (gRenderer) gRenderer->setSceneState((int)state);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_gamepad_controller_presentation_stage_NativeGlSceneHost_nativeSetControlDrive(
+        JNIEnv*, jclass, jfloat x, jfloat y, jfloat yaw) {
+    std::lock_guard<std::mutex> g(gMu);
+    if (gRenderer) gRenderer->setControlDrive((float)x, (float)y, (float)yaw);
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -114,6 +114,7 @@ import com.gamepad.controller.presentation.components.rp.RpPrimaryButton
 import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
 import com.gamepad.controller.presentation.stage.ControlRobotStage
 import com.gamepad.controller.presentation.stage.RobotStage
+import com.gamepad.controller.presentation.stage.StageDrive
 import com.gamepad.controller.presentation.stage.toStageSceneState
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
@@ -269,7 +270,19 @@ fun ControlWorkspaceRoute(
             stage = stage,
             sceneState = sceneState,
             metrics = metrics,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize(),
+            drive = {
+                if (wsUi.canDrive) {
+                    val sticks = viewModel.sticks
+                    StageDrive(
+                        x = sticks.leftX,
+                        y = -sticks.leftY,
+                        yaw = sticks.rightTrigger - sticks.leftTrigger
+                    )
+                } else {
+                    StageDrive.ZERO
+                }
+            }
         )
         // 顶部/底部渐变压暗，保证深色 HUD 可读。
         Box(
@@ -315,6 +328,8 @@ fun ControlWorkspaceRoute(
                 enabled = wsUi.canDrive,
                 onYaw = { viewModel.onYawStickTouch(it) },
                 onRelease = { viewModel.onYawStickRelease() },
+                leftTrigger = { viewModel.sticks.leftTrigger },
+                rightTrigger = { viewModel.sticks.rightTrigger },
                 onBlockedInteraction = { viewModel.onControlJoystickBlocked() },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

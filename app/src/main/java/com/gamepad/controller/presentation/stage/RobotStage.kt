@@ -160,6 +160,21 @@ data class StageView(
 }
 
 /**
+ * 控制页连续输入（与原型 STATE.move.x/y、STATE.yaw 同语义）：
+ * x 右为正，y 前为正，yaw 右转为正。由 ControlWorkspace 在输入变化时直接推给原生，
+ * 不经过 Compose 重组。
+ */
+data class StageDrive(
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val yaw: Float = 0f
+) {
+    companion object {
+        val ZERO = StageDrive()
+    }
+}
+
+/**
  * 状态快照/冻结钩子。冻结时控制页保持当前画面；异常状态由上层置位。
  * firstPerson 只影响控制场景相机（第三/第一视角）；HOME 场景忽略。
  */
@@ -247,6 +262,7 @@ interface GLSceneHost {
     fun setView(view: StageView, eventTimeNanos: Long = 0L)
     fun resetView()
     fun setSceneState(state: StageSceneState)
+    fun setControlDrive(x: Float, y: Float, yaw: Float) = Unit
     fun submitJointSnapshot(snapshot: JointSnapshot)
     fun requestVsyncTick()
     fun lifecycle(): StageLifecycle
@@ -270,6 +286,7 @@ interface RobotStage {
     fun attach(surface: Surface, assets: AssetManager, surfaceMaxDimension: Int = 0)
     fun detach()
     fun setSceneState(state: StageSceneState)
+    fun setControlDrive(x: Float, y: Float, yaw: Float) = Unit
     fun setView(view: StageView, eventTimeNanos: Long = 0L)
     fun requestReset()
     fun submitJointSnapshot(snapshot: JointSnapshot)

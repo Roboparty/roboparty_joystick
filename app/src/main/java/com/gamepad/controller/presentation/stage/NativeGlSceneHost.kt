@@ -58,6 +58,11 @@ class NativeGlSceneHost : GLSceneHost {
         runCatching { nativeSetSceneState(state.nativeCode()) }
     }
 
+    override fun setControlDrive(x: Float, y: Float, yaw: Float) {
+        if (!available) return
+        runCatching { nativeSetControlDrive(x, y, yaw) }
+    }
+
     override fun submitJointSnapshot(snapshot: JointSnapshot) {
         if (!available) return
         runCatching { nativeSubmitJoints(snapshot.offsets, snapshot.timestampNanos, snapshot.seq.toInt()) }
@@ -143,6 +148,7 @@ class NativeGlSceneHost : GLSceneHost {
     private external fun nativeHomeSetView(yaw: Double, pitch: Double, zoom: Double, pan: Double, eventTimeNanos: Long)
     private external fun nativeResetView()
     private external fun nativeSetSceneState(state: Int)
+    private external fun nativeSetControlDrive(x: Float, y: Float, yaw: Float)
     private external fun nativeSubmitJoints(offsets: FloatArray, timestampNanos: Long, seq: Int)
     private external fun nativeGetStatus(): Int
     private external fun nativeGetError(): String
