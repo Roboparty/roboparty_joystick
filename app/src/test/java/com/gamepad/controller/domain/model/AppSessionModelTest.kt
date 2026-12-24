@@ -62,7 +62,7 @@ class AppSessionModelTest {
         assertEquals(HomeCta("连接机器人", "搜索附近的设备", HomeCtaIcon.LINK, HomeCtaAction.OPEN_DISCOVER), ui.cta)
         assertEquals(listOf("连接方式", "操控方式"), ui.callouts.map { it.title })
         assertEquals(listOf("网络连接", "实体手柄"), ui.callouts.map { it.value })
-        assertEquals(listOf("快速上手", "查看配对灯", "常见问题"), ui.tools.map { it.label })
+        assertEquals(listOf("快速上手", "查看配对灯", "视角回正", "常见问题"), ui.tools.map { it.label })
         assertEquals(
             listOf("我的设备", "使用引导", "安全须知", "设置", "关于应用"),
             ui.features.map { it.label }
@@ -121,9 +121,9 @@ class AppSessionModelTest {
         assertNull(ui.alert)
         assertEquals(HomeCtaAction.OPEN_CONTROL, ui.cta.action)
         assertEquals("进入控制", ui.cta.label)
-        assertEquals(listOf("固件版本", "连接方式"), ui.callouts.map { it.title })
-        assertEquals(listOf("1.2.3", "WiFi 热点直连"), ui.callouts.map { it.value })
-        assertTrue(ui.callouts.none { it.id == HomeCalloutId.SPEED })
+        assertEquals(listOf("固件版本", "速度上限"), ui.callouts.map { it.title })
+        assertEquals(listOf("1.2.3", "0.8 m/s（未同步）"), ui.callouts.map { it.value })
+        assertEquals(HomeCalloutId.SPEED, ui.callouts.last().id)
         assertEquals("rp1-lab", ui.features.first().meta)
         assertEquals(
             listOf(DeviceDropdownKind.CURRENT, DeviceDropdownKind.SEARCH),
@@ -144,8 +144,9 @@ class AppSessionModelTest {
         assertEquals("192.168.50.1", ui.deviceTitle)
         assertEquals("192.168.50.1", ui.linkLabel)
         assertNull(ui.batteryLabel)
-        assertEquals(listOf(HomeCalloutId.ADDRESS), ui.callouts.map { it.id })
-        assertEquals("192.168.50.1:9000", ui.callouts.single().value)
+        assertEquals(listOf(HomeCalloutId.FIRMWARE, HomeCalloutId.SPEED), ui.callouts.map { it.id })
+        assertEquals("未上报", ui.callouts.first().value)
+        assertEquals("0.8 m/s（未同步）", ui.callouts.last().value)
         assertEquals(ControlLeaseUiPolicy.NO_LEASE_MESSAGE, ui.alert)
         assertEquals(RobotBodyState.ENABLED, ui.bodyState)
 
@@ -284,13 +285,65 @@ class AppSessionModelTest {
         assertEquals(HomeFocusKey.CALLOUT_A, state.focus)
         state = AppSessionReducer.reduce(
             state,
-            AppSessionEvent.MoveFocus(SessionDirection.DOWN),
+            AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
             disconnected
         )
         assertEquals(HomeFocusKey.CALLOUT_B, state.focus)
         state = AppSessionReducer.reduce(
             state,
+            AppSessionEvent.MoveFocus(SessionDirection.LEFT),
+            disconnected
+        )
+        assertEquals(HomeFocusKey.CALLOUT_A, state.focus)
+        state = AppSessionReducer.reduce(
+            state,
             AppSessionEvent.MoveFocus(SessionDirection.DOWN),
+            disconnected
+        )
+        assertEquals(HomeFocusKey.TOOL_QUICKSTART, state.focus)
+        // 底部快捷入口左右可移动到查看配对灯、视角回正与常见问题
+        state = AppSessionReducer.reduce(
+            state,
+            AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
+            disconnected
+        )
+        assertEquals(HomeFocusKey.TOOL_DETAIL, state.focus)
+        state = AppSessionReducer.reduce(
+            state,
+            AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
+            disconnected
+        )
+        assertEquals(HomeFocusKey.TOOL_CENTER, state.focus)
+        state = AppSessionReducer.reduce(
+            state,
+            AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
+            disconnected
+        )
+        assertEquals(HomeFocusKey.TOOL_FAQ, state.focus)
+        state = AppSessionReducer.reduce(
+            state,
+            AppSessionEvent.MoveFocus(SessionDirection.LEFT),
+            disconnected
+        )
+        assertEquals(HomeFocusKey.TOOL_CENTER, state.focus)
+        state = AppSessionReducer.reduce(
+            state,
+            AppSessionEvent.MoveFocus(SessionDirection.RIGHT),
+            disconnected
+        )
+        state = AppSessionReducer.reduce(
+            state,
+            AppSessionEvent.MoveFocus(SessionDirection.LEFT),
+            disconnected
+        )
+        state = AppSessionReducer.reduce(
+            state,
+            AppSessionEvent.MoveFocus(SessionDirection.LEFT),
+            disconnected
+        )
+        state = AppSessionReducer.reduce(
+            state,
+            AppSessionEvent.MoveFocus(SessionDirection.LEFT),
             disconnected
         )
         assertEquals(HomeFocusKey.TOOL_QUICKSTART, state.focus)
@@ -341,5 +394,43 @@ class AppSessionModelTest {
         )
         assertEquals(AppRoute.GUIDE, faq.route)
         assertEquals("常见问题", faq.guideTopic)
+
+        // 视角回正同时退出配对灯详情态
+        val centered = AppSessionReducer.reduce(
+            state,
+            AppSessionEvent.ToolClick(HomeToolId.CENTER),
+            detailHome
+        )
+        assertFalse(centered.detailMode)
+
+        // 速度上限标注进入设置运动页
+        val speedSettings = AppSessionReducer.reduce(
+            AppSessionState(),
+            AppSessionEvent.CalloutClick(HomeCalloutAction.OPEN_SETTINGS),
+            home(status = ConnectionStatus.CONNECTED)
+        )
+        assertEquals(AppRoute.SETTINGS, speedSettings.route)
+        assertEquals("motion", speedSettings.settingsTab)
+    }
+
+    @Test
+    fun settingsTabChangedUpdatesSessionTab() {
+        val state = AppSessionState(
+            route = AppRoute.SETTINGS,
+            focus = HomeFocusKey.NAV_SETTINGS,
+            settingsTab = "motion"
+        )
+        val about = AppSessionReducer.reduce(
+            state,
+            AppSessionEvent.SettingsTabChanged("about"),
+            home()
+        )
+        assertEquals("about", about.settingsTab)
+        val controller = AppSessionReducer.reduce(
+            about,
+            AppSessionEvent.SettingsTabChanged("controller"),
+            home()
+        )
+        assertEquals("controller", controller.settingsTab)
     }
 }

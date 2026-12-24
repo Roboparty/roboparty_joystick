@@ -23,8 +23,9 @@ class GuideNavigationModelTest {
 
     private fun dispatch(
         state: AppSessionState,
-        event: AppSessionEvent
-    ): AppSessionState = AppSessionReducer.reduce(state, event, home())
+        event: AppSessionEvent,
+        twoColumns: Boolean = true
+    ): AppSessionState = AppSessionReducer.reduce(state, event, home(), guideTwoColumns = twoColumns)
 
     @Test
     fun directoryHasFourGroupsAndAllEightTopicsWithNonEmptyContent() {
@@ -94,7 +95,7 @@ class GuideNavigationModelTest {
         assertEquals(AppRoute.GUIDE, state.route)
         assertEquals("安全须知", state.guideTopic)
         assertEquals(GuideReturnTarget.HOME, state.guideReturnTo)
-        assertEquals(GuideCatalog.backFocusKey, state.guideFocus)
+        assertNull(state.guideFocus)
 
         state = dispatch(state, AppSessionEvent.Back)
         assertEquals(AppRoute.GUIDE, state.route)
@@ -115,7 +116,7 @@ class GuideNavigationModelTest {
             assertEquals(AppRoute.GUIDE, state.route)
             assertEquals(GuideReturnTarget.HOME_SHORTCUT, state.guideReturnTo)
             assertNotNull(GuideCatalog.resolve(state.guideTopic))
-            assertEquals(GuideCatalog.backFocusKey, state.guideFocus)
+            assertNull(state.guideFocus)
             state = dispatch(state, AppSessionEvent.Back)
             assertEquals(AppRoute.HOME, state.route)
             assertNull(state.guideTopic)
@@ -169,27 +170,85 @@ class GuideNavigationModelTest {
         assertEquals(AppRoute.GUIDE, state.route)
         assertEquals(first, state.guideTopic)
         assertEquals(GuideReturnTarget.HOME, state.guideReturnTo)
-        assertEquals(GuideCatalog.backFocusKey, state.guideFocus)
+        assertNull(state.guideFocus)
 
-        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.DOWN))
+        // 阅读页：向上聚焦返回按钮，再按 A 返回目录
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.UP))
         assertEquals(GuideCatalog.backFocusKey, state.guideFocus)
         state = dispatch(state, AppSessionEvent.Confirm)
         assertEquals(AppRoute.GUIDE, state.route)
         assertNull(state.guideTopic)
+
+        // 阅读页：向下从返回按钮回到内容（不默认显示返回焦点）
+        val topicState = dispatch(
+            AppSessionState(),
+            AppSessionEvent.GuideTopicClick(GuideTopic.QUICKSTART)
+        ).let { dispatch(it, AppSessionEvent.OpenGuide(GuideTopic.QUICKSTART, GuideReturnTarget.HOME)) }
+        var reading = dispatch(
+            AppSessionState(),
+            AppSessionEvent.FeatureClick(HomeFeatureId.GUIDE)
+        ).let { dispatch(it, AppSessionEvent.GuideTopicClick(GuideTopic.QUICKSTART)) }
+        reading = dispatch(reading, AppSessionEvent.MoveFocus(SessionDirection.UP))
+        assertEquals(GuideCatalog.backFocusKey, reading.guideFocus)
+        reading = dispatch(reading, AppSessionEvent.MoveFocus(SessionDirection.DOWN))
+        assertNull(reading.guideFocus)
+        assertTrue(topicState.route == AppRoute.GUIDE)
     }
 
     @Test
-    fun directoryFocusIncludesBackAndCyclesCards() {
+    fun directoryFocusSwitchesColumnsJumpsScrollOrderAndReachesBackAndLeftNav() {
         var state = dispatch(AppSessionState(), AppSessionEvent.FeatureClick(HomeFeatureId.GUIDE))
-        val count = GuideCatalog.focusOrder.size + 1
-        val seen = mutableSetOf<String>()
-        repeat(count) {
-            seen += state.guideFocus.orEmpty()
-            state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.RIGHT))
-        }
-        assertEquals(count, seen.size)
-        assertTrue(GuideCatalog.backFocusKey in seen)
-        assertTrue(GuideCatalog.focusOrder.all { it in seen })
+        assertEquals(GuideTopic.QUICKSTART.storageKey, state.guideFocus)
+
+        // 平板两列：右切换到右列（同索引），左右可在两列间来回
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.RIGHT))
+        assertEquals(GuideTopic.HANDHELD.storageKey, state.guideFocus)
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.DOWN))
+        assertEquals(GuideTopic.JOYSTICK.storageKey, state.guideFocus)
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT))
+        assertEquals(GuideTopic.CONNECT.storageKey, state.guideFocus)
+
+        // 列内向下到底，再向上回到返回按钮，再向左进入左侧导航
+        repeat(4) { state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.DOWN)) }
+        assertEquals(GuideTopic.SHUTDOWN.storageKey, state.guideFocus)
+        repeat(6) { state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.UP)) }
+        assertEquals(GuideCatalog.backFocusKey, state.guideFocus)
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT))
+        assertTrue(state.subpageNavFocused)
+        assertEquals(HomeFocusKey.NAV_GUIDE, state.focus)
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.RIGHT))
+        assertFalse(state.subpageNavFocused)
+        assertEquals(GuideCatalog.backFocusKey, state.guideFocus)
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.DOWN))
+        assertEquals(GuideTopic.QUICKSTART.storageKey, state.guideFocus)
+    }
+
+    @Test
+    fun handheldSingleColumnKeepsLeftRightForColumnExitInsteadOfHiddenColumn() {
+        var state = dispatch(AppSessionState(), AppSessionEvent.FeatureClick(HomeFeatureId.GUIDE))
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.RIGHT), twoColumns = false)
+        assertEquals(GuideTopic.QUICKSTART.storageKey, state.guideFocus)
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.DOWN), twoColumns = false)
+        assertEquals(GuideTopic.CONNECT.storageKey, state.guideFocus)
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT), twoColumns = false)
+        assertTrue(state.subpageNavFocused)
+    }
+
+    @Test
+    fun myDevicesCanFocusBackAndLeftNav() {
+        var state = dispatch(AppSessionState(), AppSessionEvent.FeatureClick(HomeFeatureId.DEVICES))
+        assertEquals(AppRoute.MY_DEVICES, state.route)
+        assertEquals(HomeFocusKey.NAV_DEVICES, state.focus)
+        assertFalse(state.subpageNavFocused)
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT))
+        assertTrue(state.backFocused)
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.LEFT))
+        assertTrue(state.subpageNavFocused)
+        state = dispatch(state, AppSessionEvent.MoveFocus(SessionDirection.RIGHT))
+        assertFalse(state.subpageNavFocused)
+        assertTrue(state.backFocused)
+        state = dispatch(state, AppSessionEvent.Confirm)
+        assertEquals(AppRoute.HOME, state.route)
     }
 
     @Test

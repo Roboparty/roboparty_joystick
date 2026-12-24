@@ -76,6 +76,28 @@ object GuideCatalog {
 
     val directoryTopics: List<GuideTopic> = directoryGroups.flatMap { it.topics }
 
+    /**
+     * 目录列划分：平板两列时左列为「开始使用 + 安全与收尾」，右列为「操控 + 帮助」，
+     * 与 GuidePage 的 chunked(2) 两列分组布局一致；掌机单列时全部主题一列。
+     */
+    val twoColumnTopics: List<List<GuideTopic>> = listOf(
+        listOf(
+            GuideTopic.QUICKSTART,
+            GuideTopic.CONNECT,
+            GuideTopic.STARTUP,
+            GuideTopic.SAFETY,
+            GuideTopic.SHUTDOWN
+        ),
+        listOf(
+            GuideTopic.HANDHELD,
+            GuideTopic.JOYSTICK,
+            GuideTopic.FAQ
+        )
+    )
+
+    fun focusColumns(twoColumns: Boolean): List<List<GuideTopic>> =
+        if (twoColumns) twoColumnTopics else listOf(directoryTopics)
+
     val focusOrder: List<String> = directoryTopics.map { it.storageKey }
     val backFocusKey: String = "back"
 

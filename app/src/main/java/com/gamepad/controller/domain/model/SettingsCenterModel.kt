@@ -109,22 +109,14 @@ object SettingsCenterPolicy {
     const val ABOUT_APP_NAME = "RP1-App"
     const val ABOUT_APPLICABLE_MODEL = "RP1.3 系列人形机器人"
 
-    fun visibleGroups(terminal: TerminalType): List<SettingsGroup> =
-        if (supportsHaptics(terminal)) {
-            listOf(SettingsGroup.MOTION, SettingsGroup.CONTROLLER, SettingsGroup.ABOUT)
-        } else {
-            listOf(SettingsGroup.MOTION, SettingsGroup.ABOUT)
-        }
+    /** 设置中心始终显示三组；平板也可外接手柄，不再按终端类型隐藏手柄设置。 */
+    fun visibleGroups(@Suppress("UNUSED_PARAMETER") terminal: TerminalType): List<SettingsGroup> =
+        listOf(SettingsGroup.MOTION, SettingsGroup.CONTROLLER, SettingsGroup.ABOUT)
 
-    fun supportsHaptics(terminal: TerminalType): Boolean =
-        terminal == TerminalType.HANDHELD
+    fun supportsHaptics(@Suppress("UNUSED_PARAMETER") terminal: TerminalType): Boolean = true
 
-    fun enforceTerminal(group: SettingsGroup, terminal: TerminalType): SettingsGroup =
-        if (!supportsHaptics(terminal) && group == SettingsGroup.CONTROLLER) {
-            SettingsGroup.MOTION
-        } else {
-            group
-        }
+    fun enforceTerminal(group: SettingsGroup, @Suppress("UNUSED_PARAMETER") terminal: TerminalType): SettingsGroup =
+        group
 
     fun resolveInitialGroup(tab: String?, terminal: TerminalType): SettingsGroup =
         enforceTerminal(SettingsGroup.fromKey(tab) ?: SettingsGroup.MOTION, terminal)

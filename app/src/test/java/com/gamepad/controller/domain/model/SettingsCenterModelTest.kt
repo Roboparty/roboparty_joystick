@@ -31,27 +31,25 @@ class SettingsCenterModelTest {
         transition.effects.filterIsInstance<SettingsCenterEffect.Toast>().lastOrNull()?.message
 
     @Test
-    fun `handheld shows three groups and tablet hides controller and forces motion`() {
-        assertEquals(
-            listOf(SettingsGroup.MOTION, SettingsGroup.CONTROLLER, SettingsGroup.ABOUT),
-            SettingsCenterPolicy.visibleGroups(TerminalType.HANDHELD)
-        )
-        assertEquals(
-            listOf(SettingsGroup.MOTION, SettingsGroup.ABOUT),
-            SettingsCenterPolicy.visibleGroups(TerminalType.TABLET)
-        )
-        assertTrue(SettingsCenterPolicy.supportsHaptics(TerminalType.HANDHELD))
-        assertFalse(SettingsCenterPolicy.supportsHaptics(TerminalType.TABLET))
+    fun `all screen sizes show three groups including controller`() {
+        for (terminal in TerminalType.entries) {
+            assertEquals(
+                listOf(SettingsGroup.MOTION, SettingsGroup.CONTROLLER, SettingsGroup.ABOUT),
+                SettingsCenterPolicy.visibleGroups(terminal)
+            )
+            assertTrue(SettingsCenterPolicy.supportsHaptics(terminal))
+            assertEquals(1, SettingsCenterPolicy.groupIndex(SettingsGroup.CONTROLLER, terminal))
+            assertEquals(2, SettingsCenterPolicy.groupIndex(SettingsGroup.ABOUT, terminal))
+        }
 
         val tabletInitial = SettingsCenterPolicy.initialState("controller", TerminalType.TABLET)
-        assertEquals(SettingsGroup.MOTION, tabletInitial.group)
+        assertEquals(SettingsGroup.CONTROLLER, tabletInitial.group)
 
         val handheldController = SettingsCenterPolicy.initialState("controller", TerminalType.HANDHELD)
         assertEquals(SettingsGroup.CONTROLLER, handheldController.group)
 
-        val forced = reduce(handheldController, SettingsCenterEvent.SelectGroup(SettingsGroup.CONTROLLER), TerminalType.TABLET)
-        assertEquals(SettingsGroup.MOTION, forced.state.group)
-        assertEquals(0, SettingsCenterPolicy.groupIndex(SettingsGroup.CONTROLLER, TerminalType.TABLET))
+        val kept = reduce(handheldController, SettingsCenterEvent.SelectGroup(SettingsGroup.CONTROLLER), TerminalType.TABLET)
+        assertEquals(SettingsGroup.CONTROLLER, kept.state.group)
     }
 
     @Test
@@ -65,7 +63,7 @@ class SettingsCenterModelTest {
             SettingsCenterPolicy.resolveInitialGroup("about", TerminalType.TABLET)
         )
         assertEquals(2, SettingsCenterPolicy.groupIndex(SettingsGroup.ABOUT, TerminalType.HANDHELD))
-        assertEquals(1, SettingsCenterPolicy.groupIndex(SettingsGroup.ABOUT, TerminalType.TABLET))
+        assertEquals(2, SettingsCenterPolicy.groupIndex(SettingsGroup.ABOUT, TerminalType.TABLET))
         assertEquals(
             SettingsGroup.MOTION,
             SettingsCenterPolicy.resolveInitialGroup("unknown-tab", TerminalType.HANDHELD)
@@ -86,15 +84,17 @@ class SettingsCenterModelTest {
 
         var tablet = SettingsCenterPolicy.initialState(null, TerminalType.TABLET)
         tablet = reduce(tablet, SettingsCenterEvent.MoveGroup(1), TerminalType.TABLET).state
-        assertEquals(SettingsGroup.ABOUT, tablet.group)
+        assertEquals(SettingsGroup.CONTROLLER, tablet.group)
         tablet = reduce(tablet, SettingsCenterEvent.SelectGroupIndex(9), TerminalType.TABLET).state
+        assertEquals(SettingsGroup.CONTROLLER, tablet.group)
+        tablet = reduce(tablet, SettingsCenterEvent.SelectGroupIndex(2), TerminalType.TABLET).state
         assertEquals(SettingsGroup.ABOUT, tablet.group)
 
         val changed = reduce(
             SettingsCenterState(group = SettingsGroup.CONTROLLER),
             SettingsCenterEvent.TerminalChanged(TerminalType.TABLET)
         )
-        assertEquals(SettingsGroup.MOTION, changed.state.group)
+        assertEquals(SettingsGroup.CONTROLLER, changed.state.group)
     }
 
     @Test
