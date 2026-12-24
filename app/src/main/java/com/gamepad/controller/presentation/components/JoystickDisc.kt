@@ -7,7 +7,6 @@ import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import com.gamepad.controller.data.service.StickLatencyProbe
 import com.gamepad.controller.domain.model.StickMath
@@ -16,10 +15,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.unit.dp
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.min
@@ -27,19 +26,11 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 摇杆可视化圆盘 — 左下角 200px
+ * 摇杆可视化圆盘 — 按 RP UX/UI HTML 原型的玻璃底盘/虚线环/方向箭头/内芯旋钮重绘。
  *
  * 双向交互：
  * - 实时反映手柄摇杆位置（stickX, stickY）
  * - 触屏拖拽圆盘可发送摇杆控制（onMove / onRelease）
- *
- * @param stickX 左摇杆 X 轴（-1=左, 1=右）；用 lambda 是为了在绘制阶段才读值，
- *               值变化只触发重绘，不触发重组
- * @param stickY 左摇杆 Y 轴（-1=上, 1=下）
- * @param onMove 触屏拖拽回调 (x, y) 范围 -1~1
- * @param onRelease 触屏释放回调
- * @param enabled 为 false 时变灰且不产生输入（手柄占用了控制权）
- * @param onBlockedInteraction 变灰期间被触摸：用来重新弹「手柄已插上」提示
  */
 @Composable
 fun JoystickDisc(
@@ -51,165 +42,250 @@ fun JoystickDisc(
     label: String = "",
     enabled: Boolean = true,
     onBlockedInteraction: () -> Unit = {},
-    darkTheme: Boolean = false
+    @Suppress("UNUSED_PARAMETER") darkTheme: Boolean = false
 ) {
-    val activeColor = if (darkTheme) Color(0xFF60A5FA) else Color(0xFF2D7FF9)
-    val trackColor = if (darkTheme) Color.White.copy(alpha = 0.14f) else Color(0xFFE2E8F0)
-    val knobColor = if (darkTheme) Color(0xFF394865) else Color.White
-    val tickColor = if (darkTheme) Color.White.copy(alpha = 0.24f) else Color(0xFFB0B8C4)
-    val wellColor = if (darkTheme) Color(0xFF141C2B) else Color.White
+    val activeColor = Color(0xFF3B82F6)
+    val arrowIdle = Color(0xFF7A889E)
+    val arrowActive = Color(0xFF60A5FA)
+    val brandActive = Color(0xFF3567F6)
 
     Canvas(
         modifier = modifier
-            .alpha(if (enabled) 1f else 0.35f)
+            .alpha(if (enabled) 1f else 0.42f)
             .pointerInput(enabled) {
                 if (!enabled) {
                     detectTapGestures(onPress = { onBlockedInteraction() })
                     return@pointerInput
                 }
-                val radius = min(size.width, size.height) / 2f * 0.85f
-                val knobRadius = radius * 0.35f
-                val maxDist = radius - knobRadius
+                val half = min(size.width, size.height) / 2f
+                val travel = half * 0.55f
                 val cx = size.width / 2f
                 val cy = size.height / 2f
 
+                fun emit(x: Float, y: Float) {
+                    val dx = x - cx
+                    val dy = y - cy
+                    val dist = sqrt(dx * dx + dy * dy)
+                    val clampedDist = min(dist, travel)
+                    val angle = atan2(dy, dx)
+                    onMove(
+                        cos(angle) * clampedDist / travel,
+                        sin(angle) * clampedDist / travel
+                    )
+                }
+
                 detectDragGestures(
-                    onDragStart = { offset ->
-                        val dx = offset.x - cx
-                        val dy = offset.y - cy
-                        val dist = sqrt(dx * dx + dy * dy)
-                        if (dist <= radius) {
-                            val clampedDist = min(dist, maxDist)
-                            val angle = atan2(dy, dx)
-                            val nx = (cos(angle) * clampedDist / maxDist)
-                            val ny = (sin(angle) * clampedDist / maxDist)
-                            onMove(nx, ny)
-                        }
-                    },
+                    onDragStart = { offset -> emit(offset.x, offset.y) },
                     onDrag = { change, _ ->
                         change.consume()
-                        val dx = change.position.x - cx
-                        val dy = change.position.y - cy
-                        val dist = sqrt(dx * dx + dy * dy)
-                        val clampedDist = min(dist, maxDist)
-                        val angle = atan2(dy, dx)
-                        val nx = (cos(angle) * clampedDist / maxDist)
-                        val ny = (sin(angle) * clampedDist / maxDist)
-                        onMove(nx, ny)
+                        emit(change.position.x, change.position.y)
                     },
                     onDragEnd = { onRelease() },
                     onDragCancel = { onRelease() }
                 )
             }
     ) {
+        val half = min(size.width, size.height) / 2f
+        val unit = half / 160f
         val cx = size.width / 2f
         val cy = size.height / 2f
-        val radius = min(cx, cy) * 0.85f
-        val knobRadius = radius * 0.35f
-        val strokeW = 2.5.dp.toPx()
+        val wellR = 154f * unit
+        val travel = 88f * unit
+        val knobR = 60f * unit
 
-        // ---- 外圈轨道 ----
+        // 底盘：径向渐变 + 外描边
         drawCircle(
-            color = trackColor,
-            radius = radius,
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF1A2233), Color(0xFF0E131D)),
+                center = Offset(cx, cy - 24f * unit),
+                radius = wellR * 1.25f
+            ),
+            radius = wellR,
+            center = Offset(cx, cy)
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.09f),
+            radius = wellR,
             center = Offset(cx, cy),
-            style = Stroke(width = strokeW)
+            style = Stroke(width = 1.5f * unit)
         )
 
-        // ---- 刻度点（12 个） ----
-        for (i in 0 until 12) {
-            val angle = Math.toRadians((i * 30.0))
-            val tickX = cx + cos(angle).toFloat() * radius
-            val tickY = cy + sin(angle).toFloat() * radius
-            drawCircle(
-                color = tickColor,
-                radius = 2.dp.toPx(),
-                center = Offset(tickX, tickY)
+        // 虚线内环 + 内圈
+        drawCircle(
+            color = Color.White.copy(alpha = 0.06f),
+            radius = 144f * unit,
+            center = Offset(cx, cy),
+            style = Stroke(
+                width = 1.5f * unit,
+                pathEffect = PathEffect.dashPathEffect(
+                    floatArrayOf(1.5f * unit, 11.06f * unit)
+                )
             )
-        }
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.05f),
+            radius = 110f * unit,
+            center = Offset(cx, cy),
+            style = Stroke(width = 1f * unit)
+        )
 
-        // ---- 十字准线 ----
-        val crossLen = radius * 0.15f
-        drawLine(trackColor, Offset(cx - crossLen, cy), Offset(cx + crossLen, cy), 1.dp.toPx())
-        drawLine(trackColor, Offset(cx, cy - crossLen), Offset(cx, cy + crossLen), 1.dp.toPx())
+        // 中心十字准星
+        val crossColor = Color.White.copy(alpha = 0.09f)
+        drawLine(
+            crossColor,
+            Offset(cx - 12f * unit, cy),
+            Offset(cx + 12f * unit, cy),
+            strokeWidth = 1.2f * unit,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            crossColor,
+            Offset(cx, cy - 12f * unit),
+            Offset(cx, cy + 12f * unit),
+            strokeWidth = 1.2f * unit,
+            cap = StrokeCap.Round
+        )
 
-        // ---- 底盘/毛玻璃效果层 ----
-        if (darkTheme) {
-            drawCircle(color = wellColor, radius = radius - strokeW / 2f, center = Offset(cx, cy))
-        } else {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.6f),
-                        Color.White.copy(alpha = 0.35f),
-                        Color.White.copy(alpha = 0.15f),
-                        Color.Transparent
-                    ),
-                    center = Offset(cx, cy),
-                    radius = radius
-                ),
-                radius = radius - strokeW / 2f,
-                center = Offset(cx, cy)
-            )
-        }
-
-        // ---- 滑块 ----
-        val maxDist = radius - knobRadius
         val (clampedX, clampedY) = StickMath.clampToUnitCircle(
             stickX().coerceIn(-1f, 1f),
             stickY().coerceIn(-1f, 1f)
         )
-        val knobCx = cx + clampedX * maxDist
-        val knobCy = cy + clampedY * maxDist
+        val magnitude = min(1f, sqrt(clampedX * clampedX + clampedY * clampedY))
+        val active = magnitude > 0.06f
+
+        // 上下左右方向箭头（激活方向高亮）
+        fun chevron(points: List<Offset>, highlighted: Boolean) {
+            val color = if (highlighted) arrowActive else arrowIdle
+            for (i in 0 until points.lastIndex) {
+                drawLine(
+                    color = color,
+                    start = points[i],
+                    end = points[i + 1],
+                    strokeWidth = 2.5f * unit,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+        chevron(
+            listOf(
+                Offset(cx - 12f * unit, cy - 116f * unit),
+                Offset(cx, cy - 128f * unit),
+                Offset(cx + 12f * unit, cy - 116f * unit)
+            ),
+            clampedY < -0.18f
+        )
+        chevron(
+            listOf(
+                Offset(cx - 12f * unit, cy + 116f * unit),
+                Offset(cx, cy + 128f * unit),
+                Offset(cx + 12f * unit, cy + 116f * unit)
+            ),
+            clampedY > 0.18f
+        )
+        chevron(
+            listOf(
+                Offset(cx - 116f * unit, cy - 12f * unit),
+                Offset(cx - 128f * unit, cy),
+                Offset(cx - 116f * unit, cy + 12f * unit)
+            ),
+            clampedX < -0.18f
+        )
+        chevron(
+            listOf(
+                Offset(cx + 116f * unit, cy - 12f * unit),
+                Offset(cx + 128f * unit, cy),
+                Offset(cx + 116f * unit, cy + 12f * unit)
+            ),
+            clampedX > 0.18f
+        )
+
+        val knobCx = cx + clampedX * travel
+        val knobCy = cy + clampedY * travel
 
         StickLatencyProbe.onDraw(label, clampedX, clampedY)?.let { Log.d("StickLatency", it) }
 
-        // 滑块阴影
-        drawCircle(
-            color = Color.Black.copy(alpha = if (darkTheme) 0.45f else 0.1f),
-            radius = knobRadius + 3.dp.toPx(),
-            center = Offset(knobCx, knobCy)
-        )
-
-        // 滑块本体
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = if (darkTheme) {
-                    listOf(Color(0xFF394865), Color(0xFF202B3F))
-                } else {
-                    listOf(knobColor, Color(0xFFF0F0F0))
-                },
-                center = Offset(knobCx, knobCy - knobRadius * 0.25f),
-                radius = knobRadius
-            ),
-            radius = knobRadius,
-            center = Offset(knobCx, knobCy)
-        )
-
-        // 滑块边框
-        drawCircle(
-            color = activeColor.copy(alpha = 0.4f),
-            radius = knobRadius,
-            center = Offset(knobCx, knobCy),
-            style = Stroke(width = 2.dp.toPx())
-        )
-
-        // 滑块中心蓝点
-        drawCircle(
-            color = activeColor,
-            radius = 4.dp.toPx(),
-            center = Offset(knobCx, knobCy)
-        )
-
-        // ---- 连接线 ----
-        if (clampedX != 0f || clampedY != 0f) {
+        // 激活弧 + 中心连线
+        if (active) {
+            val deg = Math.toDegrees(
+                atan2((clampedX * travel).toDouble(), (clampedY * travel).toDouble())
+            ).toFloat()
+            // HTML 角度以正上方为 0，顺时针为正；Compose drawArc 以正右方为 0，顺时针为正。
+            val screenDeg = deg - 90f
+            val spread = 18f + magnitude * 28f
+            drawArc(
+                color = activeColor.copy(alpha = 0.35f + magnitude * 0.65f),
+                startAngle = screenDeg - spread,
+                sweepAngle = spread * 2f,
+                useCenter = false,
+                topLeft = Offset(cx - 144f * unit, cy - 144f * unit),
+                size = androidx.compose.ui.geometry.Size(288f * unit, 288f * unit),
+                style = Stroke(width = 4f * unit, cap = StrokeCap.Round)
+            )
             drawLine(
-                color = activeColor.copy(alpha = 0.3f),
+                color = activeColor.copy(alpha = 0.25f + magnitude * 0.5f),
                 start = Offset(cx, cy),
                 end = Offset(knobCx, knobCy),
-                strokeWidth = 1.5.dp.toPx(),
+                strokeWidth = 3f * unit,
                 cap = StrokeCap.Round
             )
         }
+
+        // 旋钮投影
+        drawCircle(
+            color = Color.Black.copy(alpha = 0.46f),
+            radius = knobR,
+            center = Offset(knobCx, knobCy + 10f * unit)
+        )
+
+        // 旋钮本体：常态径向渐变，激活态品牌蓝
+        if (active) {
+            drawCircle(
+                color = brandActive,
+                radius = knobR,
+                center = Offset(knobCx, knobCy)
+            )
+        } else {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF394865),
+                        Color(0xFF202B3F),
+                        Color(0xFF151D2B)
+                    ),
+                    center = Offset(knobCx, knobCy - knobR * 0.24f),
+                    radius = knobR * 1.15f
+                ),
+                radius = knobR,
+                center = Offset(knobCx, knobCy)
+            )
+        }
+        drawCircle(
+            color = if (active) {
+                Color(0xFF6F93F9).copy(alpha = 0.92f)
+            } else {
+                Color.White.copy(alpha = 0.16f)
+            },
+            radius = knobR,
+            center = Offset(knobCx, knobCy),
+            style = Stroke(width = 1.5f * unit)
+        )
+
+        // 内芯
+        val coreR = 28f * unit
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x14FFFFFF), Color(0x33000000)),
+                center = Offset(knobCx, knobCy - coreR * 0.3f),
+                radius = coreR * 1.2f
+            ),
+            radius = coreR,
+            center = Offset(knobCx, knobCy)
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.10f),
+            radius = coreR,
+            center = Offset(knobCx, knobCy),
+            style = Stroke(width = 1.5f * unit)
+        )
     }
 }

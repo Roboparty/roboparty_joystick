@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
@@ -259,6 +261,7 @@ fun ControlWorkspaceRoute(
         ).coerceAtLeast(116f).dp
         val horizontalPad = (metrics.contentPaddingDp * 1.4f).dp
         val bottomPad = (metrics.contentPaddingDp * 1.5f).dp
+        val joystickPad = (maxHeight.value * 0.18f).dp
         val alertMaxWidth = maxWidth * 0.6f
 
         // ---- 3D 控制舞台（全屏背景） ----
@@ -291,7 +294,7 @@ fun ControlWorkspaceRoute(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = horizontalPad, bottom = bottomPad),
+                    .padding(start = horizontalPad, bottom = joystickPad),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 JoystickDisc(
@@ -307,32 +310,20 @@ fun ControlWorkspaceRoute(
                 )
             }
 
-            // 右侧转向控件：掌机 LT/RT 按住按钮 / 平板水平虚拟转向摇杆
-            Box(
+            // 右侧转向控件：平板/掌机统一为扁平方形触控区（连续转向量）
+            SteerPad(
+                enabled = wsUi.canDrive,
+                onYaw = { viewModel.onYawStickTouch(it) },
+                onRelease = { viewModel.onYawStickRelease() },
+                onBlockedInteraction = { viewModel.onControlJoystickBlocked() },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = horizontalPad, bottom = bottomPad)
-            ) {
-                if (handheld) {
-                    HandheldTurnPad(
-                        enabled = wsUi.canDrive,
-                        metrics = metrics,
-                        stickSize = stickSize,
-                        onLeftChange = { viewModel.onTurnLeftTouch(it) },
-                        onRightChange = { viewModel.onTurnRightTouch(it) }
-                    )
-                } else {
-                    HorizontalYawStick(
-                        enabled = wsUi.canDrive,
-                        widthDp = (stickSize.value * 1.25f).dp,
-                        heightDp = (stickSize.value * 0.50f).dp,
-                        onYaw = { viewModel.onYawStickTouch(it) },
-                        onRelease = { viewModel.onYawStickRelease() }
-                    )
-                }
-            }
+                    .padding(end = horizontalPad, bottom = joystickPad)
+                    .width(stickSize)
+                    .height((stickSize.value * 0.5f).dp)
+            )
 
-            // 顶部中央模式/策略显示 + 全局告警：同一纵向流式布局，避免互相遮挡。
+            // 顶部中央全局告警（模式条已按 HTML 移到底部居中）。
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.42f).dp),
@@ -341,19 +332,6 @@ fun ControlWorkspaceRoute(
                     .padding(top = (metrics.contentPaddingDp * 0.7f).dp)
                     .zIndex(12f)
             ) {
-                if (handheld) {
-                    HandheldModeBar(
-                        mode = wsUi.mode,
-                        metrics = metrics,
-                        onOptionClick = viewModel::onControlWorkspaceModeClick
-                    )
-                } else {
-                    TabletModeMenu(
-                        mode = wsUi.mode,
-                        metrics = metrics,
-                        onOptionClick = viewModel::onControlWorkspaceModeClick
-                    )
-                }
                 val statusAlert = globalStatus.alert
                 val alertText = statusAlert?.text ?: wsUi.alert
                 if (alertText != null) {
@@ -374,6 +352,17 @@ fun ControlWorkspaceRoute(
                     )
                 }
             }
+
+            // 底部居中运动模式条（平板/掌机统一展开；掌机显示 X/Y 键帽）。
+            ModeBar(
+                mode = wsUi.mode,
+                metrics = metrics,
+                onOptionClick = viewModel::onControlWorkspaceModeClick,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bottomPad)
+                    .zIndex(11f)
+            )
 
             // 右上角状态示意与运动标签
             ViewStatus(
@@ -400,7 +389,7 @@ fun ControlWorkspaceRoute(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = (bottomPad.value + metrics.buttonHeightDp * 0.92f + 8f).dp)
+                        .padding(bottom = (bottomPad.value + metrics.buttonHeightDp * 1.25f + 8f).dp)
                         .clip(RoundedCornerShape(50))
                         .background(RpColors.Canvas.copy(alpha = 0.72f))
                         .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -423,7 +412,6 @@ fun ControlWorkspaceRoute(
             metrics = metrics,
             opHeight = opHeight,
             onBackHome = viewModel::onControlWorkspaceReturnHome,
-            onViewSelect = viewModel::onControlWorkspaceToggleView,
             onStepClick = viewModel::onControlWorkspaceStateClick,
             onStop = viewModel::onControlWorkspaceStopMotion,
             modifier = Modifier
@@ -509,19 +497,6 @@ fun ControlWorkspaceRoute(
             )
         }
 
-        // ---- 正常/结束控制入口（底部中央，不遮挡左右操控控件） ----
-        if (!stopMaskVisible && !safetyNotice.visible && dialog == null && pending == null) {
-            EndControlEntryButton(
-                enabled = connected && confirmState.inSession,
-                metrics = metrics,
-                onClick = viewModel::onControlWorkspaceEndControl,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = bottomPad)
-                    .zIndex(8f)
-            )
-        }
-
         // ---- 结束控制：吊绳确认弹窗（位于停止按钮下方；停止按钮仍可点） ----
         if (endControl.awaitingHoistConfirm && !safetyNotice.visible && dialog == null) {
             EndControlHoistOverlay(
@@ -584,57 +559,43 @@ private fun ControlTopBar(
     metrics: RpLayoutMetrics,
     opHeight: androidx.compose.ui.unit.Dp,
     onBackHome: () -> Unit,
-    onViewSelect: (ControlCameraView) -> Unit,
     onStepClick: (ControlStep) -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val controlsHeight = (opHeight.value * 0.46f).dp
+    val controlsHeight = (opHeight.value * 0.50f).dp
     val clickableOp = dialog == null && pending == null && !safetyVisible
     Row(
         modifier = modifier
             .height(opHeight)
-            .background(RpColors.Sidebar.copy(alpha = 0.90f))
-            .padding(horizontal = (metrics.contentPaddingDp * 0.85f).dp, vertical = 5.dp),
+            .padding(horizontal = (metrics.contentPaddingDp * 2f).dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight(),
-            verticalArrangement = Arrangement.Center
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy((metrics.baseSp * 0.7f).dp)
         ) {
+            BackHomeButton(
+                enabled = wsUi.canReturnHome && clickableOp,
+                metrics = metrics,
+                heightDp = controlsHeight,
+                onClick = onBackHome
+            )
             ControlStatusBar(
                 wsUi = wsUi,
                 home = home,
                 globalStatus = globalStatus,
                 metrics = metrics,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.weight(1f)
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.35f).dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                BackHomeButton(
-                    enabled = wsUi.canReturnHome && clickableOp,
-                    metrics = metrics,
-                    heightDp = controlsHeight,
-                    onClick = onBackHome
-                )
-                ViewSwitch(
-                    selected = wsUi.input.view,
-                    enabled = wsUi.viewSwitchEnabled && clickableOp,
-                    metrics = metrics,
-                    heightDp = controlsHeight,
-                    onSelect = onViewSelect
-                )
-            }
         }
 
         Box(
             modifier = Modifier
-                .padding(horizontal = (metrics.smallSp * 0.45f).dp)
+                .padding(horizontal = (metrics.smallSp * 0.35f).dp)
                 .alpha(if (clickableOp) 1f else 0.5f)
         ) {
             StateStepper(
@@ -678,38 +639,58 @@ private fun ControlStatusBar(
         globalStatus.stateFault || wsUi.stateErrorVisible || wsUi.input.protectFailed -> RpColors.DangerHover
         wsUi.body.state == com.gamepad.controller.domain.model.RobotBodyState.ENABLED ||
             wsUi.body.state == com.gamepad.controller.domain.model.RobotBodyState.INFERENCE ->
-            RpColors.OkFg
+            RpColors.Ok
         else -> RpColors.TextMuted
     }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.32f).dp),
+    if (!connected) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.35f).dp),
+            modifier = modifier
+        ) {
+            Box(
+                modifier = Modifier
+                    .size((metrics.smallSp * 0.55f).dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(
+                text = "未连接",
+                color = RpColors.TextSecondary,
+                fontSize = (metrics.baseSp).sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+        return
+    }
+    Column(
+        verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.18f).dp),
         modifier = modifier
     ) {
-        Box(
-            modifier = Modifier
-                .size((metrics.smallSp * 0.55f).dp)
-                .clip(CircleShape)
-                .background(dotColor)
-        )
-        Text(
-            text = if (connected) home.deviceTitle else "未连接",
-            color = RpColors.TextPrimary,
-            fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-        if (connected) {
-            Text(
-                text = home.linkLabel,
-                color = RpColors.TextSecondary,
-                fontSize = metrics.smallSp.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(0.9f, fill = false)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.42f).dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size((metrics.smallSp * 0.55f).dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
             )
+            Text(
+                text = home.deviceTitle,
+                color = RpColors.TextPrimary,
+                fontSize = (metrics.baseSp + 1f * metrics.scale).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.55f).dp)
+        ) {
             globalStatus.battery?.let { battery ->
                 GsbBatteryPill(
                     percent = battery.percent,
@@ -717,17 +698,26 @@ private fun ControlStatusBar(
                     metrics = metrics
                 )
             }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Wifi,
+                    contentDescription = null,
+                    tint = RpColors.TextSecondary,
+                    modifier = Modifier.size((metrics.smallSp + 2f * metrics.scale).dp)
+                )
+                Text(
+                    text = home.linkLabel,
+                    color = RpColors.TextSecondary,
+                    fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        Text(
-            text = globalStatus.stateLabelOverride
-                ?: if (wsUi.staleSyncing) "正在同步状态…" else wsUi.body.label,
-            color = if (globalStatus.stateFault || wsUi.stateErrorVisible) RpColors.DangerFg else RpColors.TextSoft,
-            fontSize = metrics.smallSp.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(0.8f, fill = false)
-        )
     }
 }
 
@@ -825,17 +815,16 @@ private fun StateStepper(
     onStepClick: (ControlStep) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val handheld = metrics.terminal == TerminalType.HANDHELD
-    val pillHeight = (opHeight.value * 0.66f).dp
+    val pillHeight = (opHeight.value * 0.54f).dp
     val pillShape = RoundedCornerShape((metrics.cornerRadiusDp * 0.9f).dp)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.25f).dp),
         modifier = modifier
-            .height((opHeight.value * 0.78f).dp)
+            .height((opHeight.value * 0.66f).dp)
             .clip(RoundedCornerShape((metrics.cornerRadiusDp * 1.05f).dp))
-            .background(Color(0xFF111214))
-            .padding(3.dp)
+            .background(Color(0xF2111214))
+            .padding((metrics.smallSp * 0.22f).dp)
     ) {
         ControlStep.entries.forEach { step ->
             val role = wsUi.roleOf(step)
@@ -847,18 +836,13 @@ private fun StateStepper(
                     ControlStep.RESET -> Color(0xFF51401F)
                     ControlStep.INFERENCE -> RpColors.Brand
                 }
-                role == ControlStepperRole.NEXT -> RpColors.BrandSoft
+                role == ControlStepperRole.NEXT -> RpColors.BrandDeep
                 role == ControlStepperRole.BACK -> Color(0x14FFFFFF)
                 else -> Color.Transparent
             }
             val fg = when {
-                active -> when (step) {
-                    ControlStep.DISABLED -> Color(0xFFE2E8F0)
-                    ControlStep.ENABLED -> Color(0xFF7DD3FC)
-                    ControlStep.RESET -> Color(0xFFFCD34D)
-                    ControlStep.INFERENCE -> Color.White
-                }
-                role == ControlStepperRole.NEXT -> RpColors.BrandText
+                active -> Color.White
+                role == ControlStepperRole.NEXT -> RpColors.TextPrimary
                 role == ControlStepperRole.BACK -> RpColors.TextSoft
                 else -> RpColors.TextMuted
             }
@@ -869,42 +853,43 @@ private fun StateStepper(
             }
             val borderColor = when {
                 active -> Color.White.copy(alpha = 0.12f)
-                role == ControlStepperRole.NEXT -> RpColors.Brand.copy(alpha = 0.7f)
+                role == ControlStepperRole.NEXT -> RpColors.Brand.copy(alpha = 0.72f)
                 else -> Color.Transparent
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
                 modifier = Modifier
+                    .defaultMinSize(minWidth = (metrics.buttonHeightDp * 2.0f).dp)
                     .height(pillHeight)
                     .clip(pillShape)
                     .background(bg)
                     .border(1.dp, borderColor, pillShape)
                     .clickable(enabled = enabled) { onStepClick(step) }
                     .alpha(if (role == ControlStepperRole.LOCKED) 0.55f else 1f)
-                    .padding(horizontal = if (handheld) 7.dp else 10.dp)
+                    .padding(horizontal = (metrics.contentPaddingDp * 0.55f).dp)
             ) {
                 if (active && (step == ControlStep.ENABLED || step == ControlStep.INFERENCE)) {
                     Box(
                         modifier = Modifier
-                            .size((metrics.smallSp * 0.5f).dp)
+                            .size((metrics.smallSp * 0.55f).dp)
                             .clip(CircleShape)
-                            .background(if (step == ControlStep.INFERENCE) RpColors.Ok else RpColors.OkFg)
+                            .background(RpColors.Ok)
                     )
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width((metrics.smallSp * 0.28f).dp))
                 }
                 Text(
                     text = step.label,
                     color = fg,
-                    fontSize = (metrics.smallSp + 2.5f * metrics.scale).sp,
+                    fontSize = (metrics.smallSp + 3f * metrics.scale).sp,
                     fontWeight = if (active || role == ControlStepperRole.NEXT) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1
                 )
                 if (metrics.hasGamepad && keycap != null) {
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width((metrics.smallSp * 0.28f).dp))
                     RpKeycap(
                         label = keycap,
-                        sizeDp = metrics.keycapSizeDp * 0.82f,
+                        sizeDp = metrics.keycapSizeDp * 0.86f,
                         highlighted = keycap == "A" && role != ControlStepperRole.LOCKED,
                         modifier = Modifier.alpha(
                             if (role == ControlStepperRole.LOCKED) 0.45f else 1f
@@ -926,10 +911,12 @@ private fun StopMotionButton(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.9f).dp)
+    val handheld = metrics.terminal == TerminalType.HANDHELD
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = Modifier
+            .defaultMinSize(minWidth = (metrics.buttonHeightDp * 2.75f).dp)
             .height(heightDp)
             .clip(shape)
             .background(
@@ -941,7 +928,7 @@ private fun StopMotionButton(
             )
             .border(1.dp, Color(0x44FFA8A8), shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = (metrics.smallSp * 0.95f).dp)
+            .padding(horizontal = (metrics.contentPaddingDp * 1.5f).dp)
     ) {
         Icon(
             imageVector = Icons.Filled.Stop,
@@ -949,14 +936,26 @@ private fun StopMotionButton(
             tint = Color.White,
             modifier = Modifier.size((metrics.smallSp + 3f * metrics.scale).dp)
         )
-        Spacer(Modifier.width(5.dp))
+        Spacer(Modifier.width((metrics.smallSp * 0.45f).dp))
         Text(
             text = label,
             color = Color.White,
-            fontSize = (metrics.smallSp + 3f * metrics.scale).sp,
+            fontSize = (metrics.smallSp + 4f * metrics.scale).sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1
         )
+        if (handheld) {
+            Spacer(Modifier.width((metrics.smallSp * 0.5f).dp))
+            RpKeycap(label = "A", sizeDp = metrics.keycapSizeDp * 0.78f)
+            Text(
+                text = "+",
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = (metrics.smallSp).sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 3.dp)
+            )
+            RpKeycap(label = "B", sizeDp = metrics.keycapSizeDp * 0.82f)
+        }
     }
 }
 
@@ -1022,224 +1021,73 @@ private fun modeIcon(kind: ControlMotionKind?): ImageVector = when (kind) {
 }
 
 @Composable
-private fun HandheldModeBar(
+private fun ModeBar(
     mode: com.gamepad.controller.domain.model.ControlModeUi,
     metrics: RpLayoutMetrics,
-    onOptionClick: (ControlModeOption) -> Unit
+    onOptionClick: (ControlModeOption) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+    val handheld = metrics.terminal == TerminalType.HANDHELD
+    val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.0f).dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.3f).dp),
+        modifier = modifier
+            .clip(shape)
+            .background(Color(0x8C282B31))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), shape)
+            .padding((metrics.smallSp * 0.35f).dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier
-                .clip(RoundedCornerShape((metrics.cornerRadiusDp * 1.1f).dp))
-                .background(Color(0xE6232427))
-                .border(1.dp, RpColors.Edge.copy(alpha = 0.45f), RoundedCornerShape((metrics.cornerRadiusDp * 1.1f).dp))
-                .padding(4.dp)
-        ) {
-            if (mode.options.isEmpty()) {
-                Text(
-                    text = "策略未上报",
-                    color = RpColors.TextSecondary,
-                    fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            } else {
-                mode.options.forEach { option ->
-                    val selected = option.selected
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (selected) RpColors.Brand else Color(0x12FFFFFF))
-                            .border(
-                                1.dp,
-                                if (selected) RpColors.BrandText.copy(alpha = 0.6f) else Color.Transparent,
-                                RoundedCornerShape(50)
-                            )
-                            .clickable { onOptionClick(option) }
-                            .alpha(if (selected) 1f else 0.72f)
-                            .padding(horizontal = 11.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = modeIcon(ControlMotionKind.fromPolicy(option.policy)),
-                            contentDescription = null,
-                            tint = if (selected) Color.White else RpColors.TextSecondary,
-                            modifier = Modifier.size((metrics.smallSp + 3f * metrics.scale).dp)
-                        )
-                        Text(
-                            text = option.label,
-                            color = if (selected) Color.White else RpColors.TextSecondary,
-                            fontSize = (metrics.smallSp + 2f * metrics.scale).sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1
-                        )
-                        if (option.known && option.label != option.policy) {
-                            Text(
-                                text = option.policy,
-                                color = if (selected) Color.White.copy(alpha = 0.78f) else RpColors.TextMuted,
-                                fontSize = maxOf(metrics.smallSp - 1f * metrics.scale, 8f).sp,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        Text(
-            text = "策略 ${mode.strategyText} · 由 deploy 上报",
-            color = RpColors.TextSecondary.copy(alpha = 0.85f),
-            fontSize = maxOf(metrics.smallSp - 1f * metrics.scale, 8f).sp,
-            maxLines = 1,
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(RpColors.Canvas.copy(alpha = 0.62f))
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        )
-    }
-}
-
-@Composable
-private fun TabletModeMenu(
-    mode: com.gamepad.controller.domain.model.ControlModeUi,
-    metrics: RpLayoutMetrics,
-    onOptionClick: (ControlModeOption) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val triggerHeight = (metrics.buttonHeightDp * 0.86f).dp
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.4f).dp),
-            modifier = Modifier
-                .height(triggerHeight)
-                .clip(RoundedCornerShape(50))
-                .background(Color(0xE61E2228))
-                .border(
-                    1.dp,
-                    if (expanded) RpColors.Brand.copy(alpha = 0.8f) else RpColors.Edge.copy(alpha = 0.65f),
-                    RoundedCornerShape(50)
-                )
-                .clickable { expanded = !expanded }
-                .padding(horizontal = (metrics.smallSp * 0.9f).dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size((metrics.smallSp * 0.55f).dp)
-                    .clip(CircleShape)
-                    .background(if (mode.hasMode) RpColors.BrandText else RpColors.TextMuted)
-            )
-            Icon(
-                imageVector = modeIcon(mode.motion),
-                contentDescription = null,
-                tint = RpColors.TextSoft,
-                modifier = Modifier.size((metrics.smallSp + 4f * metrics.scale).dp)
-            )
+        if (mode.options.isEmpty()) {
             Text(
-                text = mode.label,
-                color = RpColors.TextPrimary,
-                fontSize = (metrics.baseSp + 0.5f * metrics.scale).sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                text = "策略未上报",
+                color = RpColors.TextSecondary,
+                fontSize = (metrics.smallSp + 2f * metrics.scale).sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = (metrics.smallSp * 1.1f).dp, vertical = 8.dp)
             )
-            if (mode.activePolicy.isNotBlank()) {
-                Text(
-                    text = mode.strategyText,
-                    color = RpColors.TextSecondary,
-                    fontSize = maxOf(metrics.smallSp - 0.5f * metrics.scale, 9f).sp,
-                    maxLines = 1
-                )
-            }
-            Icon(
-                imageVector = Icons.Filled.ExpandMore,
-                contentDescription = "运动模式菜单",
-                tint = RpColors.TextSecondary,
-                modifier = Modifier
-                    .size((metrics.smallSp + 4f * metrics.scale).dp)
-                    .alpha(if (expanded) 0.55f else 1f)
-            )
-        }
-        if (expanded) {
-            Spacer(Modifier.height(6.dp))
-            Column(
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-                modifier = Modifier
-                    .width((metrics.baseSp * 12f).dp)
-                    .clip(RoundedCornerShape((metrics.cornerRadiusDp * 1.2f).dp))
-                    .background(Color(0xF2121826))
-                    .border(1.dp, RpColors.Edge, RoundedCornerShape((metrics.cornerRadiusDp * 1.2f).dp))
-                    .padding(6.dp)
-            ) {
-                if (mode.options.isEmpty()) {
-                    Text(
-                        text = "策略未上报",
-                        color = RpColors.TextSecondary,
-                        fontSize = metrics.baseSp.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        } else {
+            mode.options.forEach { option ->
+                val selected = option.selected
+                val kind = ControlMotionKind.fromPolicy(option.policy)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = (metrics.buttonHeightDp * 2.7f).dp)
+                        .height((metrics.buttonHeightDp * 0.92f).dp)
+                        .clip(RoundedCornerShape((metrics.cornerRadiusDp * 0.8f).dp))
+                        .background(if (selected) Color(0xFF404144) else Color.Transparent)
+                        .clickable { onOptionClick(option) }
+                        .alpha(if (selected) 1f else 0.82f)
+                        .padding(horizontal = (metrics.smallSp * 1.15f).dp)
+                ) {
+                    Icon(
+                        imageVector = modeIcon(kind),
+                        contentDescription = null,
+                        tint = if (selected) Color.White else Color(0xFFE8EAEE),
+                        modifier = Modifier.size((metrics.smallSp + 4f * metrics.scale).dp)
                     )
-                } else {
-                    mode.options.forEach { option ->
-                        val selected = option.selected
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape((metrics.cornerRadiusDp * 0.8f).dp))
-                                .background(if (selected) RpColors.BrandSoft else Color.Transparent)
-                                .clickable {
-                                    if (selected) {
-                                        expanded = false
-                                    } else {
-                                        onOptionClick(option)
-                                        expanded = false
-                                    }
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Icon(
-                                imageVector = modeIcon(ControlMotionKind.fromPolicy(option.policy)),
-                                contentDescription = null,
-                                tint = if (selected) RpColors.BrandText else RpColors.TextSecondary,
-                                modifier = Modifier.size((metrics.smallSp + 4f * metrics.scale).dp)
-                            )
-                            Text(
-                                text = option.label,
-                                color = if (selected) Color.White else RpColors.TextPrimary,
-                                fontSize = metrics.baseSp.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (option.label != option.policy) {
-                                Text(
-                                    text = option.policy,
-                                    color = RpColors.TextSecondary,
-                                    fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp,
-                                    maxLines = 1
-                                )
-                            }
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = null,
-                                    tint = RpColors.BrandText,
-                                    modifier = Modifier.size((metrics.smallSp + 3f * metrics.scale).dp)
-                                )
-                            }
+                    Spacer(Modifier.width((metrics.smallSp * 0.55f).dp))
+                    Text(
+                        text = option.label,
+                        color = if (selected) Color.White else Color(0xFFE8EAEE),
+                        fontSize = (metrics.smallSp + 2.5f * metrics.scale).sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                    if (handheld) {
+                        val key = when (kind) {
+                            ControlMotionKind.WALK -> "X"
+                            ControlMotionKind.FOLLOW -> "Y"
+                            else -> null
+                        }
+                        if (key != null) {
+                            Spacer(Modifier.width((metrics.smallSp * 0.45f).dp))
+                            RpKeycap(label = key, sizeDp = metrics.keycapSizeDp * 0.86f)
                         }
                     }
                 }
-                Text(
-                    text = "模式由 deploy 上报，仅展示当前真实状态",
-                    color = RpColors.TextSecondary,
-                    fontSize = maxOf(metrics.smallSp - 1f * metrics.scale, 9f).sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
             }
         }
     }
