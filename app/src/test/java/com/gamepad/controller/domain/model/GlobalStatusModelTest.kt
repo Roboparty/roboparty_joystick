@@ -9,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import roboparty.v1.Skill.SkillState
+import roboparty.v1.Status.InferenceStatus
 
 class GlobalStatusModelTest {
 
@@ -274,7 +275,68 @@ class GlobalStatusModelTest {
             batterySocPercent = 80f,
             onControl = false
         )
-        assertTrue(stale.stateUnknown)
+        // 普通 stale 先静默后台同步，不触发全局告警；同步失败后才按未知处理。
+        assertFalse(stale.stateUnknown)
+        assertFalse(stale.inferenceTerminated)
+        assertNull(GlobalStatusPolicy.derive(stale).alert)
+
+        val staleError = GlobalStatusInputFactory.from(
+            connected = true,
+            inSession = true,
+            uiState = UiState(stateSyncError = true),
+            stopFeedback = StopFeedbackState(),
+            skillState = skill("inference", stale = true),
+            validationError = false,
+            batterySocPercent = 80f,
+            onControl = false
+        )
+        assertTrue(staleError.stateUnknown)
+        assertEquals(
+            GlobalAlertKind.STATE_UNKNOWN,
+            GlobalStatusPolicy.derive(staleError).alert?.kind
+        )
+
+        val stoppedInference = GlobalStatusInputFactory.from(
+            connected = true,
+            inSession = true,
+            uiState = UiState(
+                inference = InferenceStatus.newBuilder()
+                    .setState(InferenceStatus.State.STATE_STOPPED)
+                    .setPolicy("beyondmimic")
+                    .build()
+            ),
+            stopFeedback = StopFeedbackState(),
+            skillState = skill("inference", stale = true),
+            validationError = false,
+            batterySocPercent = 80f,
+            onControl = false
+        )
+        assertTrue(stoppedInference.stateUnknown)
+        assertTrue(stoppedInference.inferenceTerminated)
+        val stoppedStatus = GlobalStatusPolicy.derive(stoppedInference)
+        assertEquals(GlobalAlertKind.INFERENCE_TERMINATED, stoppedStatus.alert?.kind)
+        assertEquals("推理进程已终止 · 请重新启动", stoppedStatus.alert?.text)
+        assertEquals("推理进程已终止", stoppedStatus.stateLabelOverride)
+        assertTrue(stoppedStatus.stateFault)
+
+        val runningStale = GlobalStatusInputFactory.from(
+            connected = true,
+            inSession = true,
+            uiState = UiState(
+                inference = InferenceStatus.newBuilder()
+                    .setState(InferenceStatus.State.STATE_RUNNING)
+                    .setPolicy("beyondmimic")
+                    .build()
+            ),
+            stopFeedback = StopFeedbackState(),
+            skillState = skill("inference", stale = true),
+            validationError = false,
+            batterySocPercent = 80f,
+            onControl = false
+        )
+        assertFalse(runningStale.stateUnknown)
+        assertFalse(runningStale.inferenceTerminated)
+        assertNull(GlobalStatusPolicy.derive(runningStale).alert)
 
         val unknownState = GlobalStatusInputFactory.from(
             connected = true,
@@ -328,5 +390,22 @@ class GlobalStatusModelTest {
             GlobalAlertKind.DISCONNECTED,
             GlobalStatusPolicy.derive(disconnected).alert?.kind
         )
+    }
+
+    @Test
+    fun inferenceTerminatedTakesPrecedenceOverGenericStateUnknown() {
+        val status = GlobalStatusPolicy.derive(
+            GlobalStatusInput(
+                connected = true,
+                inferenceTerminated = true,
+                stateUnknown = true,
+                validationError = true,
+                batterySocPercent = 5f
+            )
+        )
+        assertEquals(GlobalAlertKind.INFERENCE_TERMINATED, status.alert?.kind)
+        assertEquals("推理进程已终止 · 请重新启动", status.alert?.text)
+        assertEquals("推理进程已终止", status.stateLabelOverride)
+        assertTrue(status.stateFault)
     }
 }

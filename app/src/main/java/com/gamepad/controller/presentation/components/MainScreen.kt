@@ -347,6 +347,10 @@ fun MainScreen(
         )
     }
 
+    val controlInferenceTerminated =
+        com.gamepad.controller.domain.model.InferenceProcessPolicy.isTerminated(uiState.inference) &&
+            (bodyStatus.state == com.gamepad.controller.domain.model.RobotBodyState.STALE ||
+                bodyStatus.state == com.gamepad.controller.domain.model.RobotBodyState.UNKNOWN)
     val controlSafetyMaskVisible = session.route == AppRoute.CONTROL && (
         !uiState.isConnected ||
             stopFeedback.unreachable ||
@@ -356,8 +360,9 @@ fun MainScreen(
             uiState.controlStopLatched ||
             uiState.protectionState != ProtectionState.NONE ||
             uiState.stateUnknown ||
-            bodyStatus.state == com.gamepad.controller.domain.model.RobotBodyState.UNKNOWN ||
-            bodyStatus.state == com.gamepad.controller.domain.model.RobotBodyState.STALE
+            uiState.stateSyncError ||
+            controlInferenceTerminated ||
+            bodyStatus.state == com.gamepad.controller.domain.model.RobotBodyState.UNKNOWN
         )
 
     // 控制工作台激活时物理输入进入控制链路（仍在安全门禁下），其他页面/安全须知期间只用于 UI 导航。

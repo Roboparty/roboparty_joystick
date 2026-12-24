@@ -12,6 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import roboparty.v1.Skill.SkillState
+import roboparty.v1.Status.InferenceStatus
 
 class ControlWorkspaceModelTest {
 
@@ -347,6 +348,15 @@ class ControlWorkspaceModelTest {
         assertTrue(staleUi.stage.frozen)
         assertTrue(staleUi.stage.anomaly)
         assertTrue(staleUi.stateUnknown)
+        // 普通状态过期默认静默后台同步，不立即弹错误遮罩。
+        assertFalse(staleUi.stateErrorVisible)
+        assertTrue(staleUi.staleSyncing)
+        assertNull(staleUi.alert)
+
+        val staleError = ControlWorkspacePolicy.derive(stale.copy(staleSyncError = true))
+        assertTrue(staleError.stateErrorVisible)
+        assertFalse(staleError.staleSyncing)
+        assertEquals("状态过期 · 请重新同步", staleError.alert)
     }
 
     @Test
@@ -368,5 +378,67 @@ class ControlWorkspaceModelTest {
                 ControlSnapshot(buttons = setOf(GamepadButton.RT))
             )
         )
+    }
+
+    private fun inference(
+        state: InferenceStatus.State,
+        policy: String = "beyondmimic"
+    ): InferenceStatus = InferenceStatus.newBuilder()
+        .setState(state)
+        .setPolicy(policy)
+        .build()
+
+    @Test
+    fun staleStateWithTerminatedInferenceShowsInferenceTerminatedInsteadOfStale() {
+        val stopped = ControlWorkspaceInput(
+            connected = true,
+            skillState = skill(state = "inference", stale = true),
+            inference = inference(InferenceStatus.State.STATE_STOPPED),
+            leaseState = LeaseState.HELD
+        )
+        val stoppedUi = ControlWorkspacePolicy.derive(stopped)
+        assertTrue(stoppedUi.stateUnknown)
+        assertTrue(stoppedUi.stateErrorVisible)
+        assertFalse(stoppedUi.staleSyncing)
+        assertEquals("推理进程已终止", stoppedUi.inferenceTerminated?.title)
+        assertTrue(stoppedUi.inferenceTerminated!!.description.contains("重新启动推理进程"))
+        assertEquals("推理进程已终止 · 请重新启动推理", stoppedUi.alert)
+        assertEquals("推理进程已终止，请重新启动推理进程", stoppedUi.rejectReason)
+
+        val exited = ControlWorkspacePolicy.derive(
+            stopped.copy(inference = inference(InferenceStatus.State.STATE_EXITED))
+        )
+        assertEquals("推理进程已终止", exited.inferenceTerminated?.title)
+
+        val failed = ControlWorkspacePolicy.derive(
+            stopped.copy(inference = inference(InferenceStatus.State.STATE_FAILED))
+        )
+        assertEquals("推理进程启动失败", failed.inferenceTerminated?.title)
+        assertEquals("推理进程启动失败 · 请重新启动推理", failed.alert)
+
+        // 推理仍活着但状态过期时静默后台同步，不误报进程终止，也不立即弹错误。
+        val running = ControlWorkspacePolicy.derive(
+            stopped.copy(inference = inference(InferenceStatus.State.STATE_RUNNING))
+        )
+        assertNull(running.inferenceTerminated)
+        assertFalse(running.stateErrorVisible)
+        assertTrue(running.staleSyncing)
+        assertNull(running.alert)
+
+        val noInference = ControlWorkspacePolicy.derive(stopped.copy(inference = null))
+        assertNull(noInference.inferenceTerminated)
+    }
+
+    @Test
+    fun freshStateDoesNotShowInferenceTerminated() {
+        val fresh = ControlWorkspaceInput(
+            connected = true,
+            skillState = skill(state = "disabled"),
+            inference = inference(InferenceStatus.State.STATE_STOPPED),
+            leaseState = LeaseState.HELD
+        )
+        val ui = ControlWorkspacePolicy.derive(fresh)
+        assertFalse(ui.stateUnknown)
+        assertNull(ui.inferenceTerminated)
     }
 }

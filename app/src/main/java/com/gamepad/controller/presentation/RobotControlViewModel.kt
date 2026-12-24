@@ -101,6 +101,7 @@ import com.gamepad.controller.domain.model.DeviceSummaryFactory
 import com.gamepad.controller.domain.model.ConfirmSessionFlowPolicy
 import com.gamepad.controller.domain.model.EndControlDecision
 import com.gamepad.controller.domain.model.EndControlSessionPolicy
+import com.gamepad.controller.domain.model.InferenceProcessPolicy
 import com.gamepad.controller.domain.model.RobotBodyState
 import com.gamepad.controller.domain.model.RobotBodyStateMapper
 import com.gamepad.controller.domain.model.RobotBodyStatusUi
@@ -271,6 +272,9 @@ class RobotControlViewModel @Inject constructor(
         private const val INFERENCE_RESTART_TIMEOUT_MS = 60_000L
         // 返回请求被机器人受理后，等 5Hz 状态快照确认 active_skill 清空。
         private const val SKILL_ABORT_CONFIRM_TIMEOUT_MS = 5_000L
+        // 状态过期后后台静默重同步的间隔，以及持续失效多久才弹错误遮罩。
+        private const val SILENT_RESYNC_INTERVAL_MS = 2_000L
+        private const val SILENT_RESYNC_ERROR_DELAY_MS = 5_000L
     }
 
     // ==================== UI 状态 ====================
@@ -705,6 +709,9 @@ class RobotControlViewModel @Inject constructor(
     private var resyncPending = false
     private var resyncRequestId: String? = null
     private var resyncTimeoutJob: Job? = null
+    private var resyncWasManual = false
+    private var staleObservedSinceMs: Long? = null
+    private var lastSilentResyncAtMs = 0L
 
     private var endControlDisableSeq = 0L
     private var endControlDisableJob: Job? = null
@@ -952,6 +959,7 @@ class RobotControlViewModel @Inject constructor(
         return ControlWorkspacePolicy.workspaceInput(
             connected = state.connectionStatus == ConnectionStatus.CONNECTED,
             skillState = controlChannel.skillState.value,
+            inference = state.inference,
             leaseState = state.leaseState,
             stopFeedback = _stopFeedback.value,
             controlStopLatched = state.controlStopLatched,
@@ -1017,13 +1025,31 @@ class RobotControlViewModel @Inject constructor(
         val ui = currentControlWorkspaceUi()
         when (ui.roleOf(target)) {
             ControlStepperRole.ACTIVE -> showUiToast("当前已处于「${target.label}」态")
-            ControlStepperRole.LOCKED -> showUiToast(
-                ui.requestRejectReason ?: ControlWorkspacePolicy.SEQUENCE_HINT,
-                warn = true
-            )
+            ControlStepperRole.LOCKED -> {
+                if (showStaleControlErrorIfNeeded(ui)) return
+                showUiToast(
+                    ui.requestRejectReason ?: ControlWorkspacePolicy.SEQUENCE_HINT,
+                    warn = true
+                )
+            }
             ControlStepperRole.NEXT, ControlStepperRole.BACK ->
                 requestControlState(target)
         }
+    }
+
+    /** 状态过期且尚未显示错误时，用户实际尝试操控就立即弹错误并再请求同步。 */
+    private fun showStaleControlErrorIfNeeded(ui: ControlWorkspaceUi): Boolean {
+        if (ui.inferenceTerminated != null ||
+            ui.body.state != RobotBodyState.STALE ||
+            !ui.stateUnknown
+        ) {
+            return false
+        }
+        if (!_uiState.value.stateSyncError) {
+            _uiState.update { it.copy(stateSyncError = true) }
+        }
+        if (!resyncPending) requestRobotStateResync(manual = false)
+        return true
     }
 
     private fun requestControlState(target: ControlStep) {
@@ -1107,6 +1133,7 @@ class RobotControlViewModel @Inject constructor(
         val ui = currentControlWorkspaceUi()
         val target = ui.primaryTarget
         if (target == null) {
+            if (showStaleControlErrorIfNeeded(ui)) return
             showUiToast(
                 when {
                     _controlWorkspacePending.value != null -> "正在等待机器人确认"
@@ -1128,6 +1155,7 @@ class RobotControlViewModel @Inject constructor(
         val ui = currentControlWorkspaceUi()
         val target = ui.backTarget
         if (target == null) {
+            if (showStaleControlErrorIfNeeded(ui)) return
             showUiToast(
                 ui.requestRejectReason ?: when (ui.body.state) {
                     RobotBodyState.DISABLED -> "当前处于失能态"
@@ -1253,8 +1281,10 @@ class RobotControlViewModel @Inject constructor(
     }
 
     fun onControlJoystickBlocked() {
+        val ui = currentControlWorkspaceUi()
+        if (showStaleControlErrorIfNeeded(ui)) return
         onAppBlockedInteraction()
-        val reason = currentControlWorkspaceUi().rejectReason
+        val reason = ui.rejectReason
         if (reason != null) showUiToast(reason, warn = true)
     }
 
@@ -1429,11 +1459,13 @@ class RobotControlViewModel @Inject constructor(
         val requestId = "resync-${++resyncSeq}-${nowUptimeMs()}"
         Log.i(TAG, "state resync requested id=$requestId manual=$manual")
         resyncPending = true
+        resyncWasManual = manual
         resyncRequestId = requestId
         resyncTimeoutJob?.cancel()
         val sent = controlChannel.requestStateResync(requestId)
         if (!sent) {
             resyncPending = false
+            resyncWasManual = false
             resyncRequestId = null
             if (manual) showUiToast("状态同步请求发送失败，当前状态仍未确认", warn = true)
             return false
@@ -1443,8 +1475,9 @@ class RobotControlViewModel @Inject constructor(
             delay(3_000L)
             if (resyncPending && resyncRequestId == requestId) {
                 resyncPending = false
+                resyncWasManual = false
                 resyncRequestId = null
-                if (manual || _uiState.value.stateUnknown) {
+                if (manual) {
                     showUiToast("状态读取失败，当前仍无法确认机器人状态", warn = true)
                 }
             }
@@ -3342,11 +3375,13 @@ class RobotControlViewModel @Inject constructor(
             }
             val id = "resync-${++resyncSeq}-${nowUptimeMs()}"
             resyncPending = true
+            resyncWasManual = true
             resyncRequestId = id
             resyncTimeoutJob?.cancel()
             val sent = controlChannel.requestStateResync(id)
             if (!sent) {
                 resyncPending = false
+                resyncWasManual = false
                 resyncRequestId = null
                 return CommandReply.failed("resync request send failed")
             }
@@ -3354,6 +3389,7 @@ class RobotControlViewModel @Inject constructor(
                 delay(3_000L)
                 if (resyncPending && resyncRequestId == id) {
                     resyncPending = false
+                    resyncWasManual = false
                     resyncRequestId = null
                     showUiToast("状态读取失败，当前仍无法确认机器人状态", warn = true)
                 }
@@ -4011,6 +4047,7 @@ class RobotControlViewModel @Inject constructor(
         observeTokenValidity()
         observeRobotStatus()
         observeSkillState()
+        observeSilentStateSync()
         observeSkillEvents()
         observeTakeover()
         observeStopReceipts()
@@ -4131,6 +4168,7 @@ class RobotControlViewModel @Inject constructor(
                     publish()
                     _uiState.update { it.copy(pressedButtons = emptySet()) }
                     resyncPending = false
+                    resyncWasManual = false
                     resyncRequestId = null
                     resyncTimeoutJob?.cancel()
                     resyncTimeoutJob = null
@@ -4338,6 +4376,46 @@ class RobotControlViewModel @Inject constructor(
         dispatchSession(AppSessionEvent.OpenRoute(AppRoute.DISCOVER))
     }
 
+    /**
+     * 状态快照过期时先在后台静默重同步，不立即打断界面；
+     * 持续无法恢复（或用户实际尝试操控仍不可控）才显示错误遮罩。
+     */
+    private fun observeSilentStateSync() {
+        viewModelScope.launch {
+            while (isActive) {
+                val ui = _uiState.value
+                val state = controlChannel.skillState.value
+                val connected = ui.connectionStatus == ConnectionStatus.CONNECTED
+                val stale = connected && state != null && state.stale &&
+                    !InferenceProcessPolicy.isTerminated(ui.inference)
+                if (!stale) {
+                    staleObservedSinceMs = null
+                    lastSilentResyncAtMs = 0L
+                    if (ui.stateSyncError) {
+                        _uiState.update { it.copy(stateSyncError = false) }
+                    }
+                } else {
+                    val now = SystemClock.uptimeMillis()
+                    val since = staleObservedSinceMs ?: now.also { staleObservedSinceMs = now }
+                    if (!resyncPending && now - lastSilentResyncAtMs >= SILENT_RESYNC_INTERVAL_MS) {
+                        lastSilentResyncAtMs = now
+                        requestRobotStateResync(manual = false)
+                    }
+                    if (_sessionState.value.route != AppRoute.CONTROL) {
+                        // 不在控制页时只静默同步，不弹控制错误。
+                        staleObservedSinceMs = null
+                        if (ui.stateSyncError) {
+                            _uiState.update { it.copy(stateSyncError = false) }
+                        }
+                    } else if (!ui.stateSyncError && now - since >= SILENT_RESYNC_ERROR_DELAY_MS) {
+                        _uiState.update { it.copy(stateSyncError = true) }
+                    }
+                }
+                delay(SILENT_RESYNC_INTERVAL_MS)
+            }
+        }
+    }
+
     private fun observeSkillState() {
         viewModelScope.launch {
             controlChannel.skillState.collect { state ->
@@ -4370,8 +4448,10 @@ class RobotControlViewModel @Inject constructor(
                 val fresh = state != null && !state.stale && !state.missing
                 val resyncRequested = resyncPending
                 var synced = false
+                val syncedManual = resyncWasManual
                 if (resyncPending && fresh) {
                     resyncPending = false
+                    resyncWasManual = false
                     resyncRequestId = null
                     resyncTimeoutJob?.cancel()
                     resyncTimeoutJob = null
@@ -4386,11 +4466,15 @@ class RobotControlViewModel @Inject constructor(
                             resyncPending = resyncRequested,
                             fresh = fresh,
                             resyncRequestedForThisState = true
-                        )
+                        ),
+                        stateSyncError = if (fresh) false else current.stateSyncError
                     )
                 }
                 if (synced && state != null) {
-                    showUiToast("状态已同步 · 当前为「${RobotBodyStateMapper.map(state).label}」态")
+                    // 后台静默同步成功不弹 toast，只有手动重同步才提示。
+                    if (syncedManual) {
+                        showUiToast("状态已同步 · 当前为「${RobotBodyStateMapper.map(state).label}」态")
+                    }
                     if (_endControlState.value.step == EndControlStep.BLOCKED &&
                         _endControlState.value.blockReason == EndControlReducer.BLOCK_UNKNOWN
                     ) {
@@ -4680,6 +4764,7 @@ class RobotControlViewModel @Inject constructor(
         // 先落 REQUESTED 再发命令：晚到的 RUNNING 不能被随后的赋值覆盖回请求态。
         _uiState.update { it.copy(inferenceRestartState = InferenceRestartState.REQUESTED) }
         controlChannel.sendPolicyStart(policy)
+        showUiToast("正在重新启动推理进程")
         Log.i(TAG, "Inference restart requested: policy=$policy")
 
         restartJob?.cancel()
@@ -4704,6 +4789,11 @@ class RobotControlViewModel @Inject constructor(
                         }
                     )
                 }
+            }
+            if (running != null) {
+                showUiToast("推理进程已重新启动")
+            } else {
+                showUiToast("重新启动推理进程失败，请稍后重试", warn = true)
             }
         }
     }
@@ -4857,6 +4947,7 @@ class RobotControlViewModel @Inject constructor(
             stopTimeoutJob?.cancel()
             stopTimeoutJob = null
             resyncPending = false
+            resyncWasManual = false
             resyncRequestId = null
             resyncTimeoutJob?.cancel()
             resyncTimeoutJob = null
@@ -4871,6 +4962,7 @@ class RobotControlViewModel @Inject constructor(
                     isEstopping = false,
                     estopStatus = EstopStatus.IDLE,
                     stateUnknown = false,
+                    stateSyncError = false,
                     protectionState = ProtectionState.NONE,
                     protectFailed = false
                 )
@@ -4970,6 +5062,7 @@ class RobotControlViewModel @Inject constructor(
         stopTimeoutJob?.cancel()
         stopTimeoutJob = null
         resyncPending = false
+        resyncWasManual = false
         resyncRequestId = null
         resyncTimeoutJob?.cancel()
         resyncTimeoutJob = null

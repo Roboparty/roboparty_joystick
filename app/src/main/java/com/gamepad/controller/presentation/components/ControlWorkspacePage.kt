@@ -93,6 +93,7 @@ import com.gamepad.controller.domain.model.GlobalStatusPolicy
 import com.gamepad.controller.domain.model.GlobalStatusTone
 import com.gamepad.controller.domain.model.GlobalStatusUi
 import com.gamepad.controller.domain.model.HomeUiModel
+import com.gamepad.controller.domain.model.InferenceRestartState
 import com.gamepad.controller.domain.model.ProtectionState
 import com.gamepad.controller.domain.model.ProtectionUi
 import com.gamepad.controller.domain.model.SafetyNoticeState
@@ -104,6 +105,7 @@ import com.gamepad.controller.domain.model.StopFeedbackUi
 import com.gamepad.controller.domain.model.StopFeedbackUiFactory
 import com.gamepad.controller.domain.model.StopSafetyPolicy
 import com.gamepad.controller.domain.model.StopStepStatus
+import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.presentation.RobotControlViewModel
 import com.gamepad.controller.presentation.components.rp.RpKeycap
 import com.gamepad.controller.presentation.components.rp.RpPrimaryButton
@@ -149,6 +151,7 @@ fun ControlWorkspaceRoute(
     val input = ControlWorkspacePolicy.workspaceInput(
         connected = connected,
         skillState = skillState,
+        inference = uiState.inference,
         leaseState = uiState.leaseState,
         stopFeedback = stopFeedback,
         controlStopLatched = uiState.controlStopLatched,
@@ -159,6 +162,7 @@ fun ControlWorkspaceRoute(
         protectFailed = uiState.protectFailed,
         protectionState = uiState.protectionState,
         stateUnknown = uiState.stateUnknown,
+        staleSyncError = uiState.stateSyncError,
         skillLocked = SkillExecutionPolicy.isLocked(skillState),
         skillBusy = skillUiState.busy,
         movingInput = moving,
@@ -195,16 +199,23 @@ fun ControlWorkspaceRoute(
     }
     var dismissedProtection by remember(uiState.protectionState) { mutableStateOf(false) }
     val protectionVisible = wsUi.protection != null && !dismissedProtection
-    val stateUnknownUi = if (wsUi.stateUnknown) {
-        if (wsUi.body.state == com.gamepad.controller.domain.model.RobotBodyState.STALE) {
-            ProtectionUi(
+    val stateUnknownUi = if (wsUi.stateErrorVisible) {
+        val terminated = wsUi.inferenceTerminated
+        when {
+            terminated != null -> ProtectionUi(
+                title = terminated.title,
+                description = terminated.description,
+                danger = true,
+                showResync = false,
+                showRestartInference = true
+            )
+            wsUi.body.state == com.gamepad.controller.domain.model.RobotBodyState.STALE -> ProtectionUi(
                 title = "机器人状态过期",
                 description = "机器人状态快照已过期，无法确认当前本体状态，已暂停操控并冻结画面。请重新同步当前状态。",
                 danger = true,
                 showResync = true
             )
-        } else {
-            ProtectionUi(
+            else -> ProtectionUi(
                 title = "机器人状态未知",
                 description = "未收到机器人确认返回，已暂停操控并冻结画面。请重新同步当前状态，禁止本地清除未知标志。",
                 danger = true,
@@ -216,7 +227,7 @@ fun ControlWorkspaceRoute(
         !connected || stopUi.unreachable ||
             stopUi.activePending || stopUi.unconfirmed ||
             protectionVisible ||
-            wsUi.stateUnknown ||
+            wsUi.stateErrorVisible ||
             (pending != null && stopUi.mode == com.gamepad.controller.domain.model.StopFeedbackMode.NONE) ||
             wsUi.input.stoppedLocked
         )
@@ -485,6 +496,8 @@ fun ControlWorkspaceRoute(
                 metrics = metrics,
                 onRetryStop = viewModel::onControlWorkspaceStopMotion,
                 onResync = viewModel::onControlWorkspaceResync,
+                onRestartInference = { viewModel.sendIntent(UiIntent.RestartInference) },
+                restartInferencePending = uiState.inferenceRestartState == InferenceRestartState.REQUESTED,
                 onUnlockStop = viewModel::onControlWorkspaceUnlockStop,
                 onEndControl = viewModel::onControlWorkspaceEndControl,
                 onExitAfterDisconnect = viewModel::onControlWorkspaceExitAfterDisconnect,
@@ -662,7 +675,7 @@ private fun ControlStatusBar(
     val connected = wsUi.input.connected
     val dotColor = when {
         !connected -> RpColors.DangerHover
-        globalStatus.stateFault || wsUi.stateUnknown || wsUi.input.protectFailed -> RpColors.DangerHover
+        globalStatus.stateFault || wsUi.stateErrorVisible || wsUi.input.protectFailed -> RpColors.DangerHover
         wsUi.body.state == com.gamepad.controller.domain.model.RobotBodyState.ENABLED ||
             wsUi.body.state == com.gamepad.controller.domain.model.RobotBodyState.INFERENCE ->
             RpColors.OkFg
@@ -706,8 +719,9 @@ private fun ControlStatusBar(
             }
         }
         Text(
-            text = globalStatus.stateLabelOverride ?: wsUi.body.label,
-            color = if (globalStatus.stateFault || wsUi.stateUnknown) RpColors.DangerFg else RpColors.TextSoft,
+            text = globalStatus.stateLabelOverride
+                ?: if (wsUi.staleSyncing) "正在同步状态…" else wsUi.body.label,
+            color = if (globalStatus.stateFault || wsUi.stateErrorVisible) RpColors.DangerFg else RpColors.TextSoft,
             fontSize = metrics.smallSp.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
@@ -1613,6 +1627,8 @@ private fun ControlSafetyStatusMask(
     metrics: RpLayoutMetrics,
     onRetryStop: () -> Unit,
     onResync: () -> Unit,
+    onRestartInference: () -> Unit,
+    restartInferencePending: Boolean,
     onUnlockStop: () -> Unit,
     onEndControl: () -> Unit,
     onExitAfterDisconnect: () -> Unit,
@@ -1809,7 +1825,17 @@ private fun ControlSafetyStatusMask(
                                 heightDp = metrics.buttonHeightDp * 0.95f
                             )
                         }
-                        if (p.showResync || p.danger) {
+                        if (p.showRestartInference) {
+                            RpPrimaryButton(
+                                text = if (restartInferencePending) "正在重新启动推理进程…" else "重新启动推理进程",
+                                onClick = onRestartInference,
+                                metrics = metrics,
+                                modifier = Modifier.weight(1.15f),
+                                heightDp = metrics.buttonHeightDp * 0.95f,
+                                enabled = !restartInferencePending,
+                                loading = restartInferencePending
+                            )
+                        } else if (p.showResync || p.danger) {
                             RpPrimaryButton(
                                 text = "重新同步状态",
                                 onClick = onResync,
@@ -1830,13 +1856,29 @@ private fun ControlSafetyStatusMask(
                     }
                 }
                 ControlMaskKind.STATE_UNKNOWN -> {
-                    RpPrimaryButton(
-                        text = "重新同步状态",
-                        onClick = onResync,
-                        metrics = metrics,
-                        modifier = Modifier.fillMaxWidth(),
-                        heightDp = metrics.buttonHeightDp * 0.95f
-                    )
+                    if (stateUnknown?.showRestartInference == true) {
+                        RpPrimaryButton(
+                            text = if (restartInferencePending) {
+                                "正在重新启动推理进程…"
+                            } else {
+                                "重新启动推理进程"
+                            },
+                            onClick = onRestartInference,
+                            metrics = metrics,
+                            modifier = Modifier.fillMaxWidth(),
+                            heightDp = metrics.buttonHeightDp * 0.95f,
+                            enabled = !restartInferencePending,
+                            loading = restartInferencePending
+                        )
+                    } else {
+                        RpPrimaryButton(
+                            text = "重新同步状态",
+                            onClick = onResync,
+                            metrics = metrics,
+                            modifier = Modifier.fillMaxWidth(),
+                            heightDp = metrics.buttonHeightDp * 0.95f
+                        )
+                    }
                 }
                 ControlMaskKind.REQUEST_PENDING -> {
                     if (endControl.active) {

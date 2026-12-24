@@ -22,7 +22,8 @@ data class ProtectionUi(
     val description: String,
     val danger: Boolean,
     val showResync: Boolean,
-    val showStopPriorityNote: Boolean = true
+    val showStopPriorityNote: Boolean = true,
+    val showRestartInference: Boolean = false
 )
 
 object ProtectionStatePolicy {

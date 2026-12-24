@@ -92,6 +92,9 @@ data class UiState(
     val protectionState: ProtectionState = ProtectionState.NONE,
     // 请求超时未确认后的显式状态未知；只有收到真实新鲜状态快照（重同步后）才清除。
     val stateUnknown: Boolean = false,
+    // 状态快照过期后后台静默重同步一段时间仍未恢复，或用户尝试操控仍不可控时，
+    // 才允许弹出状态错误遮罩；收到新鲜快照后清除。
+    val stateSyncError: Boolean = false,
     // 服务端上报的真实软件停止锁存状态（RobotStatus.fields control_stop_latched），
     // 重连/重启 App 后也据此提供解除停止入口，不靠本地标志清锁存。
     val controlStopLatched: Boolean = false,

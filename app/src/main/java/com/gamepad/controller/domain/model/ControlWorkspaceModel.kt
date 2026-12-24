@@ -5,6 +5,7 @@ package com.gamepad.controller.domain.model
 
 import com.gamepad.controller.data.model.enums.GamepadButton
 import roboparty.v1.Skill.SkillState
+import roboparty.v1.Status.InferenceStatus
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -120,9 +121,37 @@ data class ControlStageAnimation(
     val anomaly: Boolean
 )
 
+/** 推理进程已终止时的明确故障文案（替代笼统的“状态过期/状态未知”）。 */
+data class InferenceTerminatedUi(
+    val title: String,
+    val description: String
+)
+
+object InferenceProcessPolicy {
+    const val LABEL_TERMINATED = "推理进程已终止"
+    const val LABEL_START_FAILED = "推理进程启动失败"
+
+    fun terminatedUi(inference: InferenceStatus?): InferenceTerminatedUi? =
+        when (inference?.state) {
+            InferenceStatus.State.STATE_STOPPED,
+            InferenceStatus.State.STATE_EXITED -> InferenceTerminatedUi(
+                title = LABEL_TERMINATED,
+                description = "机器人推理进程已终止，无法继续上报本体状态，已暂停操控并冻结画面。请确认现场安全后重新启动推理进程。"
+            )
+            InferenceStatus.State.STATE_FAILED -> InferenceTerminatedUi(
+                title = LABEL_START_FAILED,
+                description = "机器人推理进程未能启动，无法上报本体状态，已暂停操控并冻结画面。请排查现场后重新启动推理进程。"
+            )
+            else -> null
+        }
+
+    fun isTerminated(inference: InferenceStatus?): Boolean = terminatedUi(inference) != null
+}
+
 data class ControlWorkspaceInput(
     val connected: Boolean,
     val skillState: SkillState? = null,
+    val inference: InferenceStatus? = null,
     val leaseState: LeaseState = LeaseState.IDLE,
     val appBlocked: Boolean = false,
     val safetyModalVisible: Boolean = false,
@@ -133,6 +162,7 @@ data class ControlWorkspaceInput(
     val protectFailed: Boolean = false,
     val protectionState: ProtectionState = ProtectionState.NONE,
     val stateUnknown: Boolean = false,
+    val staleSyncError: Boolean = false,
     val stoppedLocked: Boolean = false,
     val skillLocked: Boolean = false,
     val skillBusy: Boolean = false,
@@ -159,6 +189,11 @@ data class ControlWorkspaceUi(
     val viewSwitchEnabled: Boolean,
     val stage: ControlStageAnimation,
     val protection: ProtectionUi?,
+    val inferenceTerminated: InferenceTerminatedUi?,
+    /** 状态过期先后台静默同步，不立即弹遮罩；仅明确未知/推理终止/同步失败或用户不可控时显示错误。 */
+    val stateErrorVisible: Boolean,
+    /** 正在后台静默同步过期状态（顶部仅显示柔和的“正在同步状态…”）。 */
+    val staleSyncing: Boolean,
     val alert: String?
 ) {
     val stateUnknown: Boolean
@@ -365,6 +400,7 @@ object ControlWorkspacePolicy {
     fun workspaceInput(
         connected: Boolean,
         skillState: SkillState?,
+        inference: InferenceStatus? = null,
         leaseState: LeaseState,
         stopFeedback: StopFeedbackState,
         controlStopLatched: Boolean,
@@ -375,6 +411,7 @@ object ControlWorkspacePolicy {
         protectFailed: Boolean = false,
         protectionState: ProtectionState = ProtectionState.NONE,
         stateUnknown: Boolean = false,
+        staleSyncError: Boolean = false,
         skillLocked: Boolean = false,
         skillBusy: Boolean = false,
         movingInput: Boolean = false,
@@ -382,6 +419,7 @@ object ControlWorkspacePolicy {
     ): ControlWorkspaceInput = ControlWorkspaceInput(
         connected = connected,
         skillState = skillState,
+        inference = inference,
         leaseState = leaseState,
         appBlocked = appBlocked,
         safetyModalVisible = safetyModalVisible,
@@ -392,6 +430,7 @@ object ControlWorkspacePolicy {
         protectFailed = protectFailed,
         protectionState = protectionState,
         stateUnknown = stateUnknown,
+        staleSyncError = staleSyncError,
         stoppedLocked = stopFeedback.stoppedLocked || controlStopLatched,
         skillLocked = skillLocked,
         skillBusy = skillBusy,
@@ -405,6 +444,19 @@ object ControlWorkspacePolicy {
         val step = stepOf(body.state)
         val unknown = input.stateUnknown ||
             body.state == RobotBodyState.UNKNOWN || body.state == RobotBodyState.STALE
+        val inferenceTerminated = if (unknown) {
+            InferenceProcessPolicy.terminatedUi(input.inference)
+        } else {
+            null
+        }
+        val staleSilent = body.state == RobotBodyState.STALE &&
+            inferenceTerminated == null &&
+            !input.stateUnknown &&
+            !input.staleSyncError
+        val stateErrorVisible = inferenceTerminated != null ||
+            input.stateUnknown ||
+            body.state == RobotBodyState.UNKNOWN ||
+            (body.state == RobotBodyState.STALE && input.staleSyncError)
         val requestPending = input.requestPendingLabel != null
         val stoppedLike = input.stopPending || input.stopUnconfirmed || input.stoppedLocked
         val protectionBlock = protectionBlocked(input)
@@ -456,6 +508,7 @@ object ControlWorkspacePolicy {
             canDrive -> null
             input.safetyModalVisible -> "请先完成首次控制安全须知确认"
             !input.connected -> "连接已中断，无法控制移动"
+            inferenceTerminated != null -> "${inferenceTerminated.title}，请重新启动推理进程"
             unknown -> "机器人状态未知，请先重新同步状态"
             protectionFailed(input) -> "失能失败，请先排查现场并重新同步状态"
             protectionBlock -> ProtectionStatePolicy.ui(input.protectionState)?.title
@@ -505,6 +558,7 @@ object ControlWorkspacePolicy {
             input.appBlocked -> "手柄已接入机器人，掌机暂不能控制"
             input.leaseState == LeaseState.BUSY -> ControlLeaseUiPolicy.BUSY_BY_OTHER_MESSAGE
             input.leaseState != LeaseState.HELD -> ControlLeaseUiPolicy.NO_LEASE_MESSAGE
+            inferenceTerminated != null -> "${inferenceTerminated.title}，请重新启动推理进程"
             unknown -> "机器人状态未知，请先重新同步状态"
             !input.inSession -> "当前没有进行中的控制会话"
             else -> "机器人正在执行状态转换，请稍候"
@@ -567,6 +621,9 @@ object ControlWorkspacePolicy {
             input.protectionState == ProtectionState.PROTECTING -> "报错保护处理中 · 操控已锁定"
             input.protectionState == ProtectionState.DISABLED -> "保护完成 · 机器人已失能"
             input.protectionState == ProtectionState.UNKNOWN -> "保护状态未知 · 请重新同步"
+            inferenceTerminated != null -> "${inferenceTerminated.title} · 请重新启动推理"
+            staleSilent -> null
+            body.state == RobotBodyState.STALE -> "状态过期 · 请重新同步"
             unknown -> "状态未知 · 请重新同步"
             input.stoppedLocked -> "已停止 · 操控已锁定"
             input.requestPendingLabel != null -> "正在处理「${input.requestPendingLabel}」"
@@ -591,6 +648,9 @@ object ControlWorkspacePolicy {
             viewSwitchEnabled = viewSwitchEnabled,
             stage = stage,
             protection = protectionUi,
+            inferenceTerminated = inferenceTerminated,
+            stateErrorVisible = stateErrorVisible,
+            staleSyncing = staleSilent,
             alert = alert
         )
     }

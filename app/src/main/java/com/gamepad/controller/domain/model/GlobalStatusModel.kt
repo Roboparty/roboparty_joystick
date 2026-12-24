@@ -57,6 +57,7 @@ enum class GlobalAlertKind {
     STOP_UNCONFIRMED,
     STOP_PENDING,
     PROTECT_FAILED,
+    INFERENCE_TERMINATED,
     STATE_UNKNOWN,
     STOPPED_LOCKED,
     VALIDATION_ERROR,
@@ -80,6 +81,7 @@ data class GlobalStatusInput(
     val stopPending: Boolean = false,
     val stopUnconfirmed: Boolean = false,
     val protectFailed: Boolean = false,
+    val inferenceTerminated: Boolean = false,
     val stateUnknown: Boolean = false,
     val stoppedLocked: Boolean = false,
     val validationError: Boolean = false,
@@ -106,11 +108,13 @@ object GlobalStatusPolicy {
     const val TEXT_STOP_UNCONFIRMED = "未收到停止确认 · 请用现场急停"
     const val TEXT_STOP_PENDING = "停止请求等待确认"
     const val TEXT_PROTECT_FAILED = "失能失败 · 请现场排查"
+    const val TEXT_INFERENCE_TERMINATED = "推理进程已终止 · 请重新启动"
     const val TEXT_STATE_UNKNOWN = "状态未知 · 请重新同步"
     const val TEXT_STOPPED_LOCKED = "已停止 · 操控已锁定"
     const val TEXT_VALIDATION_ERROR = "设备校验未通过"
     const val TEXT_VALIDATION_STATE = "校验异常"
     const val TEXT_UNKNOWN_STATE = "状态未知"
+    const val TEXT_INFERENCE_TERMINATED_STATE = "推理进程已终止"
 
     fun derive(input: GlobalStatusInput): GlobalStatusUi {
         val percent = BatteryAlertPolicy.normalizedPercent(input.batterySocPercent)
@@ -142,6 +146,11 @@ object GlobalStatusPolicy {
                 text = TEXT_PROTECT_FAILED,
                 tone = GlobalStatusTone.DANGER
             )
+            input.inferenceTerminated -> GlobalAlert(
+                kind = GlobalAlertKind.INFERENCE_TERMINATED,
+                text = TEXT_INFERENCE_TERMINATED,
+                tone = GlobalStatusTone.DANGER
+            )
             input.stateUnknown -> GlobalAlert(
                 kind = GlobalAlertKind.STATE_UNKNOWN,
                 text = TEXT_STATE_UNKNOWN,
@@ -171,12 +180,13 @@ object GlobalStatusPolicy {
         }
         val stateLabelOverride = when {
             !input.connected -> null
+            input.inferenceTerminated -> TEXT_INFERENCE_TERMINATED_STATE
             input.validationError -> TEXT_VALIDATION_STATE
             input.stateUnknown -> TEXT_UNKNOWN_STATE
             else -> null
         }
         val stateFault = input.connected && (
-            input.validationError || input.stateUnknown || input.protectFailed
+            input.validationError || input.inferenceTerminated || input.stateUnknown || input.protectFailed
             )
         return GlobalStatusUi(
             connected = input.connected,
@@ -203,8 +213,15 @@ object GlobalStatusInputFactory {
         val bodyState = RobotBodyStateMapper.map(skillState).state
         // 尚未收到首帧 SkillState 时不算“状态未知”（避免连接初期/校验失败时误报）；
         // 收到未知/过期快照或请求超时才算状态未知。
+        val bodyStale = bodyState == RobotBodyState.STALE
+        val inferenceTerminated = bodyStale &&
+            InferenceProcessPolicy.isTerminated(uiState.inference)
+        val staleSilent = bodyStale &&
+            !inferenceTerminated &&
+            !uiState.stateUnknown &&
+            !uiState.stateSyncError
         val stateUnknown = uiState.stateUnknown ||
-            bodyState == RobotBodyState.STALE ||
+            (bodyStale && !staleSilent) ||
             (skillState != null && bodyState == RobotBodyState.UNKNOWN)
         val disconnectedInSession = !connected && (inSession || uiState.stateUnknown)
         return GlobalStatusInput(
@@ -214,6 +231,7 @@ object GlobalStatusInputFactory {
             stopUnconfirmed = StopSafetyPolicy.isUnconfirmed(stopFeedback),
             protectFailed = uiState.protectFailed ||
                 uiState.protectionState == ProtectionState.PROTECT_FAILED,
+            inferenceTerminated = inferenceTerminated,
             stateUnknown = stateUnknown,
             stoppedLocked = stopFeedback.stoppedLocked || uiState.controlStopLatched,
             validationError = validationError,
