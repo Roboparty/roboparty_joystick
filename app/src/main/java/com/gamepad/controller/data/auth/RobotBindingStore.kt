@@ -85,7 +85,9 @@ class RobotBindingStore internal constructor(
         /** 最近一次经鉴权 /api/about 读取到的真实设备信息，仅用于离线历史/详情展示。 */
         val hostname: String = "",
         val model: String = "",
-        val firmwareVersion: String = ""
+        val firmwareVersion: String = "",
+        /** 非空表示这是本机虚拟机器人的绑定；关闭开发者模式时从界面隐藏。 */
+        val virtualId: String = ""
     )
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -139,7 +141,10 @@ class RobotBindingStore internal constructor(
         tlsSpkiSha256: String,
         host: String,
         port: Int = DEFAULT_PORT,
-        softwareSn: String = ""
+        softwareSn: String = "",
+        hostname: String = "",
+        model: String = "",
+        virtualId: String = ""
     ): Binding {
         val binding = Binding(
             serial = serial,
@@ -149,7 +154,10 @@ class RobotBindingStore internal constructor(
             tlsSpkiSha256 = tlsSpkiSha256,
             host = host,
             port = port,
-            boundAt = System.currentTimeMillis()
+            boundAt = System.currentTimeMillis(),
+            hostname = hostname,
+            model = model,
+            virtualId = virtualId
         )
         val updated = loadAll()
             .filterNot { it.serial == serial || (it.host == host && it.port == port) }
@@ -237,6 +245,21 @@ class RobotBindingStore internal constructor(
             if (next == null) prefs.remove(KEY_ACTIVE) else prefs.putString(KEY_ACTIVE, next)
         }
         return true
+    }
+
+    /** 删除全部虚拟机器人绑定，保留真实机器人绑定；若当前选择被删则切到剩余第一条。 */
+    fun removeVirtualBindings(): List<Binding> {
+        val all = loadAll()
+        val removed = all.filter { it.virtualId.isNotBlank() }
+        if (removed.isEmpty()) return emptyList()
+        val remaining = all.filter { it.virtualId.isBlank() }
+        writeStored(remaining)
+        val active = prefs.getString(KEY_ACTIVE, null)
+        if (removed.any { bindingKey(it) == active }) {
+            val next = remaining.firstOrNull()?.let { bindingKey(it) }
+            if (next == null) prefs.remove(KEY_ACTIVE) else prefs.putString(KEY_ACTIVE, next)
+        }
+        return removed
     }
 
     /** 清除本机全部机器人绑定；不触碰 AppKeyStore 里的 Keystore 密钥。 */

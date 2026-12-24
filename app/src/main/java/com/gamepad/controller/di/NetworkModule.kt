@@ -6,7 +6,10 @@ package com.gamepad.controller.di
 import android.content.Context
 import com.gamepad.controller.data.config.ConnectionConfig
 import com.gamepad.controller.data.service.GamepadInputManager
+import com.gamepad.controller.data.service.RoutedControlChannel
+import com.gamepad.controller.data.service.VirtualControlChannel
 import com.gamepad.controller.data.service.WssControlChannel
+import com.gamepad.controller.data.virtual.VirtualRobotManager
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.domain.service.GamepadInputService
 import dagger.Binds
@@ -25,8 +28,12 @@ object NetworkModule {
     @Singleton
     fun provideControlChannel(
         @ApplicationContext context: Context,
-        config: ConnectionConfig
-    ): ControlChannel = WssControlChannel(context, config)
+        config: ConnectionConfig,
+        virtualRobots: VirtualRobotManager
+    ): ControlChannel = RoutedControlChannel(
+        realChannel = WssControlChannel(context, config),
+        virtualChannel = VirtualControlChannel(virtualRobots)
+    )
 }
 
 @Module

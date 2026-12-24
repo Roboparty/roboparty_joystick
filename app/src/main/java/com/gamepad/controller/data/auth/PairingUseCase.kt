@@ -7,6 +7,9 @@ import android.content.Context
 import android.os.Build
 import com.gamepad.controller.data.config.ConnectionConfig
 import com.gamepad.controller.data.settings.EndpointStore
+import com.gamepad.controller.data.virtual.VirtualRobotManager
+import com.gamepad.controller.data.virtual.VirtualTargets
+import com.gamepad.controller.data.virtual.VirtualVerifyResult
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import javax.inject.Inject
@@ -94,19 +97,21 @@ class PairingUseCase internal constructor(
     private val aboutClient: RobotAboutClient,
     private val trustClient: RobotTrustClient,
     private val deviceName: String,
-    private val identityProbe: suspend (String, Int, String) -> Boolean
+    private val identityProbe: suspend (String, Int, String) -> Boolean,
+    private val virtualRobots: VirtualRobotManager? = null
 ) {
     @Inject
     constructor(
         @ApplicationContext context: Context,
         endpoints: EndpointStore,
-        config: ConnectionConfig
+        config: ConnectionConfig,
+        virtualRobots: VirtualRobotManager
     ) : this(
         keys = AppKeyAccess(AppKeyStore(context)),
         bindingStore = RobotBindingStore(context),
         endpoints = EndpointAccess(endpoints),
         client = PairingClient(config.auth.timeoutMs.toInt()),
-        aboutClient = RobotAboutClient(config.auth.timeoutMs.toInt()),
+        aboutClient = RobotAboutClient(config.auth.timeoutMs.toInt(), virtualRobots),
         trustClient = RobotTrustClient(config.auth.timeoutMs.toInt()),
         deviceName = Build.MODEL,
         identityProbe = { host, port, pin ->
@@ -118,7 +123,8 @@ class PairingUseCase internal constructor(
             } catch (e: Exception) {
                 false
             }
-        }
+        },
+        virtualRobots = virtualRobots
     )
 
     internal constructor(
@@ -136,16 +142,18 @@ class PairingUseCase internal constructor(
             } catch (e: Exception) {
                 false
             }
-        }
+        },
+        virtualRobots: VirtualRobotManager? = null
     ) : this(
         keys = keys,
         bindingStore = bindingStore,
         endpoints = endpoints,
         client = client,
-        aboutClient = RobotAboutClient(),
+        aboutClient = RobotAboutClient(5000, virtualRobots),
         trustClient = RobotTrustClient(),
         deviceName = deviceName,
-        identityProbe = identityProbe
+        identityProbe = identityProbe,
+        virtualRobots = virtualRobots
     )
 
     data class Session(
@@ -196,6 +204,11 @@ class PairingUseCase internal constructor(
         port: Int
     ): RobotBindingStore.Binding? {
         if (host.isBlank() || port <= 0) return null
+        if (VirtualTargets.isVirtualHost(host)) {
+            return bindingStore.loadAll().firstOrNull {
+                it.host == host && (port <= 0 || it.port == port) && it.virtualId.isNotBlank()
+            }
+        }
         val ordered = bindingStore.loadAll()
             .filter { it.tlsSpkiSha256.isNotBlank() }
             .sortedWith(
@@ -236,6 +249,16 @@ class PairingUseCase internal constructor(
         target: RobotBindingStore.Binding? = bindingStore.load()
     ): List<PairedApp> {
         val binding = target ?: throw IllegalStateException("当前没有已绑定机器人")
+        if (VirtualTargets.isVirtualHost(binding.host)) {
+            return listOf(
+                PairedApp(
+                    appKeyId = keys.appKeyId().ifBlank { VIRTUAL_APP_KEY_ID },
+                    deviceName = deviceName,
+                    scopes = listOf("read", "control"),
+                    createdAt = ""
+                )
+            )
+        }
         val appKeyId = keys.appKeyId()
         if (appKeyId.isBlank()) throw IllegalStateException("尚未配对：缺少本机 App 密钥")
         try {
@@ -258,6 +281,17 @@ class PairingUseCase internal constructor(
         target: RobotBindingStore.Binding? = bindingStore.load()
     ): PairedApp? {
         val binding = target ?: throw IllegalStateException("当前没有已绑定机器人")
+        if (VirtualTargets.isVirtualHost(binding.host)) {
+            return PairedApp(
+                appKeyId = appKeyId.trim(),
+                deviceName = deviceName,
+                scopes = listOf("read", "control"),
+                createdAt = "",
+                revoked = true,
+                revokedAt = "",
+                revokedReason = "virtual"
+            )
+        }
         val ownKeyId = keys.appKeyId()
         if (ownKeyId.isBlank()) throw IllegalStateException("尚未配对：缺少本机 App 密钥")
         val keyId = appKeyId.trim()
@@ -295,6 +329,7 @@ class PairingUseCase internal constructor(
 
     suspend fun supportsColorPairing(host: String, port: Int): Boolean {
         if (host.isBlank() || port <= 0) return false
+        if (VirtualTargets.isVirtualHost(host)) return virtualRobots?.get(VirtualTargets.idFromHost(host).orEmpty()) != null
         return try {
             aboutClient.fetchPublic(host, port).features.contains("pair-color-v1")
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -313,6 +348,19 @@ class PairingUseCase internal constructor(
     private suspend fun startSession(method: String): Session {
         val host = endpoints.serverHost
         val port = endpoints.serverPort
+        if (VirtualTargets.isVirtualHost(host)) {
+            val manager = virtualRobots
+                ?: throw IllegalStateException("虚拟机器人后端不可用")
+            val session = manager.startSession(host, method)
+                ?: throw IllegalStateException("未知的虚拟机器人")
+            return Session(
+                sessionId = session.sessionId,
+                method = session.method,
+                expiresAt = session.expiresAt,
+                ttl = session.ttl,
+                timing = manager.replayTiming()
+            )
+        }
         val result = try {
             client.startSession(
                 host,
@@ -344,6 +392,11 @@ class PairingUseCase internal constructor(
             ?: throw IllegalArgumentException("请输入 6 位数字配对码")
         val host = endpoints.serverHost
         val port = endpoints.serverPort
+        if (VirtualTargets.isVirtualHost(host)) {
+            val manager = virtualRobots ?: throw IllegalStateException("虚拟机器人后端不可用")
+            val verified = manager.verifyCode(host, sessionId, code)
+            return completeVirtualVerification(verified, port)
+        }
         val result = try {
             client.verifyCode(
                 host,
@@ -367,6 +420,11 @@ class PairingUseCase internal constructor(
             ?: throw IllegalArgumentException("请按顺序选择 4 次颜色")
         val host = endpoints.serverHost
         val port = endpoints.serverPort
+        if (VirtualTargets.isVirtualHost(host)) {
+            val manager = virtualRobots ?: throw IllegalStateException("虚拟机器人后端不可用")
+            val verified = manager.verifyColors(host, sessionId, normalized)
+            return completeVirtualVerification(verified, port)
+        }
         val result = try {
             client.verifyColors(
                 host,
@@ -388,6 +446,11 @@ class PairingUseCase internal constructor(
     suspend fun replayColor(sessionId: String): PairTiming {
         val host = endpoints.serverHost
         val port = endpoints.serverPort
+        if (VirtualTargets.isVirtualHost(host)) {
+            val manager = virtualRobots ?: throw IllegalStateException("虚拟机器人后端不可用")
+            if (manager.profileForHost(host) == null) throw IllegalStateException("未知的虚拟机器人")
+            return manager.replayTiming()
+        }
         val result = try {
             client.replay(host, port, sessionId, keys.ensurePublicKeyBase64())
         } catch (e: PairingException) {
@@ -405,6 +468,10 @@ class PairingUseCase internal constructor(
     suspend fun cancelPairing(sessionId: String) {
         val host = endpoints.serverHost
         val port = endpoints.serverPort
+        if (VirtualTargets.isVirtualHost(host)) {
+            virtualRobots?.cancelPairing(host)
+            return
+        }
         val result = try {
             client.cancel(host, port, sessionId, keys.ensurePublicKeyBase64())
         } catch (e: PairingException) {
@@ -414,6 +481,62 @@ class PairingUseCase internal constructor(
         }
         if (!result.ok) {
             throw IllegalStateException("机器人未确认取消配对")
+        }
+    }
+
+    private fun completeVirtualVerification(
+        verified: VirtualVerifyResult,
+        port: Int
+    ): Outcome {
+        when (verified) {
+            is VirtualVerifyResult.Failure -> {
+                val suffix = verified.remainingAttempts
+                    ?.takeIf { it > 0 }
+                    ?.let { "，剩余 $it 次尝试" }
+                    .orEmpty()
+                val message = when (verified.code) {
+                    "PAIR_CODE_INVALID" -> "配对码错误，请检查后重试$suffix"
+                    "PAIR_COLOR_INVALID" -> "颜色序列错误，请重新查看虚拟配对提示后再试$suffix"
+                    "PAIR_SESSION_MISMATCH" -> "配对会话与当前虚拟机器人不匹配，请重新发起配对"
+                    else -> "虚拟配对失败"
+                }
+                throw PairingFailure(
+                    code = verified.code,
+                    baseMessage = message,
+                    remainingAttempts = verified.remainingAttempts
+                )
+            }
+            is VirtualVerifyResult.Ok -> {
+                val profile = verified.profile
+                val virtualId = profile.id
+                val canonicalHost = VirtualTargets.host(virtualId)
+                val targetPort = port.takeIf { it > 0 } ?: RobotBindingStore.DEFAULT_PORT
+                val appKeyId = keys.appKeyId().ifBlank { VIRTUAL_APP_KEY_ID }
+                if (keys.appKeyId().isBlank()) keys.setAppKeyId(appKeyId)
+                bindingStore.savePairing(
+                    serial = VirtualTargets.serial(virtualId),
+                    machineId = VirtualTargets.machineId(virtualId),
+                    deviceSpkiSha256 = VirtualTargets.deviceSpki(virtualId),
+                    tlsSpkiSha256 = VirtualTargets.tlsSpki(virtualId),
+                    host = canonicalHost,
+                    port = targetPort,
+                    softwareSn = VirtualTargets.softwareSn(virtualId),
+                    hostname = VirtualTargets.displayName(profile.name),
+                    model = profile.model,
+                    virtualId = virtualId
+                )
+                endpoints.setServerHost(canonicalHost)
+                endpoints.setServerPort(targetPort)
+                return Outcome(
+                    serial = VirtualTargets.serial(virtualId),
+                    softwareSn = VirtualTargets.softwareSn(virtualId),
+                    appKeyId = appKeyId,
+                    replaced = 0,
+                    tlsSpkiSha256 = VirtualTargets.tlsSpki(virtualId),
+                    host = canonicalHost,
+                    port = targetPort
+                )
+            }
         }
     }
 
@@ -449,6 +572,10 @@ class PairingUseCase internal constructor(
             host = host,
             port = port
         )
+    }
+
+    private companion object {
+        const val VIRTUAL_APP_KEY_ID = "virtual-app-key"
     }
 
     private fun mapPairingError(e: PairingException): PairingFailure {
