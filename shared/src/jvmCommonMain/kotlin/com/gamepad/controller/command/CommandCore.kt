@@ -4,6 +4,8 @@
 package com.gamepad.controller.command
 
 import com.gamepad.controller.data.auth.PairingSessionCoordinator
+import com.gamepad.controller.data.service.RoutedControlChannel
+import com.gamepad.controller.data.service.VirtualControlChannel
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.domain.service.ControlChannel
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +51,12 @@ class CommandCore(
     )
 
     private val developerCommands = DeveloperCommandHandler(developer)
+    private val virtualChannel: VirtualControlChannel? = when (val current = channel) {
+        is RoutedControlChannel -> current.virtualChannel
+        is VirtualControlChannel -> current
+        else -> null
+    }
+    private val virtualSimCommands = VirtualSimCommandHandler(developer, virtualChannel)
     private val wifiCommands = WifiCommandHandler(wifi)
 
     private val discoveryCommands = DiscoveryCommandHandler(
@@ -198,7 +206,7 @@ class CommandCore(
     // ==================== 命令表 ====================
 
     private fun specs(): List<CommandSpec> =
-        developerCommands.specs() + pairingCommands.specs() + wifiCommands.specs() +
+        developerCommands.specs() + virtualSimCommands.specs() + pairingCommands.specs() + wifiCommands.specs() +
             discoveryCommands.specs() + confirmCommands.specs() + hapticsCommands.specs() +
             batteryCommands.specs() + safetyCommands.specs() + stopCommands.specs() +
             diagnosticCommands.specs() + otaCommands.specs() + voiceCommands.specs() +

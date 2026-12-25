@@ -6,6 +6,12 @@ package com.roboparty.desktop
 import com.gamepad.controller.command.CommandReply
 import com.gamepad.controller.data.virtual.VirtualTargets
 import com.gamepad.controller.domain.model.AppRoute
+import com.gamepad.controller.domain.model.BatteryAlertLevel
+import com.gamepad.controller.domain.model.GlobalAlertKind
+import com.gamepad.controller.domain.model.LeaseState
+import com.gamepad.controller.domain.model.ProtectionState
+import com.gamepad.controller.domain.model.RobotBodyState
+import com.gamepad.controller.domain.model.StopStage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -351,6 +357,299 @@ class DesktopCommandTest {
     }
 
     @Test
+    fun `virtual simulator commands drive desktop UI and share HTTP CLI semantics`() {
+        val root = Files.createTempDirectory("rp-desktop-sim")
+        val registry = DesktopCommandRegistry()
+        val handheld = createWindow(root, windowProfiles.first { it.id == "handheld" }, registry)
+        val tablet = createWindow(root, windowProfiles.first { it.id == "tablet" }, registry)
+        val server = DesktopControlServer(registry, 0)
+        server.start()
+        val portFile = root.resolve("control-port")
+        writePortFile(portFile, server.port)
+        try {
+            // ---- 掌机窗口：CLI injection drives shared UI state ----
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "dev on").code)
+            val added = registry.dispatch("handheld", "virtual add 掌机模拟")
+            assertEquals(CommandReply.OK, added.code)
+            val robotId = added.body.substringAfter("id=").substringBefore(' ')
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "virtual select $robotId").code)
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "connect").code)
+            val hc = handheld.controller
+            waitUntil { hc.connected && hc.controlController.state.value.leaseState == LeaseState.HELD }
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "confirm start").code)
+
+            val battery = runCtl(
+                portFile,
+                listOf(
+                    "--window", "handheld",
+                    "virtual", "telemetry", "battery", "15", "--voltage", "47.5", "--temp", "33"
+                )
+            )
+            assertEquals(0, battery.first)
+            assertTrue(battery.second.contains("battery=1 soc=15.0 voltage=47.50"))
+            waitUntil { hc.batterySocPercent == 15f }
+            assertEquals(15, hc.homeUi.batteryPercent)
+            assertEquals(BatteryAlertLevel.LOW, hc.globalStatus.battery?.level)
+            assertEquals(GlobalAlertKind.BATTERY_LOW, hc.globalStatus.alert?.kind)
+
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "telemetry", "imu", "--yaw", "30")).first
+            )
+            assertEquals(
+                0,
+                runCtl(
+                    portFile,
+                    listOf(
+                        "--window", "handheld",
+                        "virtual", "telemetry", "motors", "4", "--error-code", "5", "--temp", "41"
+                    )
+                ).first
+            )
+            assertTrue(registry.dispatch("handheld", "diag status").body.contains("battery=1 imu=1 motors=4"))
+            assertTrue(registry.dispatch("handheld", "diag battery").body.contains("soc=15.0"))
+            assertTrue(registry.dispatch("handheld", "diag imu").body.contains("euler_yaw=30.000"))
+            assertTrue(registry.dispatch("handheld", "diag motors").body.contains("error=5"))
+            val batteryStatus = registry.dispatch("handheld", "battery status").body
+            assertTrue(batteryStatus.contains("real_soc=15.0"))
+            assertTrue(batteryStatus.contains("source=real"))
+
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "telemetry", "battery", "8")).first
+            )
+            waitUntil { hc.globalStatus.alert?.kind == GlobalAlertKind.BATTERY_CRITICAL }
+
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "skill", "catalog", "default")).first
+            )
+            val runSkill = runCtl(
+                portFile,
+                listOf(
+                    "--window", "handheld",
+                    "virtual", "skill", "run", "wave/motion/wave", "--progress", "0.5"
+                )
+            )
+            assertEquals(0, runSkill.first)
+            assertTrue(runSkill.second.contains("state=playing"))
+            waitUntil { hc.controlController.state.value.skillState?.activeSkill == "wave/motion/wave" }
+            assertEquals(0.5f, hc.controlController.state.value.skillState?.playbackProgress)
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "skill", "complete")).first
+            )
+            assertEquals(1f, hc.controlController.state.value.skillState?.playbackProgress)
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "skill", "abort")).first
+            )
+            waitUntil { hc.controlController.state.value.skillState?.activeSkill.isNullOrEmpty() }
+
+            assertEquals(
+                0,
+                runCtl(
+                    portFile,
+                    listOf("--window", "handheld", "virtual", "state", "protection", "protect_failed")
+                ).first
+            )
+            waitUntil { hc.controlController.state.value.protectionState == ProtectionState.PROTECT_FAILED }
+            val protectedStop = registry.dispatch("handheld", "stop status").body
+            assertTrue(protectedStop.contains("protection=protect_failed"))
+            assertTrue(protectedStop.contains("protect_failed=1"))
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "state", "protection", "none")).first
+            )
+            waitUntil { hc.controlController.state.value.protectionState == ProtectionState.NONE }
+
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "state", "stale")).first
+            )
+            waitUntil { hc.bodyStatus.state == RobotBodyState.STALE }
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "state", "unknown")).first
+            )
+            waitUntil { hc.bodyStatus.state == RobotBodyState.UNKNOWN }
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "state", "normal")).first
+            )
+            waitUntil { hc.bodyStatus.state == RobotBodyState.INFERENCE }
+
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "inference", "stop")).first
+            )
+            assertTrue(registry.dispatch("handheld", "status").body.contains("inference=STOPPED"))
+            assertEquals(
+                0,
+                runCtl(
+                    portFile,
+                    listOf("--window", "handheld", "virtual", "inference", "start", "--policy", "amp")
+                ).first
+            )
+            assertTrue(registry.dispatch("handheld", "status").body.contains("inference=RUNNING/amp"))
+            assertEquals(
+                0,
+                runCtl(
+                    portFile,
+                    listOf("--window", "handheld", "virtual", "inference", "policy", "soft")
+                ).first
+            )
+            assertTrue(registry.dispatch("handheld", "status").body.contains("inference=RUNNING/soft"))
+
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "lease", "busy")).first
+            )
+            waitUntil { hc.controlController.state.value.leaseState == LeaseState.BUSY }
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "control request").code)
+            waitUntil { hc.controlController.state.value.leaseState == LeaseState.HELD }
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "lease", "lost")).first
+            )
+            waitUntil { hc.controlController.state.value.leaseState == LeaseState.LOST }
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "control request").code)
+            waitUntil { hc.controlController.state.value.leaseState == LeaseState.HELD }
+
+            assertEquals(
+                0,
+                runCtl(
+                    portFile,
+                    listOf(
+                        "--window", "handheld",
+                        "virtual", "lease", "takeover", "--from", "平板", "--request-id", "t1"
+                    )
+                ).first
+            )
+            assertTrue(registry.dispatch("handheld", "status").body.contains("takeover_request=t1"))
+            waitUntil { hc.controlController.state.value.takeoverRequest?.requestId == "t1" }
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "takeover reject").code)
+            assertTrue(registry.dispatch("handheld", "status").body.contains("takeover_request=none"))
+            assertEquals(
+                0,
+                runCtl(
+                    portFile,
+                    listOf("--window", "handheld", "virtual", "lease", "takeover", "--request-id", "t2")
+                ).first
+            )
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "takeover accept").code)
+            val accepted = registry.dispatch("handheld", "status").body
+            assertTrue(accepted.contains("takeover_status=accepted"))
+            assertTrue(accepted.contains("lease_state=IDLE"))
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "control request").code)
+            waitUntil { hc.controlController.state.value.leaseState == LeaseState.HELD }
+
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "stop", "fail")).first
+            )
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "stop request").code)
+            waitUntil { hc.controlController.stopFeedback.value.stage == StopStage.UNCONFIRMED }
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "stop", "normal")).first
+            )
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "stop request").code)
+            waitUntil { hc.controlController.stopFeedback.value.stage == StopStage.CONFIRMED }
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "stop clear").code)
+            waitUntil { hc.controlController.stopFeedback.value.stage == StopStage.IDLE }
+
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "stop", "unreachable")).first
+            )
+            assertEquals(CommandReply.FAILED, registry.dispatch("handheld", "stop request").code)
+            assertTrue(registry.dispatch("handheld", "stop status").body.contains("stop_unreachable=1"))
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "stop", "normal")).first
+            )
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "stop request").code)
+            waitUntil { hc.controlController.stopFeedback.value.stage == StopStage.CONFIRMED }
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "stop clear").code)
+            waitUntil { hc.controlController.stopFeedback.value.stage == StopStage.IDLE }
+
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "link", "drop")).first
+            )
+            assertTrue(registry.dispatch("handheld", "status").body.contains("conn=DISCONNECTED"))
+            waitUntil { !hc.connected && hc.controlController.state.value.stateUnknown }
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "link", "restore")).first
+            )
+            waitUntil { hc.connected && !hc.controlController.state.value.stateUnknown }
+            assertTrue(registry.dispatch("handheld", "status").body.contains("conn=CONNECTED"))
+
+            assertEquals(
+                0,
+                runCtl(portFile, listOf("--window", "handheld", "virtual", "reset")).first
+            )
+            val resetTelemetry = registry.dispatch("handheld", "diag status").body
+            assertTrue(resetTelemetry.contains("battery=0 imu=0 motors=0"))
+            assertTrue(registry.dispatch("handheld", "stop status").body.contains("protection=none"))
+
+            // ---- 平板窗口：HTTP 与 CLI 触发同一套命令与结果 ----
+            assertEquals(CommandReply.OK, registry.dispatch("tablet", "dev on").code)
+            val tAdded = registry.dispatch("tablet", "virtual add 平板模拟")
+            val tId = tAdded.body.substringAfter("id=").substringBefore(' ')
+            assertEquals(CommandReply.OK, registry.dispatch("tablet", "virtual select $tId").code)
+            assertEquals(CommandReply.OK, registry.dispatch("tablet", "connect").code)
+            val tc = tablet.controller
+            waitUntil { tc.connected && tc.controlController.state.value.leaseState == LeaseState.HELD }
+            val httpBattery = post(
+                "http://127.0.0.1:${server.port}/command?window=tablet",
+                "virtual telemetry battery 42 --voltage 48.2"
+            )
+            assertEquals(200, httpBattery.first)
+            assertEquals(0, httpBattery.third)
+            assertTrue(httpBattery.second.contains("battery=1 soc=42.0 voltage=48.20"))
+            val cliStatus = runCtl(
+                portFile,
+                listOf("--window", "tablet", "virtual", "telemetry", "status")
+            )
+            assertEquals(0, cliStatus.first)
+            assertTrue(cliStatus.second.contains("battery=1 soc=42.0 voltage=48.20"))
+            assertTrue(registry.dispatch("tablet", "diag battery").body.contains("soc=42.0"))
+            waitUntil { tc.batterySocPercent == 42f }
+            assertEquals(42, tc.homeUi.batteryPercent)
+            assertEquals(BatteryAlertLevel.NORMAL, tc.globalStatus.battery?.level)
+
+            val httpBad = post(
+                "http://127.0.0.1:${server.port}/command?window=tablet",
+                "virtual telemetry battery 999"
+            )
+            assertEquals(CommandReply.BAD_ARGS, httpBad.third)
+            val cliBad = runCtl(
+                portFile,
+                listOf("--window", "tablet", "virtual", "telemetry", "battery", "999")
+            )
+            assertEquals(CommandReply.BAD_ARGS, cliBad.first)
+
+            // 清理两个窗口。
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "disconnect").code)
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "virtual clear").code)
+            assertEquals(CommandReply.OK, registry.dispatch("handheld", "dev off").code)
+            assertEquals(CommandReply.OK, registry.dispatch("tablet", "disconnect").code)
+            assertEquals(CommandReply.OK, registry.dispatch("tablet", "virtual clear").code)
+            assertEquals(CommandReply.OK, registry.dispatch("tablet", "dev off").code)
+            assertEquals("robots=0", registry.dispatch("handheld", "virtual list").body)
+            assertEquals("robots=0", registry.dispatch("tablet", "virtual list").body)
+        } finally {
+            server.stop()
+            handheld.destroy()
+            tablet.destroy()
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `control config supports fixed port port file and off switch`() {
         val dir = java.nio.file.Paths.get("/tmp/rp-control-test")
         assertEquals(
@@ -373,6 +672,21 @@ class DesktopCommandTest {
                 dir
             )
         )
+    }
+
+    private fun waitUntil(timeoutMs: Long = 4_000L, condition: () -> Boolean) {
+        val start = System.currentTimeMillis()
+        while (!condition()) {
+            if (System.currentTimeMillis() - start > timeoutMs) {
+                error("condition not met within ${timeoutMs}ms")
+            }
+            Thread.sleep(10L)
+        }
+    }
+
+    private fun runCtl(portFile: java.nio.file.Path, args: List<String>): Pair<Int, String> {
+        val script = findCtlScript() ?: error("desktop/scripts/ctl not found")
+        return runCtl(script, listOf("--port-file", portFile.toString()) + args)
     }
 
     private fun get(url: String): String {

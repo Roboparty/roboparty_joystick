@@ -42,6 +42,16 @@ desktop/scripts/ctl --window handheld ui route settings --tab about
 desktop/scripts/ctl --window tablet ui route discover
 ```
 
+### 虚拟机器人可控模拟（共享 `virtual` 调试命令）
+
+默认虚拟机器人保持正常连接/推理/默认策略/停止回执，无随机故障、默认无遥测与技能目录；遥测、技能、断连、租约异常、状态过期/未知、停止失败/无法送达、保护状态与推理/策略只由下列显式命令注入（`--id <id>` 可指定当前选中外的虚拟机器人，Android adb 广播与桌面 CLI/HTTP 共用同一实现与返回码）：
+
+- 遥测：`virtual telemetry status|battery <0..100>|imu [--roll --pitch --yaw]|motors [count]|reset`（结果同时进入 `diag battery/imu/motors` 与电池告警 UI）。
+- 技能：`virtual skill status|catalog [list|set <id...>|default|clear]|run <id> [--progress P]|progress P|complete|abort|reset`。
+- 状态/保护/推理：`virtual state status|normal|stale|unknown|body <...>|protection <...>`；`virtual inference status|start [--policy P]|stop|policy P`。
+- 断连/租约/停止：`virtual link status|drop|restore`；`virtual lease status|lost|busy|held|release|takeover|outcome|clear`；`virtual stop status|normal|fail|unreachable`。
+- 重置：`virtual reset [--id ID]` 清除指定/当前虚拟机器人全部模拟注入并恢复正常状态；`virtual clear` 同步清除其模拟状态。
+
 ### 命令行切页/导航（`ui` 组）
 
 - `ui status`：输出当前 `route=... settings_tab=...`。

@@ -223,7 +223,10 @@ class DeveloperCommandHandler(
         return CommandReply.ok(
             "id=${row.id} name=${row.name} connected=${if (debug.connected) 1 else 0} " +
                 "lease=${debug.lease} body=${debug.bodyState} frames=${debug.frameCount} " +
-                "last_input=\"${debug.lastInput}\" stop=${debug.lastStopReceipt}"
+                "last_input=\"${debug.lastInput}\" stop=${debug.lastStopReceipt} " +
+                "policy=${debug.policy} telemetry=${debug.telemetry} skill=${debug.skill} " +
+                "protection=${debug.protection} state_fault=${debug.stateFault} " +
+                "stop_mode=${debug.stopMode} link=${debug.link} takeover=${debug.takeover}"
         )
     }
 

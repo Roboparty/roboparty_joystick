@@ -13,6 +13,7 @@ import com.gamepad.controller.data.auth.UseCasePairingBackend
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.virtual.VirtualRobotDebugState
 import com.gamepad.controller.data.virtual.VirtualRobotProfile
+import com.gamepad.controller.data.virtual.VirtualRobotTelemetry
 import com.gamepad.controller.data.virtual.VirtualTargets
 import com.gamepad.controller.domain.model.AppOverlay
 import com.gamepad.controller.domain.model.AppRoute
@@ -143,6 +144,8 @@ class DesktopSessionController(
         private set
     var stopFeedbackState by mutableStateOf(StopFeedbackState())
         private set
+    var virtualTelemetry by mutableStateOf(VirtualRobotTelemetry())
+        private set
 
     val controlController: RobotControlController by lazy {
         RobotControlController(
@@ -199,11 +202,24 @@ class DesktopSessionController(
         scope.launch {
             controlController.stopFeedback.collect { stopFeedbackState = it }
         }
+        scope.launch {
+            session.virtualChannel.telemetry.collect {
+                virtualTelemetry = it ?: VirtualRobotTelemetry()
+            }
+        }
     }
 
     // ==================== 派生状态 ====================
 
     val connected: Boolean get() = session.virtualChannel.isConnected.value
+
+    /** 虚拟遥测 SOC（仅在已连接时透出；默认无遥测不伪造）。 */
+    val batterySocPercent: Float?
+        get() = if (connected) {
+            virtualTelemetry.battery?.soc?.takeIf { it.isFinite() && it >= 0f }
+        } else {
+            null
+        }
 
     private fun visibleBindings(): List<RobotBindingStore.Binding> {
         val revision = bindingRevision
@@ -273,7 +289,7 @@ class DesktopSessionController(
                     connected = connected,
                     appVersion = session.appInfo.versionName,
                     body = bodyStatus,
-                    batterySocPercent = null
+                    batterySocPercent = batterySocPercent
                 )
             )
         }
@@ -352,7 +368,7 @@ class DesktopSessionController(
                     firmwareVersion = connectedBinding()?.firmwareVersion?.takeIf { it.isNotBlank() },
                     connectionMode = if (connected) "虚拟连接" else null,
                     speedLimitLabel = if (connected) hostPortLabel else null,
-                    batterySoc = null,
+                    batterySoc = batterySocPercent,
                     bodyStatus = bodyStatus,
                     leaseState = if (connected) controlState.leaseState else LeaseState.IDLE,
                     appBlocked = if (connected) controlState.appBlocked else false,
@@ -383,7 +399,7 @@ class DesktopSessionController(
                     stopFeedback = stopFeedbackState,
                     inSession = confirmState.inSession,
                     validationError = validationError,
-                    batterySocPercent = null,
+                    batterySocPercent = batterySocPercent,
                     onControl = sessionState.route == AppRoute.CONTROL
                 )
             )

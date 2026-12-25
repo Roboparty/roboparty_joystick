@@ -47,6 +47,7 @@ import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.RoutedControlChannel
 import com.gamepad.controller.data.service.StickLatencyProbe
+import com.gamepad.controller.data.service.VirtualControlChannel
 import com.gamepad.controller.data.service.WssControlChannel
 import com.gamepad.controller.data.settings.DeveloperModeStore
 import com.gamepad.controller.data.settings.EndpointStore
@@ -3010,6 +3011,30 @@ class RobotControlViewModel(
         observeSkillEvents()
         observeDeveloperState()
         setupChannelCallbacks()
+        setupVirtualTelemetry()
+    }
+
+    /**
+     * 虚拟机器人遥测只由共享虚拟通道的显式调试注入产生；真实 WSS 回调保持不变。
+     * 仅当虚拟通道处于连接态时才发布遥测（默认 none，不伪造）。
+     */
+    private fun setupVirtualTelemetry() {
+        val virtualChannel = when (val current = controlChannel) {
+            is RoutedControlChannel -> current.virtualChannel
+            is VirtualControlChannel -> current
+            else -> null
+        } ?: return
+        viewModelScope.launch {
+            virtualChannel.telemetry.collect { telemetry ->
+                _telemetry.value = TelemetryState(
+                    batteryData = telemetry?.battery,
+                    imuData = telemetry?.imu,
+                    motors = telemetry?.motors.orEmpty(),
+                    motorCount = telemetry?.motorCount ?: 0
+                )
+                _motorsEnabled.value = telemetry?.motors.orEmpty().any { it.mode != 0 }
+            }
+        }
     }
 
     /**

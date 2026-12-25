@@ -152,7 +152,7 @@ class RobotControlController(
     private var controlStateRequestJob: Job? = null
     private var controlStateRequestSeq = 0L
     @Volatile private var controlPulseButtons: Set<GamepadButton> = emptySet()
-    private val controlPulseJobs = mutableMapOf<GamepadButton, Job>()
+    private val controlPulseJobs = java.util.concurrent.ConcurrentHashMap<GamepadButton, Job>()
     private var virtualTurnLeft = false
     private var virtualTurnRight = false
     private var virtualYawX = 0f
@@ -171,7 +171,7 @@ class RobotControlController(
     private val inputMerger = InputMerger()
     @Volatile private var routeBlocked = false
     private val virtualStickActive = mutableMapOf<FieldGroup, Boolean>()
-    private val injectHoldJobs = mutableMapOf<String, Job>()
+    private val injectHoldJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private val jobs = java.util.concurrent.CopyOnWriteArrayList<Job>()
     private var closed = false
 

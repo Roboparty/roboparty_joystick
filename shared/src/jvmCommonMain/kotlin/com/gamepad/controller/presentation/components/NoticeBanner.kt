@@ -6,6 +6,7 @@ package com.gamepad.controller.presentation.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -15,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -25,6 +27,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gamepad.controller.domain.model.TakeoverOutcome
+import com.gamepad.controller.domain.model.TakeoverRequest
+import com.gamepad.controller.domain.model.TakeoverStatus
+import com.gamepad.controller.presentation.components.rp.RpBanner
+import com.gamepad.controller.presentation.components.rp.RpBannerLevel
+import com.gamepad.controller.presentation.theme.RpColors
 import kotlinx.coroutines.delay
 import roboparty.v1.Status.Notice
 import roboparty.v1.Status.NoticeSeverity
@@ -118,6 +126,84 @@ fun StatusBanner(
                     .size(14.dp)
                     .clickable { onDismiss() }
             )
+        }
+    }
+}
+
+/** 接管请求/结果横幅（Android 与桌面共享同一套文案与交互）。 */
+@Composable
+fun TakeoverRequestBanner(
+    request: TakeoverRequest,
+    onReject: () -> Unit,
+    onAccept: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(RpColors.Raise)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f, fill = false)) {
+            Text(
+                text = "接管控制权请求",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = RpColors.WarnFg
+            )
+            Text(
+                text = "${request.displayName} 请求接管；确认后释放当前控制权，拒绝则继续操控",
+                fontSize = 12.sp,
+                color = RpColors.TextSecondary
+            )
+        }
+        TextButton(onClick = onReject) {
+            Text("拒绝", fontSize = 13.sp, color = RpColors.TextSecondary)
+        }
+        TextButton(onClick = onAccept) {
+            Text("确认让出", fontSize = 13.sp, color = RpColors.BrandText)
+        }
+    }
+}
+
+@Composable
+fun TakeoverOutcomeBanner(
+    outcome: TakeoverOutcome,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val retryable = outcome.status in setOf(
+        TakeoverStatus.WAITING,
+        TakeoverStatus.REJECTED,
+        TakeoverStatus.EXPIRED,
+        TakeoverStatus.SUPERSEDED,
+        TakeoverStatus.CANCELLED
+    )
+    val level = if (outcome.status in setOf(
+            TakeoverStatus.ACCEPTED,
+            TakeoverStatus.RELEASED
+        )
+    ) {
+        RpBannerLevel.INFO
+    } else {
+        RpBannerLevel.WARN
+    }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+    ) {
+        RpBanner(
+            text = outcome.displayMessage,
+            level = level,
+            fontSizeSp = 13f
+        )
+        if (retryable) {
+            TextButton(onClick = onRetry) {
+                Text("重试", color = RpColors.BrandText, fontSize = 13.sp)
+            }
         }
     }
 }

@@ -49,5 +49,14 @@ data class VirtualRobotDebugState(
     val bodyState: String = "-",
     val lastInput: String = "-",
     val frameCount: Long = 0L,
-    val lastStopReceipt: String = "-"
+    val lastStopReceipt: String = "-",
+    /** 以下为可控模拟摘要（仅显式调试命令改变，默认 normal/none/-）。 */
+    val policy: String = "-",
+    val telemetry: String = "none",
+    val skill: String = "-",
+    val protection: String = "none",
+    val stateFault: String = "none",
+    val stopMode: String = "normal",
+    val link: String = "up",
+    val takeover: String = "none"
 )

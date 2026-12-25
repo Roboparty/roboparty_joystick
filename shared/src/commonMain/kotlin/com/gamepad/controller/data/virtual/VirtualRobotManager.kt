@@ -63,6 +63,13 @@ class VirtualRobotManager(
     private val _debugStates = MutableStateFlow(emptyMap<String, VirtualRobotDebugState>())
     val debugStates: StateFlow<Map<String, VirtualRobotDebugState>> = _debugStates.asStateFlow()
 
+    private val removalListeners = mutableListOf<(Set<String>) -> Unit>()
+
+    /** 虚拟控制通道注册清理回调，机器人档案删除/清空时同步清掉进程内模拟状态。 */
+    fun addRemovalListener(listener: (Set<String>) -> Unit) {
+        removalListeners += listener
+    }
+
     init {
         val loaded = loadProfiles()
         var changed = false
@@ -128,6 +135,7 @@ class VirtualRobotManager(
         val target = current.firstOrNull { it.id == id.trim() } ?: return false
         updateProfiles(current.filterNot { it.id == target.id })
         _debugStates.value = _debugStates.value - target.id
+        removalListeners.forEach { it(setOf(target.id)) }
         return true
     }
 
@@ -135,6 +143,10 @@ class VirtualRobotManager(
         val removed = _profiles.value
         updateProfiles(emptyList())
         _debugStates.value = emptyMap()
+        if (removed.isNotEmpty()) {
+            val ids = removed.map { it.id }.toSet()
+            removalListeners.forEach { it(ids) }
+        }
         return removed
     }
 

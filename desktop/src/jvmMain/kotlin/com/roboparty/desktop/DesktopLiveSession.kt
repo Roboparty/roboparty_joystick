@@ -337,11 +337,14 @@ class DesktopLiveSession(
         controller.setHapticsEnabled(enabled)
     }
 
-    override fun batterySnapshot(): BatteryCommandSnapshot = BatteryCommandSnapshot(
-        realSoc = null,
-        injectedSoc = debugBatterySoc,
-        effectiveSoc = debugBatterySoc
-    )
+    override fun batterySnapshot(): BatteryCommandSnapshot {
+        val realSoc = channel.telemetry.value?.battery?.soc?.takeIf { it.isFinite() && it >= 0f }
+        return BatteryCommandSnapshot(
+            realSoc = realSoc,
+            injectedSoc = debugBatterySoc,
+            effectiveSoc = debugBatterySoc ?: realSoc
+        )
+    }
 
     override fun setDebugBatterySoc(percent: Float) {
         debugBatterySoc = percent
@@ -522,6 +525,7 @@ class DesktopLiveSession(
             InputSourceId.Command -> "command"
             is InputSourceId.Device -> "device:${inputSource.id}"
         }
+        val telemetry = channel.telemetry.value
         return DiagnosticCommandSnapshot(
             connected = controller.connected,
             route = status?.route?.name?.removePrefix("ROUTE_STATE_"),
@@ -529,10 +533,10 @@ class DesktopLiveSession(
                 current.state.name.removePrefix("STATE_") +
                     if (current.policy.isNotBlank()) "/${current.policy}" else ""
             },
-            battery = null,
-            imu = null,
-            motors = emptyList(),
-            motorCount = 0,
+            battery = telemetry?.battery,
+            imu = telemetry?.imu,
+            motors = telemetry?.motors.orEmpty(),
+            motorCount = telemetry?.motorCount ?: 0,
             notices = state.notices.size,
             activeNotice = notice?.code,
             inputSource = source,

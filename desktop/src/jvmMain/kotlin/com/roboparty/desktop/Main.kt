@@ -4,10 +4,14 @@
 package com.roboparty.desktop
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.focusable
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -73,8 +77,11 @@ import com.gamepad.controller.presentation.components.AppShell
 import com.gamepad.controller.presentation.components.AppShellState
 import com.gamepad.controller.presentation.components.ControlWorkspaceRoute
 import com.gamepad.controller.presentation.components.DeviceDiscoveryPage
+import com.gamepad.controller.presentation.components.NoticeBanner
 import com.gamepad.controller.presentation.components.PairingFlowPage
 import com.gamepad.controller.presentation.components.RobotStagePlaceholder
+import com.gamepad.controller.presentation.components.TakeoverOutcomeBanner
+import com.gamepad.controller.presentation.components.TakeoverRequestBanner
 import com.gamepad.controller.presentation.components.VirtualPairingLampContent
 import com.gamepad.controller.presentation.platform.LocalAppClock
 import com.gamepad.controller.presentation.platform.LocalRobotFrontPainter
@@ -647,7 +654,7 @@ private fun DesktopWindow(
                     inSession = controller.confirmState.inSession,
                     validationError = controller.confirmState.failure != null ||
                         controller.confirmState.mode == com.gamepad.controller.domain.model.ConfirmPageMode.VALIDATION_ERROR,
-                    batteryPercent = null,
+                    batteryPercent = controller.batterySocPercent,
                     stageContent = { _, _, _, _, stageModifier ->
                         RobotStagePlaceholder(
                             detailMode = false,
@@ -672,6 +679,55 @@ private fun DesktopWindow(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
+            },
+            overlayContent = {
+                val takeoverRequest = controller.controlState.takeoverRequest
+                val takeoverOutcome = controller.controlState.takeoverOutcome
+                val activeNotice = controller.controlState.activeNotice
+                if (takeoverRequest != null || takeoverOutcome != null || activeNotice != null) {
+                    val onControl = controller.sessionState.route == AppRoute.CONTROL
+                    val controlOpHeightDp = (profile.configHeightDp *
+                        if (profile.terminal == TerminalType.HANDHELD) 0.17f else 0.13f)
+                        .coerceIn(66f, 112f)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = if (onControl) Alignment.Start else Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .align(if (onControl) Alignment.TopStart else Alignment.TopCenter)
+                            .padding(
+                                start = if (onControl) (metrics.contentPaddingDp * 1.4f).dp else 0.dp,
+                                top = if (onControl) (controlOpHeightDp + 8f).dp else 10.dp
+                            )
+                            .widthIn(max = if (onControl) 300.dp else 520.dp)
+                            .zIndex(6f)
+                    ) {
+                        when {
+                            takeoverRequest != null -> TakeoverRequestBanner(
+                                request = takeoverRequest,
+                                onReject = {
+                                    controller.controlController.respondTakeover(
+                                        takeoverRequest.requestId,
+                                        accept = false
+                                    )
+                                },
+                                onAccept = {
+                                    controller.controlController.respondTakeover(
+                                        takeoverRequest.requestId,
+                                        accept = true
+                                    )
+                                }
+                            )
+                            takeoverOutcome != null -> TakeoverOutcomeBanner(
+                                outcome = takeoverOutcome,
+                                onRetry = { controller.requestControl() }
+                            )
+                            activeNotice != null -> NoticeBanner(
+                                notice = activeNotice,
+                                onDismiss = { id -> controller.controlController.dismissNotice(id) }
+                            )
+                        }
+                    }
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
