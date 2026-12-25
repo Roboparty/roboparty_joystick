@@ -22,6 +22,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.Locale
+import com.gamepad.controller.presentation.stage.AndroidRobotStage
 
 /**
  * 控制工作台机器人舞台：与首页共用 [RobotStage]，场景切到原生 T14 控制场景。
@@ -33,7 +34,7 @@ import java.util.Locale
  */
 @Composable
 fun ControlRobotStage(
-    stage: RobotStage,
+    stage: AndroidRobotStage,
     sceneState: StageSceneState,
     metrics: RpLayoutMetrics,
     modifier: Modifier = Modifier,
@@ -74,7 +75,7 @@ fun ControlRobotStage(
 
 private class ControlStageSurfaceView(
     context: Context,
-    private val stage: RobotStage
+    private val stage: AndroidRobotStage
 ) : SurfaceView(context), SurfaceHolder.Callback {
     private var attached = false
     private var viewWidth = 0

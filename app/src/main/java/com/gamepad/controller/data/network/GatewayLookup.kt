@@ -8,10 +8,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
-import dagger.hilt.android.qualifiers.ApplicationContext
 import java.net.Inet4Address
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * 当前 WiFi 网络的网关地址。
@@ -20,9 +17,8 @@ import javax.inject.Singleton
  * 地址会跟着 DHCP 变，App 不需要写死 IP。优先看 WiFi：机器人热点没有外网时，
  * 系统默认网络可能是蜂窝或 VPN。
  */
-@Singleton
-class GatewayLookup @Inject constructor(
-    @ApplicationContext private val context: Context
+class GatewayLookup(
+    private val context: Context
 ) {
     fun currentGatewayHost(): String? = try {
         val manager = context.getSystemService(ConnectivityManager::class.java)

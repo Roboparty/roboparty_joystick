@@ -1,12 +1,12 @@
 import java.util.Properties
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
-    alias(libs.plugins.hilt)
-    alias(libs.plugins.ksp)
+    alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.compose.multiplatform)
     alias(libs.plugins.kotlin.serialization)
-    alias(libs.plugins.protobuf)
 }
 
 val localProperties = Properties().apply {
@@ -18,7 +18,7 @@ val localProperties = Properties().apply {
 
 android {
     namespace = "com.gamepad.controller"
-    compileSdk = 34
+    compileSdk = 35
     ndkVersion = "26.1.10909125"
 
     defaultConfig {
@@ -93,17 +93,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
-    }
-
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.8"
     }
 
     packaging {
@@ -113,47 +105,30 @@ android {
     }
 }
 
-protobuf {
-    protoc {
-        // Keep in sync with `protobuf-runtime` in gradle/libs.versions.toml.
-        artifact = "com.google.protobuf:protoc:3.25.5"
-    }
-    generateProtoTasks {
-        all().forEach { task ->
-            task.builtins {
-                create("java") { option("lite") }
-            }
-        }
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
 dependencies {
+    implementation(project(":shared"))
+    implementation(project(":protocol"))
+
     // --- AndroidX Core ---
     implementation(libs.core.ktx)
     implementation(libs.lifecycle.runtime.ktx)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.activity.compose)
 
-    // --- Jetpack Compose ---
-    implementation(platform(libs.compose.bom))
-    implementation(libs.compose.ui)
-    implementation(libs.compose.ui.graphics)
-    implementation(libs.compose.ui.tooling.preview)
+    // --- Compose Multiplatform ---
+    implementation(libs.compose.runtime)
+    implementation(libs.compose.foundation)
     implementation(libs.compose.material3)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.ui.tooling.preview)
     implementation(libs.compose.material.icons.extended)
     debugImplementation(libs.compose.ui.tooling)
-    debugImplementation(libs.compose.ui.test.manifest)
-
-    // --- Navigation Compose ---
-    implementation(libs.navigation.compose)
-
-    // --- Hilt DI ---
-    implementation(libs.hilt.android)
-    ksp(libs.hilt.compiler)
-    implementation(libs.hilt.navigation.compose)
-
-    // --- Lottie ---
-    implementation("com.airbnb.android:lottie-compose:6.6.7")
 
     // --- Coroutines ---
     implementation(libs.kotlinx.coroutines.android)
@@ -165,13 +140,10 @@ dependencies {
     // --- WSS/JSON app gateway ---
     implementation(libs.okhttp)
 
-    // --- Protocol Buffers (rp_server /ws binary frames) ---
-    implementation(libs.protobuf.javalite)
 
     // --- Testing ---
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.ext)
     androidTestImplementation(libs.espresso.core)
-    androidTestImplementation(platform(libs.compose.bom))
-    androidTestImplementation(libs.compose.ui.test.junit4)
+    androidTestImplementation(libs.compose.ui.test)
 }

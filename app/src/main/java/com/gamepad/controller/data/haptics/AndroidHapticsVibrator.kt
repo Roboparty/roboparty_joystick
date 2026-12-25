@@ -14,9 +14,6 @@ import com.gamepad.controller.domain.model.HapticsEvent
 import com.gamepad.controller.domain.model.HapticsTriggerOutcome
 import com.gamepad.controller.domain.model.HapticsVibrator
 import com.gamepad.controller.domain.model.TerminalType
-import dagger.hilt.android.qualifiers.ApplicationContext
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /** Android Vibrator 适配：无马达/权限/调用失败都不抛出，由策略静默降级。 */
 internal class AndroidHapticsVibrator(context: Context) : HapticsVibrator {
@@ -63,9 +60,8 @@ internal class AndroidHapticsVibrator(context: Context) : HapticsVibrator {
     }
 }
 
-@Singleton
-class HapticsController @Inject constructor(
-    @ApplicationContext context: Context
+class HapticsController(
+    context: Context
 ) {
     private val engine = HapticsEngine(AndroidHapticsVibrator(context))
 
@@ -75,12 +71,13 @@ class HapticsController @Inject constructor(
         terminal: TerminalType
     ): HapticsTriggerOutcome {
         val outcome = engine.trigger(event, enabled, terminal)
+        val suppressed = outcome.suppressedReason
         Log.i(
             TAG,
             "event=${event.wire} terminal=${terminal.name.lowercase()} enabled=${if (enabled) 1 else 0} " +
                 "accepted=${if (outcome.accepted) 1 else 0} " +
                 "result=${when {
-                    outcome.suppressedReason != null -> "suppressed_${outcome.suppressedReason.name.lowercase()}"
+                    suppressed != null -> "suppressed_${suppressed.name.lowercase()}"
                     outcome.vibrateSucceeded == true -> "vibrated"
                     else -> "vibrate_failed_degraded"
                 }} pattern=${event.timingsMs.joinToString(",")}"

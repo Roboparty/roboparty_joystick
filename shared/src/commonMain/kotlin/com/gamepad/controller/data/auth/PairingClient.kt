@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 [cenliey]
+
+package com.gamepad.controller.data.auth
+
+import com.gamepad.controller.platform.ioDispatcher
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+private data class PairStartRequest(
+    val appPublicKey: String,
+    val deviceName: String,
+    val method: String = "code"
+)
+
+@Serializable
+data class PairStartSession(
+    val sessionId: String = "",
+    val method: String = "code",
+    val expiresAt: Long = 0L,
+    val ttl: Int = 0,
+    val timing: PairTiming = PairTiming()
+)
+
+@Serializable
+private data class PairVerifyRequest(
+    val sessionId: String,
+    val code: String,
+    val appPublicKey: String,
+    val deviceName: String
+)
+
+@Serializable
+private data class PairVerifyColorsRequest(
+    val sessionId: String,
+    val colors: List<String>,
+    val appPublicKey: String,
+    val deviceName: String
+)
+
+@Serializable
+private data class PairSessionRequest(
+    val sessionId: String,
+    val appPublicKey: String
+)
+
+@Serializable
+data class PairReplayResult(
+    val ok: Boolean = false,
+    val timing: PairTiming = PairTiming()
+)
+
+@Serializable
+data class PairCancelResult(
+    val ok: Boolean = false
+)
+
+@Serializable
+data class PairError(
+    val code: String = "",
+    val message: String = "",
+    val remainingSeconds: Long? = null,
+    val blockedUntil: Double? = null,
+    val remainingAttempts: Int? = null
+)
+
+@Serializable
+internal data class PairErrorEnvelope(
+    val error: PairError = PairError()
+)
+
+@Serializable
+data class PairResult(
+    val ok: Boolean = false,
+    val appKeyId: String = "",
+    val scopes: List<String> = emptyList(),
+    val replaced: List<String> = emptyList(),
+    val identity: PairingIdentity? = null
+)
+
+/** 配对接口返回的业务错误（保留服务端错误码与封禁/剩余次数信息，便于 UI 映射提示）。 */
+class PairingException(
+    val code: String,
+    message: String,
+    val remainingSeconds: Long? = null,
+    val blockedUntil: Double? = null,
+    val remainingAttempts: Int? = null
+) : Exception(message)
+
+/** 可注入的配对 HTTP 传输层（JVM 测试用 fake，正式走配对引导 HTTPS）。 */
+interface PairingTransport {
+    fun post(host: String, port: Int, path: String, body: String): String
+}
+
+/**
+ * 掌机发起的 6 位码 / 灯色序列配对 HTTP 客户端。
+ *
+ * 首次配对时 App 还没有绑定 TLS pin，因此只有本客户端的配对引导请求使用
+ * 配对外临时 trust-all（基于机器人 AP 的受控本地连接）；配对成功后保存返回的
+ * `tlsSpkiSha256`，之后 IdentityClient/WssControlChannel 仍严格按 pin 校验，
+ * 不存在全局关闭 TLS 校验的路径。
+ */
+class PairingClient(
+    private val timeoutMs: Int = 5000,
+    private val transport: PairingTransport = defaultPairingTransport(timeoutMs)
+) {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    suspend fun startSession(
+        host: String,
+        port: Int,
+        appPublicKey: String,
+        deviceName: String,
+        method: String = "code"
+    ): PairStartSession = withContext(ioDispatcher()) {
+        val body = json.encodeToString(PairStartRequest(appPublicKey, deviceName, method))
+        val text = transport.post(host, port, "/pair/session/start", body)
+        json.decodeFromString<PairStartSession>(text)
+    }
+
+    suspend fun verifyCode(
+        host: String,
+        port: Int,
+        sessionId: String,
+        code: String,
+        appPublicKey: String,
+        deviceName: String
+    ): PairResult = withContext(ioDispatcher()) {
+        val body = json.encodeToString(PairVerifyRequest(sessionId, code, appPublicKey, deviceName))
+        val text = transport.post(host, port, "/pair/session/verify", body)
+        json.decodeFromString<PairResult>(text)
+    }
+
+    suspend fun verifyColors(
+        host: String,
+        port: Int,
+        sessionId: String,
+        colors: List<String>,
+        appPublicKey: String,
+        deviceName: String
+    ): PairResult = withContext(ioDispatcher()) {
+        val body = json.encodeToString(
+            PairVerifyColorsRequest(sessionId, colors, appPublicKey, deviceName)
+        )
+        val text = transport.post(host, port, "/pair/session/verify", body)
+        json.decodeFromString<PairResult>(text)
+    }
+
+    suspend fun replay(
+        host: String,
+        port: Int,
+        sessionId: String,
+        appPublicKey: String
+    ): PairReplayResult = withContext(ioDispatcher()) {
+        val body = json.encodeToString(PairSessionRequest(sessionId, appPublicKey))
+        val text = transport.post(host, port, "/pair/session/replay", body)
+        json.decodeFromString<PairReplayResult>(text)
+    }
+
+    suspend fun cancel(
+        host: String,
+        port: Int,
+        sessionId: String,
+        appPublicKey: String
+    ): PairCancelResult = withContext(ioDispatcher()) {
+        val body = json.encodeToString(PairSessionRequest(sessionId, appPublicKey))
+        val text = transport.post(host, port, "/pair/session/cancel", body)
+        json.decodeFromString<PairCancelResult>(text)
+    }
+}

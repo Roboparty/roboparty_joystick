@@ -16,7 +16,6 @@ import com.gamepad.controller.presentation.stage.StageLifecycle
 import com.gamepad.controller.presentation.stage.StageQualityPolicy
 import com.gamepad.controller.presentation.stage.StageStats
 import com.gamepad.controller.presentation.stage.RobotStage
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -24,8 +23,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
-import javax.inject.Inject
-import javax.inject.Singleton
 
 data class LoadTestUiState(
     val visible: Boolean = false,
@@ -41,9 +38,8 @@ data class LoadTestUiState(
  * 隐藏渲染负载测试控制器：默认关闭，广播命令启停/配置/采样。
  * 它在主线程之外维护 4Hz 指标快照、自动画质降档和多设备能力探测。
  */
-@Singleton
-class LoadTestController @Inject constructor(
-    @ApplicationContext private val context: Context,
+class LoadTestController(
+    private val context: Context,
     private val appScope: CoroutineScope
 ) {
     private val _state = kotlinx.coroutines.flow.MutableStateFlow(LoadTestUiState())

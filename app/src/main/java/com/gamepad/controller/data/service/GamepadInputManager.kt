@@ -14,15 +14,12 @@ import com.gamepad.controller.data.model.packet.AxesState
 import com.gamepad.controller.domain.model.RawInput
 import com.gamepad.controller.domain.model.StickMath
 import com.gamepad.controller.domain.service.GamepadInputService
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * 输入管理器
@@ -34,9 +31,8 @@ import javax.inject.Singleton
  * - 径向死区过滤 + 缩放补偿
  * - 输出 RawInput 到 ViewModel
  */
-@Singleton
-class GamepadInputManager @Inject constructor(
-    @ApplicationContext private val context: Context
+class GamepadInputManager(
+    private val context: Context
 ) : GamepadInputService, InputManager.InputDeviceListener {
 
     private val inputManager: InputManager =
@@ -66,7 +62,7 @@ class GamepadInputManager @Inject constructor(
 
     override fun rawInputFlow(): Flow<RawInput> = _rawInputFlow.asStateFlow()
 
-    fun setInputCallback(callback: ((RawInput) -> Unit)?) {
+    override fun setInputCallback(callback: ((RawInput) -> Unit)?) {
         inputCallback = callback
     }
 

@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# 桌面预览本机控制口 CLI：把命令发给仅监听 127.0.0.1 的桌面 HTTP 控制口。
+# 语法/返回 `ok ...` 或 `err code=N ...`/退出码 0..6 与 adb 广播命令核心一致。
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+用法: ctl [--window <handheld|tablet>] [--port <port>] [--port-file <file>] <command...>
+      ctl [--port <port>] [--port-file <file>] windows
+      ctl --help
+
+说明:
+  - 控制口只绑定 127.0.0.1；端口来自 --port、ROBOPARTY_DESKTOP_CONTROL_PORT 或端口文件
+    （默认 <用户数据目录>/roboparty-joystick/control-port，可用 --port-file 或
+    ROBOPARTY_DESKTOP_CONTROL_PORT_FILE 指定）。
+  - --window 省略时由桌面注册表选择当前活跃/第一个窗口。
+  - 命令在对应窗口的 UI 主调度线程执行，语法、返回与退出码和 adb 广播命令一致。
+  - 示例:
+      ctl --window handheld status
+      ctl --window tablet virtual add "平板虚拟"
+      ctl --window handheld ui route settings --tab about
+      ctl windows
+USAGE
+}
+
+WINDOW=""
+PORT=""
+PORT_FILE=""
+ARGS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --window)
+            [[ $# -ge 2 ]] || { echo "ctl: --window 缺少值" >&2; exit 1; }
+            WINDOW="$2"
+            shift 2
+            ;;
+        --window=*)
+            WINDOW="${1#--window=}"
+            shift
+            ;;
+        --port)
+            [[ $# -ge 2 ]] || { echo "ctl: --port 缺少值" >&2; exit 1; }
+            PORT="$2"
+            shift 2
+            ;;
+        --port=*)
+            PORT="${1#--port=}"
+            shift
+            ;;
+        --port-file)
+            [[ $# -ge 2 ]] || { echo "ctl: --port-file 缺少值" >&2; exit 1; }
+            PORT_FILE="$2"
+            shift 2
+            ;;
+        --port-file=*)
+            PORT_FILE="${1#--port-file=}"
+            shift
+            ;;
+        --)
+            shift
+            while [[ $# -gt 0 ]]; do ARGS+=("$1"); shift; done
+            break
+            ;;
+        *)
+            ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+default_port_file() {
+    local base
+    case "$(uname -s 2>/dev/null || echo Linux)" in
+        Darwin*)
+            base="$HOME/Library/Application Support"
+            ;;
+        MINGW*|MSYS*|CYGWIN*)
+            base="${LOCALAPPDATA:-${APPDATA:-$HOME/AppData/Local}}"
+            ;;
+        *)
+            base="${XDG_DATA_HOME:-$HOME/.local/share}"
+            ;;
+    esac
+    printf '%s/roboparty-joystick/control-port' "$base"
+}
+
+if [[ -z "$PORT" ]]; then
+    PORT="${ROBOPARTY_DESKTOP_CONTROL_PORT:-}"
+    if [[ -n "$PORT" ]]; then
+        case "${PORT,,}" in
+            off|disabled|disable|false|none)
+                echo "err code=3 桌面控制口已关闭（ROBOPARTY_DESKTOP_CONTROL_PORT=$PORT）"
+                exit 3
+                ;;
+        esac
+    fi
+fi
+if [[ -z "$PORT" ]]; then
+    PF="${PORT_FILE:-${ROBOPARTY_DESKTOP_CONTROL_PORT_FILE:-}}"
+    [[ -n "$PF" ]] || PF="$(default_port_file)"
+    if [[ ! -r "$PF" ]]; then
+        echo "err code=3 桌面控制口不可达：找不到端口文件 $PF（先启动桌面预览，或设置 --port）"
+        exit 3
+    fi
+    PORT="$(tr -d '[:space:]' < "$PF")"
+    if ! [[ "$PORT" =~ ^[0-9]+$ ]]; then
+        echo "err code=3 桌面控制口端口文件无效: $PF"
+        exit 3
+    fi
+fi
+if ! [[ "$PORT" =~ ^[0-9]+$ ]]; then
+    echo "err code=3 桌面控制口端口无效: $PORT"
+    exit 3
+fi
+
+if [[ ${#ARGS[@]} -eq 0 ]]; then
+    usage >&2
+    exit 1
+fi
+
+if [[ "${ARGS[0]}" == "windows" && ${#ARGS[@]} -eq 1 ]]; then
+    body_file="$(mktemp)"
+    err_file="$(mktemp)"
+    trap 'rm -f "$body_file" "$err_file"' EXIT
+    if ! curl -sS --max-time 5 -o "$body_file" "http://127.0.0.1:${PORT}/windows" 2>"$err_file"; then
+        echo "err code=3 桌面控制口不可达（127.0.0.1:${PORT}；先启动桌面预览）"
+        exit 3
+    fi
+    cat "$body_file"
+    printf '\n'
+    exit 0
+fi
+
+quote_arg() {
+    local a="$1"
+    if [[ -z "$a" ]]; then
+        printf '""'
+    elif [[ "$a" =~ [[:space:]\'\"] ]]; then
+        if [[ "$a" != *'"'* ]]; then
+            printf '"%s"' "$a"
+        elif [[ "$a" != *"'"* ]]; then
+            printf "'%s'" "$a"
+        else
+            printf '%s' "$a"
+        fi
+    else
+        printf '%s' "$a"
+    fi
+}
+
+payload=""
+for i in "${!ARGS[@]}"; do
+    q="$(quote_arg "${ARGS[$i]}")"
+    if [[ $i -eq 0 ]]; then
+        payload="$q"
+    else
+        payload="$payload $q"
+    fi
+done
+
+query=""
+if [[ -n "$WINDOW" ]]; then
+    if ! [[ "$WINDOW" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+        echo "err code=1 非法窗口名: $WINDOW"
+        exit 1
+    fi
+    query="?window=$WINDOW"
+fi
+
+body_file="$(mktemp)"
+err_file="$(mktemp)"
+trap 'rm -f "$body_file" "$err_file"' EXIT
+if ! curl -sS --max-time 30 -X POST -o "$body_file" --data-binary "$payload" \
+    "http://127.0.0.1:${PORT}/command${query}" 2>"$err_file"; then
+    echo "err code=3 桌面控制口不可达（127.0.0.1:${PORT}；先启动桌面预览）"
+    exit 3
+fi
+body="$(cat "$body_file")"
+printf '%s\n' "$body"
+if [[ "$body" =~ ^err\ code=([0-6])([[:space:]]|$) ]]; then
+    exit "${BASH_REMATCH[1]}"
+elif [[ "$body" == ok || "$body" == ok\ * ]]; then
+    exit 0
+else
+    exit 6
+fi

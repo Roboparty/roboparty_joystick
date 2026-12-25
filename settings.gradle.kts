@@ -37,4 +37,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "GamepadController"
+include(":protocol")
 include(":app")
+include(":shared")
+include(":desktop")
