@@ -338,4 +338,34 @@ class RobotControlControllerTest {
             assertNotNull(ui.protection)
         }
     }
+
+    @Test
+    fun `stale pending at already reached step does not block next transition`() = runBlocking {
+        val h = Harness()
+        try {
+            h.connect()
+            // 模拟状态快照已到达目标、但确认协程续体尚未清掉 pending 的竞态窗口。
+            val field = RobotControlController::class.java.getDeclaredField("_controlWorkspacePending")
+            field.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val pending = field.get(h.controller) as kotlinx.coroutines.flow.MutableStateFlow<com.gamepad.controller.domain.model.ControlPendingRequest?>
+            pending.value = com.gamepad.controller.domain.model.ControlPendingRequest(
+                ControlStep.INFERENCE,
+                "stale"
+            )
+
+            h.controller.onControlWorkspaceStateClick(ControlStep.DISABLED)
+            val dialog = h.controller.controlWorkspaceDialog.value
+            assertNotNull(dialog)
+            assertEquals(ControlStep.DISABLED, dialog?.plan?.targetStep)
+            assertNull(h.controller.controlWorkspacePending.value)
+            h.controller.onControlWorkspaceDialogConfirm()
+            waitUntil {
+                h.controller.state.value.skillState?.state == "disabled" &&
+                    h.controller.controlWorkspacePending.value == null
+            }
+        } finally {
+            h.close()
+        }
+    }
 }

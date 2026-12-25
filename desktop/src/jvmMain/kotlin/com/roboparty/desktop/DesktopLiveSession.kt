@@ -291,40 +291,17 @@ class DesktopLiveSession(
         speedFault: Boolean
     ): CommandReply {
         if (!controller.connected) return CommandReply.notReady("not connected; run: connect")
-        val host = controller.connectedHost ?: session.settings.serverHost.orEmpty()
-        val port = session.settings.serverPort ?: VirtualTargets.DEFAULT_PORT
-        val binding = session.bindingStore.bindingFor(host, port) ?: session.bindingStore.load()
-        val identity = channel.identity.value
-        val negotiated = channel.negotiatedProtocolVersion.value
-        val features = channel.features.value + identity?.features.orEmpty()
-        val speedSync = if (speedFault) {
-            SpeedSyncState.Failed("受控检查：速度同步失败", recoverable = true)
-        } else {
-            SpeedSyncState.Unavailable
-        }
-        val failure = RobotValidationGate.validate(
-            ConfirmGateInput(
-                bindingPresent = binding != null,
-                bindingTlsPin = binding?.tlsSpkiSha256,
-                bindingDeviceSpki = binding?.spkiSha256,
-                identity = identity,
-                protocolVersion = negotiated ?: identity?.protocolVersion,
-                features = features,
-                minProtocolVersion = minProtocolVersion ?: CONFIRM_MIN_PROTOCOL_VERSION,
-                requiredFeatures = CONFIRM_REQUIRED_CONTROL_FEATURES +
-                    listOfNotNull(additionalRequiredFeature).toSet(),
-                speedSync = speedSync
-            )
+        val failure = controller.sessionController.runConnectionValidation(
+            connected = true,
+            request = com.gamepad.controller.presentation.ConfirmValidationRequest(
+                minProtocolVersion = minProtocolVersion,
+                additionalFeatures = listOfNotNull(additionalRequiredFeature).toSet(),
+                speedFault = speedFault
+            ),
+            navigate = true,
+            forConnection = false,
+            haptic = true
         )
-        controller.confirmState = ConfirmFlowReducer.reduce(
-            controller.confirmState,
-            ConfirmFlowEvent.ValidationCompleted(
-                connected = true,
-                failure = failure,
-                speedSync = speedSync
-            )
-        )
-        controller.commandNavigate(AppRoute.CONFIRM, null)
         val state = controller.confirmState
         return CommandReply.ok(
             buildString {

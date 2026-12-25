@@ -285,6 +285,7 @@ class RobotControlController(
     }
 
     fun onControlWorkspaceStateClick(target: ControlStep) {
+        clearStalePendingIfReached()
         val ui = currentControlWorkspaceUi()
         when (ui.roleOf(target)) {
             com.gamepad.controller.domain.model.ControlStepperRole.ACTIVE ->
@@ -316,11 +317,21 @@ class RobotControlController(
         return true
     }
 
+    private fun clearStalePendingIfReached() {
+        val pending = _controlWorkspacePending.value ?: return
+        val body = RobotBodyStateMapper.map(channel.skillState.value).state
+        if (ControlWorkspacePolicy.stepOf(body) == pending.targetStep) {
+            // 状态快照可能先于确认协程续体可见；已到达目标的陈旧 pending 不应挡住下一次切换。
+            _controlWorkspacePending.value = null
+        }
+    }
+
     private fun requestControlState(target: ControlStep) {
         if (_controlWorkspaceDialog.value != null) {
             toast("请先处理当前确认弹窗", warn = true)
             return
         }
+        clearStalePendingIfReached()
         val input = workspaceInputNow()
         val ui = ControlWorkspacePolicy.derive(input)
         if (!ui.canRequestState) {
@@ -390,6 +401,7 @@ class RobotControlController(
             onControlWorkspaceDialogConfirm()
             return
         }
+        clearStalePendingIfReached()
         val ui = currentControlWorkspaceUi()
         val target = ui.primaryTarget
         if (target == null) {
@@ -412,6 +424,7 @@ class RobotControlController(
             onControlWorkspaceDialogCancel()
             return
         }
+        clearStalePendingIfReached()
         val ui = currentControlWorkspaceUi()
         val target = ui.backTarget
         if (target == null) {

@@ -7,6 +7,7 @@ import com.gamepad.controller.data.virtual.VirtualTargets
 import com.gamepad.controller.domain.model.AppRoute
 import com.gamepad.controller.domain.model.ConfirmPageMode
 import com.gamepad.controller.domain.model.DiscoveryEvent
+import com.gamepad.controller.domain.model.MyDevicesPrimaryAction
 import com.gamepad.controller.domain.model.SAFETY_NOTICE_VERSION
 import com.gamepad.controller.domain.model.SettingsCenterPolicy
 import com.gamepad.controller.domain.model.SettingsGroup
@@ -18,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,6 +63,7 @@ class DesktopSessionFlowTest {
             val colorSession = session.pairingUseCase.startColorPairing()
             session.pairingUseCase.submitColors(colorSession.sessionId, robot.pairingColors)
             assertTrue(session.isVirtualPaired(robot))
+            controller.refreshBindings()
 
             controller.syncCandidates()
             val displayKey = robot.id
@@ -183,6 +186,102 @@ class DesktopSessionFlowTest {
             scopeA.cancel()
             scopeB.cancel()
             root.toFile().deleteRecursively()
+        }
+    }
+
+
+    @Test
+    fun `desktop keeps base warning toast and confirm fallback semantics`() = runBlocking {
+        val dir = Files.createTempDirectory("rp-desktop-capabilities")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val profile = windowProfiles.first { it.id == "handheld" }
+            val session = DesktopWindowSession(profile, dir)
+            val controller = DesktopSessionController(session, profile, scope)
+
+            controller.onMyDevicesPrimaryAction(MyDevicesPrimaryAction.ENTER_CONTROL)
+            assertEquals("当前设备不可进入控制", controller.toastMessage)
+            assertTrue(controller.toastWarning)
+
+            controller.onMyDevicesPrimaryAction(MyDevicesPrimaryAction.OPEN_CONFIRM)
+            assertEquals(AppRoute.CONFIRM, controller.sessionState.route)
+        } finally {
+            scope.cancel()
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `desktop switching second virtual robot refreshes summary and safety identity`() = runBlocking {
+        val dir = Files.createTempDirectory("rp-desktop-switch")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val profile = windowProfiles.first { it.id == "handheld" }
+            val session = DesktopWindowSession(profile, dir)
+            val controller = DesktopSessionController(session, profile, scope)
+            repeat(10) { controller.onAboutVersionTap() }
+            assertTrue(controller.addVirtualRobot("机器人A"))
+            assertTrue(controller.addVirtualRobot("机器人B"))
+            val robotA = session.virtualRobots.all().first { it.name == "机器人A" }
+            val robotB = session.virtualRobots.all().first { it.name == "机器人B" }
+            val hostA = VirtualTargets.host(robotA.id)
+            val hostB = VirtualTargets.host(robotB.id)
+            for (robot in listOf(robotA, robotB)) {
+                val host = VirtualTargets.host(robot.id)
+                session.settings.serverHost = host
+                session.settings.serverPort = VirtualTargets.DEFAULT_PORT
+                val colorSession = session.pairingUseCase.startColorPairing()
+                session.pairingUseCase.submitColors(colorSession.sessionId, robot.pairingColors)
+                assertTrue(session.isVirtualPaired(robot))
+                controller.refreshBindings()
+            }
+
+            fun connect(robot: com.gamepad.controller.data.virtual.VirtualRobotProfile) {
+                controller.syncCandidates()
+                val candidate = controller.discoveryState.devices.firstOrNull { it.virtualId == robot.id }
+                    ?: error("虚拟候选未进入发现列表")
+                controller.applyDiscovery(DiscoveryEvent.CardClick(candidate.key))
+                controller.applyDiscovery(
+                    DiscoveryEvent.ConnectClick(
+                        ssid = candidate.key,
+                        savedPassword = null,
+                        robotConnected = false
+                    )
+                )
+                assertEquals(AppRoute.CONFIRM, controller.sessionState.route)
+                controller.onConfirmPrimary()
+                assertEquals(AppRoute.CONTROL, controller.sessionState.route)
+            }
+
+            connect(robotA)
+            assertEquals(VirtualTargets.displayName("机器人A"), controller.deviceSummary.name)
+            assertEquals(hostA, controller.deviceSummary.host)
+            val idA = controller.currentRobotIdForTest()
+            assertTrue(controller.safetyNotice.visible)
+            assertEquals(idA, controller.safetyNotice.robotId)
+            listOf(0, 1, 2).forEach { controller.onSafetyToggle(it) }
+            controller.onSafetyConfirm()
+            assertTrue(session.safetyAcknowledgements.hasAcknowledged(idA, SAFETY_NOTICE_VERSION))
+
+            controller.onConfirmDisconnect()
+            assertEquals(AppRoute.HOME, controller.sessionState.route)
+            assertFalse(controller.connected)
+
+            connect(robotB)
+            assertEquals(VirtualTargets.displayName("机器人B"), controller.deviceSummary.name)
+            assertEquals(hostB, controller.deviceSummary.host)
+            val idB = controller.currentRobotIdForTest()
+            assertNotEquals(idA, idB)
+            assertTrue(controller.safetyNotice.visible)
+            assertEquals(idB, controller.safetyNotice.robotId)
+            assertFalse(session.safetyAcknowledgements.hasAcknowledged(idB, SAFETY_NOTICE_VERSION))
+            listOf(0, 1, 2).forEach { controller.onSafetyToggle(it) }
+            controller.onSafetyConfirm()
+            assertTrue(session.safetyAcknowledgements.hasAcknowledged(idB, SAFETY_NOTICE_VERSION))
+            assertTrue(session.safetyAcknowledgements.hasAcknowledged(idA, SAFETY_NOTICE_VERSION))
+        } finally {
+            scope.cancel()
+            dir.toFile().deleteRecursively()
         }
     }
 

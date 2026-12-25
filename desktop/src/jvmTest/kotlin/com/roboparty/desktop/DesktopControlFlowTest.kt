@@ -43,6 +43,7 @@ class DesktopControlFlowTest {
             session.settings.serverPort = VirtualTargets.DEFAULT_PORT
             val colorSession = session.pairingUseCase.startColorPairing()
             session.pairingUseCase.submitColors(colorSession.sessionId, robot.pairingColors)
+            controller.refreshBindings()
             controller.syncCandidates()
             val candidate = controller.discoveryState.devices.firstOrNull { it.virtualId == robot.id }
                 ?: error("虚拟候选未进入发现列表")
