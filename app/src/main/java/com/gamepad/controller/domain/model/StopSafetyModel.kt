@@ -332,16 +332,26 @@ sealed interface AbComboEvent {
     data object SingleB : AbComboEvent
 }
 
+/** 控制页 A+B 按住进度条所需的真实按键状态。 */
+data class AbComboHoldUi(
+    val active: Boolean = false,
+    val bothSinceMs: Long = 0L,
+    val holdMs: Long = AbComboArbiter.DEFAULT_HOLD_MS,
+    val triggered: Boolean = false
+)
+
 /**
  * 手柄 A+B 组合仲裁：
  * - 两键同时按住满 [holdMs] 才触发全局停止；
- * - 未满时间松开按普通单键（松开触发）执行；
- * - 触发后直到两键都松开前抑制所有单键动作；全部松开重置。
+ * - 只要两键曾同时按下（无论是否满 1s），全部松开前都抑制单键动作，
+ *   避免瞄准组合键时误触发 A/B 的复位/失能/返回等普通动作；
+ * - 单独按 A 或 B 仍按普通单键（松开触发）执行；全部松开重置。
  */
-class AbComboArbiter(private val holdMs: Long = DEFAULT_HOLD_MS) {
+class AbComboArbiter(val holdMs: Long = DEFAULT_HOLD_MS) {
     private var aDown = false
     private var bDown = false
     private var bothSinceMs: Long? = null
+    private var comboAttempted = false
     private var triggered = false
 
     val isATriggered: Boolean get() = triggered
@@ -367,6 +377,7 @@ class AbComboArbiter(private val holdMs: Long = DEFAULT_HOLD_MS) {
             bDown = true
         }
         if (aDown && bDown && !triggered) {
+            comboAttempted = true
             if (bothSinceMs == null) bothSinceMs = nowMs
             if (holdMs <= 0L) {
                 triggered = true
@@ -385,18 +396,19 @@ class AbComboArbiter(private val holdMs: Long = DEFAULT_HOLD_MS) {
             bDown = false
         }
         if (!aDown && !bDown) {
-            val wasTriggered = triggered
+            val suppressSingle = triggered || comboAttempted
             triggered = false
+            comboAttempted = false
             bothSinceMs = null
-            return if (wasTriggered) emptyList() else listOf(
+            return if (suppressSingle) emptyList() else listOf(
                 if (isA) AbComboEvent.SingleA else AbComboEvent.SingleB
             )
         }
-        if (triggered) {
-            // Combo already fired: swallow single-key releases until both are up.
+        bothSinceMs = null
+        if (triggered || comboAttempted) {
+            // Chord attempt / combo fired: swallow single-key releases until both are up.
             return emptyList()
         }
-        bothSinceMs = null
         return listOf(if (isA) AbComboEvent.SingleA else AbComboEvent.SingleB)
     }
 
@@ -416,10 +428,31 @@ class AbComboArbiter(private val holdMs: Long = DEFAULT_HOLD_MS) {
         return since + holdMs
     }
 
+    /** A+B 同时按住的进度（0..1），用于按钮外圈进度条；未同时按住为 0。 */
+    fun progress(nowMs: Long): Float {
+        if (!aDown || !bDown) return 0f
+        if (triggered) return 1f
+        val since = bothSinceMs ?: return 0f
+        if (holdMs <= 0L) return 1f
+        return ((nowMs - since).toFloat() / holdMs.toFloat()).coerceIn(0f, 1f)
+    }
+
+    /** 当前按住快照；供 UI 用帧时钟做平滑进度动画，避免每帧重组页面。 */
+    fun holdState(): AbComboHoldUi {
+        if (!aDown || !bDown) return AbComboHoldUi()
+        return AbComboHoldUi(
+            active = true,
+            bothSinceMs = bothSinceMs ?: 0L,
+            holdMs = holdMs,
+            triggered = triggered
+        )
+    }
+
     fun reset() {
         aDown = false
         bDown = false
         bothSinceMs = null
+        comboAttempted = false
         triggered = false
     }
 

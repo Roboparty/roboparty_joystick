@@ -280,6 +280,24 @@ class StopSafetyModelTest {
     // ---------------- A+B combo ----------------
 
     @Test
+    fun abProgressFillsOverHoldWindowAndResetsOnReleaseOrTrigger() {
+        val arbiter = AbComboArbiter(holdMs = 1_000L)
+        assertEquals(0f, arbiter.progress(0L))
+        arbiter.onButton(GamepadButton.A, true, 100L)
+        assertEquals(0f, arbiter.progress(200L))
+        arbiter.onButton(GamepadButton.B, true, 300L)
+        assertEquals(0f, arbiter.progress(300L))
+        assertEquals(0.5f, arbiter.progress(800L), 0.0001f)
+        assertEquals(1f, arbiter.progress(1_300L), 0.0001f)
+        assertEquals(listOf(AbComboEvent.StopTriggered), arbiter.tick(1_300L))
+        assertEquals(1f, arbiter.progress(2_000L), 0.0001f)
+        arbiter.onButton(GamepadButton.B, false, 2_100L)
+        assertEquals(0f, arbiter.progress(2_100L))
+        arbiter.onButton(GamepadButton.A, false, 2_200L)
+        assertEquals(0f, arbiter.progress(2_300L))
+    }
+
+    @Test
     fun abHeldFullSecondTriggersStopOnlyAtDeadline() {
         val arbiter = AbComboArbiter(holdMs = 1_000L)
         assertTrue(arbiter.onButton(GamepadButton.A, true, 1_000L).isEmpty())
@@ -302,23 +320,35 @@ class StopSafetyModelTest {
     }
 
     @Test
-    fun abReleasedBeforeOneSecondExecutesNormalSingleKeys() {
+    fun abReleasedBeforeOneSecondCancelsComboWithoutTriggeringSingleKeys() {
         val arbiter = AbComboArbiter(holdMs = 1_000L)
         assertTrue(arbiter.onButton(GamepadButton.A, true, 0L).isEmpty())
         assertTrue(arbiter.onButton(GamepadButton.B, true, 100L).isEmpty())
         assertTrue(arbiter.tick(900L).isEmpty())
-        // B released before 1s -> normal B action; A still held then normal A.
-        assertEquals(
-            listOf(AbComboEvent.SingleB),
-            arbiter.onButton(GamepadButton.B, false, 999L)
-        )
+        // Both were down: releasing early cancels progress and must not fire A/B actions.
+        assertTrue(arbiter.onButton(GamepadButton.B, false, 999L).isEmpty())
         assertNull(arbiter.nextTriggerAtMs())
+        assertTrue(arbiter.onButton(GamepadButton.A, false, 1_200L).isEmpty())
+        // No stop was triggered; a later standalone key still works.
+        assertTrue(arbiter.tick(2_000L).isEmpty())
+        assertTrue(arbiter.onButton(GamepadButton.A, true, 2_100L).isEmpty())
         assertEquals(
             listOf(AbComboEvent.SingleA),
-            arbiter.onButton(GamepadButton.A, false, 1_200L)
+            arbiter.onButton(GamepadButton.A, false, 2_180L)
         )
-        // No stop was triggered.
-        assertTrue(arbiter.tick(2_000L).isEmpty())
+    }
+
+    @Test
+    fun abReleasingOneKeyThenRepressingRestartsHoldWindow() {
+        val arbiter = AbComboArbiter(holdMs = 1_000L)
+        arbiter.onButton(GamepadButton.A, true, 0L)
+        arbiter.onButton(GamepadButton.B, true, 100L)
+        assertTrue(arbiter.onButton(GamepadButton.A, false, 600L).isEmpty())
+        assertNull(arbiter.nextTriggerAtMs())
+        assertTrue(arbiter.onButton(GamepadButton.A, true, 1_500L).isEmpty())
+        assertEquals(2_500L, arbiter.nextTriggerAtMs())
+        assertTrue(arbiter.tick(2_400L).isEmpty())
+        assertEquals(listOf(AbComboEvent.StopTriggered), arbiter.tick(2_500L))
     }
 
     @Test

@@ -3,6 +3,9 @@
 
 package com.gamepad.controller.presentation.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,9 +66,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -424,6 +433,8 @@ fun ControlWorkspaceRoute(
             stopUnreachable = (!connected || stopUi.unreachable) &&
                 stopUi.mode != StopFeedbackMode.CONFIRMED,
             stopInProgress = stopUi.activePending || uiState.isEstopping,
+            abHoldFlow = viewModel.abComboHold,
+            showComboProgress = metrics.hasGamepad,
             metrics = metrics,
             opHeight = opHeight,
             onBackHome = viewModel::onControlWorkspaceReturnHome,
@@ -571,6 +582,8 @@ private fun ControlTopBar(
     stopLabel: String,
     stopUnreachable: Boolean,
     stopInProgress: Boolean,
+    abHoldFlow: kotlinx.coroutines.flow.StateFlow<com.gamepad.controller.domain.model.AbComboHoldUi>,
+    showComboProgress: Boolean,
     metrics: RpLayoutMetrics,
     opHeight: androidx.compose.ui.unit.Dp,
     onBackHome: () -> Unit,
@@ -632,6 +645,8 @@ private fun ControlTopBar(
                 label = stopLabel,
                 unreachable = stopUnreachable,
                 inProgress = stopInProgress,
+                abHoldFlow = abHoldFlow,
+                showComboProgress = showComboProgress,
                 metrics = metrics,
                 heightDp = (opHeight.value * 0.68f).dp,
                 onClick = onStop
@@ -921,55 +936,119 @@ private fun StopMotionButton(
     label: String,
     unreachable: Boolean,
     inProgress: Boolean,
+    abHoldFlow: kotlinx.coroutines.flow.StateFlow<com.gamepad.controller.domain.model.AbComboHoldUi>,
+    showComboProgress: Boolean,
     metrics: RpLayoutMetrics,
     heightDp: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.9f).dp)
     val handheld = metrics.terminal == TerminalType.HANDHELD
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+    val cornerRadiusDp = metrics.cornerRadiusDp * 0.9f
+    val strokeWidthDp = 3f
+    val ringGapDp = 4f
+    val ringColor = Color(0xFFFF453A)
+    val abHold by abHoldFlow.collectAsState()
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(showComboProgress, abHold.active, abHold.triggered, abHold.bothSinceMs) {
+        if (!showComboProgress || !abHold.active) {
+            progress.snapTo(0f)
+        } else if (abHold.triggered) {
+            progress.snapTo(1f)
+        } else {
+            val now = android.os.SystemClock.uptimeMillis()
+            val elapsed = (now - abHold.bothSinceMs).coerceAtLeast(0L)
+            val holdMs = abHold.holdMs.coerceAtLeast(1L)
+            val fraction = (elapsed.toFloat() / holdMs.toFloat()).coerceIn(0f, 1f)
+            progress.snapTo(fraction)
+            val remaining = (holdMs - elapsed).coerceAtLeast(0L)
+            if (remaining > 0L) {
+                progress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = remaining.toInt().coerceAtLeast(1),
+                        easing = LinearEasing
+                    )
+                )
+            } else {
+                progress.snapTo(1f)
+            }
+        }
+    }
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .defaultMinSize(minWidth = (metrics.buttonHeightDp * 2.75f).dp)
-            .height(heightDp)
-            .clip(shape)
-            .background(
-                if (!unreachable) {
-                    Brush.verticalGradient(listOf(Color(0xFFE03131), Color(0xFFC92222)))
-                } else {
-                    Brush.verticalGradient(listOf(Color(0xFF7F1D1D), Color(0xFF5B1414)))
+            .drawBehind {
+                val p = if (showComboProgress) progress.value.coerceIn(0f, 1f) else 0f
+                if (p > 0f) {
+                    val strokeWidth = strokeWidthDp.dp.toPx()
+                    val inset = strokeWidth / 2f
+                    val radius = cornerRadiusDp.dp.toPx()
+                    val path = Path().apply {
+                        addRoundRect(
+                            RoundRect(
+                                rect = Rect(inset, inset, size.width - inset, size.height - inset),
+                                cornerRadius = CornerRadius(radius, radius)
+                            )
+                        )
+                    }
+                    val measure = PathMeasure()
+                    measure.setPath(path, false)
+                    val partial = Path()
+                    measure.getSegment(0f, measure.length * p, partial, true)
+                    drawPath(
+                        path = partial,
+                        color = ringColor,
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                    )
                 }
-            )
-            .border(1.dp, Color(0x44FFA8A8), shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = (metrics.contentPaddingDp * 1.5f).dp)
+            }
+            .padding(ringGapDp.dp)
     ) {
-        Icon(
-            imageVector = Icons.Filled.Stop,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size((metrics.smallSp + 3f * metrics.scale).dp)
-        )
-        Spacer(Modifier.width((metrics.smallSp * 0.45f).dp))
-        Text(
-            text = label,
-            color = Color.White,
-            fontSize = (metrics.smallSp + 4f * metrics.scale).sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1
-        )
-        if (handheld) {
-            Spacer(Modifier.width((metrics.smallSp * 0.5f).dp))
-            RpKeycap(label = "A", sizeDp = metrics.keycapSizeDp * 0.78f)
-            Text(
-                text = "+",
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = (metrics.smallSp).sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 3.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .defaultMinSize(minWidth = (metrics.buttonHeightDp * 2.75f).dp)
+                .height(heightDp)
+                .clip(shape)
+                .background(
+                    if (!unreachable) {
+                        Brush.verticalGradient(listOf(Color(0xFFE03131), Color(0xFFC92222)))
+                    } else {
+                        Brush.verticalGradient(listOf(Color(0xFF7F1D1D), Color(0xFF5B1414)))
+                    }
+                )
+                .border(1.dp, Color(0x44FFA8A8), shape)
+                .clickable(onClick = onClick)
+                .padding(horizontal = (metrics.contentPaddingDp * 1.5f).dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Stop,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size((metrics.smallSp + 3f * metrics.scale).dp)
             )
-            RpKeycap(label = "B", sizeDp = metrics.keycapSizeDp * 0.82f)
+            Spacer(Modifier.width((metrics.smallSp * 0.45f).dp))
+            Text(
+                text = label,
+                color = Color.White,
+                fontSize = (metrics.smallSp + 4f * metrics.scale).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            if (handheld) {
+                Spacer(Modifier.width((metrics.smallSp * 0.5f).dp))
+                RpKeycap(label = "A", sizeDp = metrics.keycapSizeDp * 0.78f)
+                Text(
+                    text = "+",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = (metrics.smallSp).sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 3.dp)
+                )
+                RpKeycap(label = "B", sizeDp = metrics.keycapSizeDp * 0.82f)
+            }
         }
     }
 }

@@ -134,6 +134,7 @@ import com.gamepad.controller.domain.model.InputMerger
 import com.gamepad.controller.domain.model.InputSourceId
 import com.gamepad.controller.domain.model.AbComboArbiter
 import com.gamepad.controller.domain.model.AbComboEvent
+import com.gamepad.controller.domain.model.AbComboHoldUi
 import com.gamepad.controller.domain.model.ControlInputSafetyPolicy
 import com.gamepad.controller.domain.model.EndControlEffect
 import com.gamepad.controller.domain.model.EndControlEvent
@@ -794,6 +795,8 @@ class RobotControlViewModel @Inject constructor(
     val endControlState: StateFlow<EndControlState> = _endControlState.asStateFlow()
 
     private val abComboArbiter = AbComboArbiter()
+    private val _abComboHold = MutableStateFlow(AbComboHoldUi())
+    val abComboHold: StateFlow<AbComboHoldUi> = _abComboHold.asStateFlow()
     private var abComboTickJob: Job? = null
     private var stopSeq = 0L
     private var stopTimeoutJob: Job? = null
@@ -1389,26 +1392,35 @@ class RobotControlViewModel @Inject constructor(
         abComboTickJob = null
     }
 
+    private fun updateAbComboHoldState() {
+        val next = if (isControlWorkspaceRoute()) {
+            abComboArbiter.holdState()
+        } else {
+            AbComboHoldUi()
+        }
+        if (_abComboHold.value != next) _abComboHold.value = next
+    }
+
     private fun resetAbCombo() {
         abComboArbiter.reset()
         cancelAbComboTick()
+        _abComboHold.value = AbComboHoldUi()
     }
 
     private fun scheduleAbComboTick() {
         abComboTickJob?.cancel()
         abComboTickJob = null
+        updateAbComboHoldState()
         val at = abComboArbiter.nextTriggerAtMs() ?: return
         abComboTickJob = viewModelScope.launch {
             val remaining = (at - nowUptimeMs()).coerceAtLeast(0L)
             if (remaining > 0L) delay(remaining)
             val events = abComboArbiter.tick(nowUptimeMs())
+            updateAbComboHoldState()
             events.forEach { event ->
                 if (event == AbComboEvent.StopTriggered) {
                     requestStopMotion(StopSource.AB_COMBO)
                 }
-            }
-            if (events.isEmpty() && abComboArbiter.nextTriggerAtMs() != null) {
-                scheduleAbComboTick()
             }
         }
     }

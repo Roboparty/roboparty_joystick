@@ -100,19 +100,19 @@ class SettingsNavGestureTest {
     }
 
     @Test
-    fun `A plus B released before one second executes normal single keys`() {
+    fun `A plus B released before one second cancels combo without single key actions`() {
         val gesture = SettingsNavGesture()
         assertTrue(gesture.onButton(GamepadButton.A, isDown = true, nowMs = 0L).isEmpty())
         assertTrue(gesture.onButton(GamepadButton.B, isDown = true, nowMs = 100L).isEmpty())
+        assertTrue(gesture.onButton(GamepadButton.A, isDown = false, nowMs = 500L).isEmpty())
+        assertTrue(gesture.onButton(GamepadButton.B, isDown = false, nowMs = 900L).isEmpty())
+        assertTrue(gesture.tick(2_000L).isEmpty())
+        // 两个键都松开后单独按 A 仍正常确认
+        assertTrue(gesture.onButton(GamepadButton.A, isDown = true, nowMs = 2_100L).isEmpty())
         assertEquals(
             listOf(NavGestureEvent.Confirm),
-            gesture.onButton(GamepadButton.A, isDown = false, nowMs = 500L)
+            gesture.onButton(GamepadButton.A, isDown = false, nowMs = 2_150L)
         )
-        assertEquals(
-            listOf(NavGestureEvent.Back),
-            gesture.onButton(GamepadButton.B, isDown = false, nowMs = 900L)
-        )
-        assertTrue(gesture.tick(2_000L).isEmpty())
     }
 
     @Test
