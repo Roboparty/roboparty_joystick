@@ -3,8 +3,6 @@
 
 package com.gamepad.controller.command
 
-import android.util.Log
-
 /** `help` 由这张表生成，不再另维护文档表。 */
 data class CommandSpec(
     val path: List<String>,
@@ -20,7 +18,8 @@ data class CommandSpec(
  */
 class CommandRouter(
     private val entry: String,
-    private val specs: List<CommandSpec>
+    private val specs: List<CommandSpec>,
+    private val logger: CommandLogger = CommandLogger.NONE
 ) {
 
     private companion object {
@@ -53,7 +52,7 @@ class CommandRouter(
         } catch (e: CommandNotReady) {
             CommandReply.notReady(redactSecretText(e.message ?: "not ready", tokens))
         } catch (e: Exception) {
-            Log.e(
+            logger.error(
                 TAG,
                 "command failed: ${redactSecrets(tokens)}: " +
                     redactSecretText(e.message.orEmpty(), tokens),

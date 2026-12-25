@@ -16,6 +16,7 @@ import com.gamepad.controller.command.ConfirmCommandSnapshot
 import com.gamepad.controller.command.DiagnosticCommandSnapshot
 import com.gamepad.controller.command.InjectedInput
 import com.gamepad.controller.command.LiveSession
+import com.gamepad.controller.command.UiNavigationSnapshot
 import com.gamepad.controller.command.SafetyCommandSnapshot
 import com.gamepad.controller.command.StopCommandSnapshot
 import com.gamepad.controller.data.auth.PairingSessionCoordinator
@@ -2629,6 +2630,18 @@ class RobotControlViewModel(
             }
             val leaseNote = if (lease == 0) " note=no_lease_frames_dropped" else ""
             return CommandReply.ok("$detail lease=$lease$leaseNote")
+        }
+
+        override fun uiSnapshot(): UiNavigationSnapshot? =
+            _sessionState.value.let { UiNavigationSnapshot(it.route, it.settingsTab) }
+
+        override fun navigateUi(route: AppRoute, settingsTab: String?): UiNavigationSnapshot? {
+            dispatchSession(AppSessionEvent.OpenRoute(route))
+            if (route == AppRoute.SETTINGS && settingsTab != null) {
+                dispatchSession(AppSessionEvent.SettingsTabChanged(settingsTab))
+            }
+            val state = _sessionState.value
+            return UiNavigationSnapshot(state.route, state.settingsTab)
         }
     }
 

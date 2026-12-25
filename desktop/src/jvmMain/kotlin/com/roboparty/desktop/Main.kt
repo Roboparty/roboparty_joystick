@@ -37,6 +37,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.gamepad.controller.command.CommandReply
 import com.gamepad.controller.data.auth.KeyValueRobotBindingStorage
 import com.gamepad.controller.data.auth.PairingClient
 import com.gamepad.controller.data.auth.PairingSessionCoordinator
@@ -179,8 +180,9 @@ class DesktopWindowSession(
         KeyValueRobotBindingStorage(storage.open(RobotBindingStore.PREFS_NAME))
     )
     val pairingCoordinator = PairingSessionCoordinator { clock.nowMs() }
+    val pairingKeyAccess = DesktopPairingKeyAccess(storage.open("app_pairing"))
     val pairingUseCase = PairingUseCase(
-        keys = DesktopPairingKeyAccess(storage.open("app_pairing")),
+        keys = pairingKeyAccess,
         bindingStore = bindingStore,
         endpoints = DesktopPairingEndpointAccess(settings),
         client = PairingClient(5000, DesktopVirtualOnlyPairingTransport()),
@@ -268,6 +270,38 @@ fun main(args: Array<String>) {
         System.setProperty("skiko.renderApi", System.getProperty("skiko.renderApi", "SOFTWARE"))
     }
     val sessions = windowProfiles.map { DesktopWindowSession(it) }
+    val controlRegistry = DesktopCommandRegistry()
+    val controlConfig = runCatching { resolveControlConfig(args) }.getOrElse { error ->
+        System.err.println("桌面控制口配置无效: ${error.message}（已关闭控制口）")
+        DesktopControlConfig(port = null, portFile = null)
+    }
+    val controlServer: DesktopControlServer? = controlConfig.port?.let { requested ->
+        val started = runCatching { DesktopControlServer(controlRegistry, requested).also { it.start() } }
+            .getOrElse { error ->
+                if (requested != 0) {
+                    System.err.println(
+                        "桌面控制口端口 $requested 绑定失败: ${error.message}；改用临时端口"
+                    )
+                    runCatching {
+                        DesktopControlServer(controlRegistry, 0).also { it.start() }
+                    }.getOrNull()
+                } else {
+                    System.err.println("桌面控制口启动失败: ${error.message}")
+                    null
+                }
+            }
+        if (started != null) {
+            writePortFile(controlConfig.portFile!!, started.port)
+            Runtime.getRuntime().addShutdownHook(
+                Thread {
+                    runCatching { removePortFileIfOwned(controlConfig.portFile, started.port) }
+                    runCatching { started.stop() }
+                }
+            )
+            println("DESKTOP_CONTROL_READY port=${started.port} bind=127.0.0.1 windows=${windowProfiles.joinToString(",") { it.id }}")
+        }
+        started
+    }
     val screens = detectDesktopScreens()
     val handheldProfile = windowProfiles.first { it.id == "handheld" }
     val tabletProfile = windowProfiles.first { it.id == "tablet" }
@@ -320,7 +354,8 @@ fun main(args: Array<String>) {
                         session = session,
                         awtWindow = window,
                         initialPage = initialPages[profile.id] ?: DesktopPage.HOME,
-                        initialPosition = positions[profile.id] ?: (40 to 40)
+                        initialPosition = positions[profile.id] ?: (40 to 40),
+                        commandRegistry = controlRegistry
                     )
                 }
             }
@@ -432,7 +467,8 @@ private fun DesktopWindow(
     session: DesktopWindowSession,
     awtWindow: java.awt.Window,
     initialPage: DesktopPage,
-    initialPosition: Pair<Int, Int>
+    initialPosition: Pair<Int, Int>,
+    commandRegistry: DesktopCommandRegistry
 ) {
     val profile = session.profile
     val metrics = remember(profile) {
@@ -447,6 +483,30 @@ private fun DesktopWindow(
     val scope = rememberCoroutineScope()
     val controller = remember(session) {
         DesktopSessionController(session = session, profile = profile, scope = scope)
+    }
+    DisposableEffect(controller) {
+        val core = createDesktopCommandCore(
+            session = session,
+            controller = controller,
+            scope = scope,
+            entry = "ctl [--window ${profile.id}] <command>  |  POST /command?window=${profile.id}"
+        )
+        val endpoint = DesktopCommandEndpoint(
+            windowId = profile.id,
+            core = core,
+            runOnUi = { block -> runOnSwingEdt(block) }
+        )
+        commandRegistry.register(endpoint)
+        val focusListener = object : java.awt.event.WindowAdapter() {
+            override fun windowGainedFocus(e: java.awt.event.WindowEvent?) {
+                commandRegistry.setActive(profile.id)
+            }
+        }
+        awtWindow.addWindowFocusListener(focusListener)
+        onDispose {
+            awtWindow.removeWindowFocusListener(focusListener)
+            commandRegistry.unregister(profile.id)
+        }
     }
     LaunchedEffect(initialPage) {
         controller.applyInitialPage(initialPage)
@@ -620,3 +680,19 @@ private fun DesktopWindow(
 }
 
 private const val DESKTOP_KEYBOARD_DEVICE_ID = 90001
+
+/** 命令在桌面 UI/主调度线程（Swing EDT）执行，保证与界面共享状态无并发访问。 */
+private fun runOnSwingEdt(block: () -> CommandReply): CommandReply {
+    if (javax.swing.SwingUtilities.isEventDispatchThread()) return block()
+    var reply: CommandReply? = null
+    var failure: Throwable? = null
+    javax.swing.SwingUtilities.invokeAndWait {
+        try {
+            reply = block()
+        } catch (t: Throwable) {
+            failure = t
+        }
+    }
+    failure?.let { throw it }
+    return reply ?: CommandReply.failed("desktop ui dispatch failed")
+}

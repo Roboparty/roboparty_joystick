@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 /** 配对广播命令所需的后端能力；抽成接口便于纯 JVM 单测注入 fake。 */
-internal interface PairingCommandBackend {
+interface PairingCommandBackend {
     fun appKeyId(): String
     fun bindings(): List<RobotBindingStore.Binding>
     fun activeBinding(): RobotBindingStore.Binding?
@@ -48,7 +48,7 @@ internal interface PairingCommandBackend {
  * 互斥，并与界面弹窗共享活动会话、忙碌状态和最近结果。命令本身只做参数解析、
  * 占用协调层、启动异步任务并立即返回 accepted；结果通过 `pair status` 查询。
  */
-class PairingCommandHandler internal constructor(
+class PairingCommandHandler(
     private val backend: PairingCommandBackend,
     private val coordinator: PairingSessionCoordinator,
     private val scope: CoroutineScope,

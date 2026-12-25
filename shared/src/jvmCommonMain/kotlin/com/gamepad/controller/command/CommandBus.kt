@@ -3,6 +3,7 @@
 
 package com.gamepad.controller.command
 
+import com.gamepad.controller.domain.model.AppRoute
 import com.gamepad.controller.domain.model.DiscoveryUiState
 import com.gamepad.controller.domain.model.OtaState
 
@@ -80,6 +81,10 @@ interface LiveSession {
     fun otaCheck()
     fun otaDownload()
     fun otaInstall()
+
+    /** 调试/自动化切页：读取当前路由、走同一路由 reducer 切换页面。 */
+    fun uiSnapshot(): UiNavigationSnapshot?
+    fun navigateUi(route: AppRoute, settingsTab: String?): UiNavigationSnapshot?
 }
 
 /**

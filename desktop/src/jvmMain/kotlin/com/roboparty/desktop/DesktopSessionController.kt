@@ -6,6 +6,8 @@ package com.roboparty.desktop
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.gamepad.controller.command.CommandReply
+import com.gamepad.controller.command.UiNavigationSnapshot
 import com.gamepad.controller.data.auth.RobotBindingStore
 import com.gamepad.controller.data.auth.UseCasePairingBackend
 import com.gamepad.controller.data.model.enums.ConnectionStatus
@@ -104,9 +106,9 @@ class DesktopSessionController(
     var connectedHost by mutableStateOf<String?>(null)
         private set
     var confirmState by mutableStateOf(ConfirmFlowState())
-        private set
+        internal set
     var safetyNotice by mutableStateOf(SafetyNoticeState())
-        private set
+        internal set
     var myDevicesDialog by mutableStateOf<MyDevicesDialogState?>(null)
         private set
     var myDevicesTrust by mutableStateOf(TrustedDevicesState())
@@ -527,7 +529,7 @@ class DesktopSessionController(
 
     fun routeBackHome() = routeHome()
 
-    private fun openConfirmCurrentDevice(): Boolean {
+    internal fun openConfirmCurrentDevice(): Boolean {
         if (!connected && confirmState.failure == null) return false
         confirmState = ConfirmFlowReducer.reduce(confirmState, ConfirmFlowEvent.OpenCurrentDevice)
         sessionState = AppSessionReducer.reduce(sessionState, AppSessionEvent.OpenRoute(AppRoute.CONFIRM), homeUi)
@@ -573,7 +575,7 @@ class DesktopSessionController(
         disconnectCurrent()
     }
 
-    private fun currentRobotIdForSafety(): String {
+    internal fun currentRobotIdForSafety(): String {
         val summary = deviceSummary
         val binding = connectedBinding()
         val host = connectedHost ?: session.settings.serverHost.orEmpty()
@@ -587,7 +589,7 @@ class DesktopSessionController(
         ).firstOrNull { it.isNotBlank() } ?: "robot"
     }
 
-    private fun currentRobotNameForSafety(): String {
+    internal fun currentRobotNameForSafety(): String {
         val name = deviceSummary.name
         if (name.isNotBlank() && name != DeviceSummaryFactory.UNREPORTED) return name
         return connectedHost?.let { VirtualTargets.idFromHost(it)?.let { id ->
@@ -1313,6 +1315,73 @@ class DesktopSessionController(
 
     fun releaseControl() = controlController.releaseControl()
     fun requestControl() = controlController.requestControl()
+
+    // ==================== 命令行/HTTP 控制入口 ====================
+
+    internal fun commandNavigate(route: AppRoute, settingsTab: String?): UiNavigationSnapshot {
+        sessionState = AppSessionReducer.reduce(
+            sessionState,
+            AppSessionEvent.OpenRoute(route),
+            homeUi,
+            guideTwoColumns = profile.terminal == TerminalType.TABLET
+        )
+        if (route == AppRoute.SETTINGS && settingsTab != null) {
+            sessionState = AppSessionReducer.reduce(
+                sessionState,
+                AppSessionEvent.SettingsTabChanged(settingsTab),
+                homeUi,
+                guideTwoColumns = profile.terminal == TerminalType.TABLET
+            )
+        }
+        if (route == AppRoute.DISCOVER) ensureDiscoveryScan()
+        return UiNavigationSnapshot(sessionState.route, sessionState.settingsTab)
+    }
+
+    internal fun commandConnect(host: String?, port: Int?): CommandReply {
+        if (connected) {
+            val currentHost = connectedHost ?: session.settings.serverHost.orEmpty()
+            val currentPort = session.settings.serverPort ?: VirtualTargets.DEFAULT_PORT
+            return CommandReply.busy(
+                "already connected host=$currentHost port=$currentPort; disconnect first"
+            )
+        }
+        if (host != null || port != null) {
+            host?.let { session.settings.serverHost = it }
+            port?.let { session.settings.serverPort = it }
+        }
+        val targetHost = session.settings.serverHost.orEmpty().ifBlank {
+            return CommandReply.failed("未配置机器人地址；先 config set server.host <virtual-host>")
+        }
+        val targetPort = session.settings.serverPort ?: VirtualTargets.DEFAULT_PORT
+        if (!VirtualTargets.isVirtualHost(targetHost)) {
+            return CommandReply.failed(
+                "桌面预览仅支持虚拟机器人连接；当前地址不是虚拟机器人: $targetHost"
+            )
+        }
+        val id = VirtualTargets.idFromHost(targetHost)
+        if (id == null || session.virtualRobots.get(id) == null) {
+            return CommandReply.failed("虚拟机器人不存在: ${id ?: targetHost}")
+        }
+        markConnected(targetHost)
+        if (!connected) {
+            return CommandReply.failed("虚拟连接未启动: host=$targetHost")
+        }
+        return CommandReply.ok("connecting host=$targetHost port=$targetPort; poll: status")
+    }
+
+    internal fun commandDisconnect(): CommandReply {
+        clearConnectionInternal()
+        bindingRevision += 1
+        if (sessionState.route == AppRoute.CONFIRM || sessionState.route == AppRoute.CONTROL) {
+            routeHome()
+        }
+        return CommandReply.ok("disconnecting")
+    }
+
+    internal fun resetForConfigRefresh() {
+        bindingRevision += 1
+        syncCandidates()
+    }
 
     companion object {
         private const val VIRTUAL_APP_KEY_ID = "virtual-app-key"

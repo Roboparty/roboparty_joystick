@@ -26,6 +26,10 @@ class DesktopPairingKeyAccess(
 
     override fun signBase64(message: String): String = "desktop-virtual:$message"
 
+    fun clearKey() {
+        storage.remove(KEY_APP_ID)
+    }
+
     private companion object {
         const val KEY_APP_ID = "app_key_id"
         const val DESKTOP_VIRTUAL_PUBLIC_KEY = "desktop-virtual-public-key"
