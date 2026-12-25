@@ -60,8 +60,6 @@ import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.components.rp.RpKeycap
 import com.gamepad.controller.presentation.components.rp.RpKeycapHint
 import com.gamepad.controller.presentation.components.rp.rpCenteredTextStyle
-import com.gamepad.controller.presentation.stage.HomeRobotStage
-import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.stage.StageView
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
@@ -75,7 +73,15 @@ fun HomePage(
     home: HomeUiModel,
     globalStatus: GlobalStatusUi,
     metrics: RpLayoutMetrics,
-    stage: RobotStage,
+    stage: @Composable (
+        detailMode: Boolean,
+        metrics: RpLayoutMetrics,
+        centerRequest: Int,
+        rightStickX: Float,
+        rightStickY: Float,
+        onViewChanged: (StageView) -> Unit,
+        modifier: Modifier
+    ) -> Unit,
     onEvent: (AppSessionEvent) -> Unit,
     modifier: Modifier = Modifier,
     rightStickX: Float = 0f,
@@ -109,15 +115,14 @@ fun HomePage(
                         )
                     )
             )
-            HomeRobotStage(
-                stage = stage,
-                detailMode = session.detailMode,
-                metrics = metrics,
-                centerRequest = session.centerRequest,
-                onViewChanged = { stageView.value = it },
-                rightStickX = rightStickX,
-                rightStickY = rightStickY,
-                modifier = Modifier.fillMaxSize()
+            stage(
+                session.detailMode,
+                metrics,
+                session.centerRequest,
+                rightStickX,
+                rightStickY,
+                { stageView.value = it },
+                Modifier.fillMaxSize()
             )
 
             if (session.detailMode) {

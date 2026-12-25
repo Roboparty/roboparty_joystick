@@ -5,6 +5,7 @@ package com.gamepad.controller.domain.model
 
 import com.gamepad.controller.data.model.enums.GamepadButton
 import com.gamepad.controller.data.model.packet.AxesState
+import com.gamepad.controller.platform.currentEpochMillis
 
 /**
  * 原始输入事件
@@ -22,7 +23,7 @@ data class RawInput(
     val axes: AxesState = AxesState.ZERO,
     val button: GamepadButton? = null,
     val isActionDown: Boolean = false,
-    val eventTime: Long = System.currentTimeMillis(),
+    val eventTime: Long = currentEpochMillis(),
     /** 原始 KeyEvent 信息，供输入调试浮层使用。 */
     val keyCode: Int = -1,
     val keySource: Int = -1,

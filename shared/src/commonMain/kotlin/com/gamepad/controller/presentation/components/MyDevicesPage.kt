@@ -3,7 +3,6 @@
 
 package com.gamepad.controller.presentation.components
 
-import android.os.SystemClock
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,12 +41,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.gamepad.controller.R
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.domain.model.DeviceSummary
 import com.gamepad.controller.domain.model.GlobalStatusTone
@@ -64,6 +61,8 @@ import com.gamepad.controller.domain.model.TrustedDevicesState
 import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
 import com.gamepad.controller.presentation.components.settings.navigation.NavGestureEvent
 import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavGesture
+import com.gamepad.controller.presentation.platform.LocalAppClock
+import com.gamepad.controller.presentation.platform.LocalRobotFrontPainter
 import com.gamepad.controller.presentation.components.rp.DeviceDetailDialog
 import com.gamepad.controller.presentation.components.rp.RpActionDialog
 import com.gamepad.controller.presentation.components.rp.RpDialogAction
@@ -110,6 +109,7 @@ fun MyDevicesRoute(
 
     val navController = remember { MyDevicesNavController() }
     val gesture = remember { SettingsNavGesture() }
+    val clock = LocalAppClock.current
     val currentNavFocused by rememberUpdatedState(navFocused)
     val currentOnBack by rememberUpdatedState(onBack)
     val currentOnRequestNavFocus by rememberUpdatedState(onRequestNavFocus)
@@ -183,7 +183,7 @@ fun MyDevicesRoute(
 
     LaunchedEffect(settingsInputEvents) {
         settingsInputEvents?.collect { input ->
-            val now = SystemClock.uptimeMillis()
+            val now = clock.uptimeMs()
             val events = when {
                 input.isButtonEvent && input.button != null ->
                     gesture.onButton(input.button, input.isActionDown, now)
@@ -196,7 +196,7 @@ fun MyDevicesRoute(
     LaunchedEffect(Unit) {
         while (true) {
             kotlinx.coroutines.delay(25L)
-            handleEvents(gesture.tick(SystemClock.uptimeMillis()))
+            handleEvents(gesture.tick(clock.uptimeMs()))
         }
     }
 
@@ -442,6 +442,7 @@ private fun RobotThumb(
     modifier: Modifier = Modifier
 ) {
     val size = (metrics.buttonHeightDp * 1.35f).dp
+    val painter = LocalRobotFrontPainter.current
     Box(
         modifier = modifier
             .size(size)
@@ -449,12 +450,21 @@ private fun RobotThumb(
             .background(RpColors.Raise),
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.rp1_front),
-            contentDescription = null,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize().padding(4.dp)
-        )
+        if (painter != null) {
+            Image(
+                painter = painter,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().padding(4.dp)
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.Devices,
+                contentDescription = null,
+                tint = RpColors.TextSecondary,
+                modifier = Modifier.size((metrics.iconSizeDp * 1.3f).dp)
+            )
+        }
     }
 }
 

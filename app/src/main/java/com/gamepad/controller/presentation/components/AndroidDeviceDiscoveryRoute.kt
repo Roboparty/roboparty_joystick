@@ -177,9 +177,10 @@ fun DeviceDiscoveryRoute(
     LaunchedEffect(Unit) {
         viewModel.settingsInputEvents.collect { input ->
             val now = SystemClock.uptimeMillis()
+            val button = input.button
             val events = when {
-                input.isButtonEvent && input.button != null ->
-                    navGesture.onButton(input.button, input.isActionDown, now)
+                input.isButtonEvent && button != null ->
+                    navGesture.onButton(button, input.isActionDown, now)
                 input.isAxisEvent -> navGesture.onAxes(input.axes, now)
                 else -> emptyList()
             }

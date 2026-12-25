@@ -13,3 +13,10 @@ enum class RobotBodyState {
     UNKNOWN,
     STALE
 }
+
+/** 主界面机器人本体状态展示内容。 */
+data class RobotBodyStatusUi(
+    val state: RobotBodyState,
+    val label: String,
+    val description: String
+)

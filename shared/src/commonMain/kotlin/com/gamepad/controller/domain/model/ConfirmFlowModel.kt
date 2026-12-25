@@ -9,7 +9,6 @@ import com.gamepad.controller.data.model.FullAbout
 import com.gamepad.controller.data.model.PublicAbout
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import java.util.Locale
 import kotlin.math.roundToInt
 
 /** 确认页四态：T-03 / T-03x / T-03s / T-23。 */
@@ -485,14 +484,20 @@ data class ConfirmUiModel(
 
 object ConfirmUiModelFactory {
 
+    /** 无 Locale 依赖的一位小数格式化（速度值仅 0.4–1.2 m/s）。 */
+    private fun formatTenths(value: Double): String {
+        val tenths = (value * 10.0).roundToInt()
+        return "${tenths / 10}.${tenths % 10}"
+    }
+
     fun derive(state: ConfirmFlowState, body: RobotBodyStatusUi): ConfirmUiModel {
         val speedLabel = when (val speed = state.speedSync) {
             is SpeedSyncState.Synced ->
-                String.format(Locale.ROOT, "%.1f m/s", speed.effectiveMaxSpeedMps)
+                "${formatTenths(speed.effectiveMaxSpeedMps)} m/s"
             is SpeedSyncState.Failed ->
-                String.format(Locale.ROOT, "%.1f m/s（默认）", CONFIRM_DEFAULT_SPEED_MPS)
+                "${formatTenths(CONFIRM_DEFAULT_SPEED_MPS)} m/s（默认）"
             SpeedSyncState.Unavailable ->
-                String.format(Locale.ROOT, "%.1f m/s（默认，未同步）", CONFIRM_DEFAULT_SPEED_MPS)
+                "${formatTenths(CONFIRM_DEFAULT_SPEED_MPS)} m/s（默认，未同步）"
         }
         val speedNote = if (state.mode == ConfirmPageMode.VALIDATION_ERROR) {
             null
@@ -502,7 +507,7 @@ object ConfirmUiModelFactory {
                     "速度同步暂未接入机器人协议：当前仅显示默认上限 0.8 m/s" +
                         "（界面值，尚未向机器人下发或回读）。"
                 is SpeedSyncState.Synced ->
-                    "当前速度上限 ${String.format(Locale.ROOT, "%.1f", speed.effectiveMaxSpeedMps)} m/s" +
+                    "当前速度上限 ${formatTenths(speed.effectiveMaxSpeedMps)} m/s" +
                         "（来自速度同步）。"
                 is SpeedSyncState.Failed -> null
             }
@@ -656,7 +661,7 @@ data class DeviceInfoInput(
     val appVersion: String = "",
     val body: RobotBodyStatusUi = RobotBodyStatusUi(
         RobotBodyState.UNKNOWN,
-        RobotBodyStateMapper.LABEL_UNKNOWN,
+        "状态未知",
         "尚未收到机器人本体状态"
     ),
     val batterySocPercent: Float? = null

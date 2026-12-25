@@ -3,35 +3,11 @@
 
 package com.gamepad.controller.data.settings
 
-import android.content.Context
-
-internal interface SafetyAcknowledgementStorage {
+/** 安全须知确认标记的持久化接口；Android 用 SharedPreferences，桌面按 profile 文件实现。 */
+interface SafetyAcknowledgementStorage {
     fun readAll(): Set<String>
     fun put(key: String)
     fun clear()
-}
-
-private class SharedPreferencesSafetyAcknowledgementStorage(
-    private val context: Context
-) : SafetyAcknowledgementStorage {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
-    override fun readAll(): Set<String> =
-        prefs.getStringSet(KEY_ACKNOWLEDGED, emptySet()).orEmpty().toSet()
-
-    override fun put(key: String) {
-        val updated = readAll() + key
-        prefs.edit().putStringSet(KEY_ACKNOWLEDGED, updated).apply()
-    }
-
-    override fun clear() {
-        prefs.edit().remove(KEY_ACKNOWLEDGED).apply()
-    }
-
-    private companion object {
-        const val PREFS_NAME = "safety_acknowledgements"
-        const val KEY_ACKNOWLEDGED = "acknowledged"
-    }
 }
 
 /**
@@ -40,12 +16,9 @@ private class SharedPreferencesSafetyAcknowledgementStorage(
  * 同一机器人内容版本升级后需要重新确认，不同机器人互不影响；只保存确认标记，
  * 不保存任何设备凭证。
  */
-class SafetyAcknowledgementStore internal constructor(
+class SafetyAcknowledgementStore(
     private val storage: SafetyAcknowledgementStorage
 ) {
-    constructor(context: Context) : this(
-        SharedPreferencesSafetyAcknowledgementStorage(context)
-    )
 
     fun hasAcknowledged(robotId: String, version: String): Boolean {
         val key = key(robotId, version) ?: return false

@@ -55,14 +55,11 @@ import com.gamepad.controller.domain.model.DeviceSummary
 import com.gamepad.controller.domain.model.DeviceSummaryFactory
 import com.gamepad.controller.domain.model.RobotBodyStatusUi
 import com.gamepad.controller.domain.model.TerminalType
-import com.gamepad.controller.presentation.RobotControlViewModel
 import com.gamepad.controller.presentation.components.rp.RpFlowScaffold
 import com.gamepad.controller.presentation.components.rp.RpNoticeCard
 import com.gamepad.controller.presentation.components.rp.RpPrimaryButton
 import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
 import com.gamepad.controller.presentation.components.rp.RpStageNote
-import com.gamepad.controller.presentation.stage.HomeRobotStage
-import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 
@@ -82,14 +79,18 @@ private data class ConfirmModalState(
  */
 @Composable
 fun ConfirmRoute(
-    viewModel: RobotControlViewModel,
     confirmState: ConfirmFlowState,
     bodyStatus: RobotBodyStatusUi,
     device: DeviceSummary,
     stopBusy: Boolean,
     metrics: RpLayoutMetrics,
-    stage: RobotStage,
+    stage: @Composable (metrics: RpLayoutMetrics, modifier: Modifier) -> Unit,
     onOpenDeviceDetail: () -> Unit,
+    onBack: () -> Unit,
+    onPrimary: () -> Unit,
+    onRetry: () -> Unit,
+    onDisconnect: () -> Unit,
+    onEstop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ui = remember(confirmState, bodyStatus) {
@@ -102,16 +103,11 @@ fun ConfirmRoute(
             title = ui.title,
             subtitle = ui.subtitle,
             metrics = metrics,
-            onBack = viewModel::onConfirmBack,
+            onBack = onBack,
             showBackKeycap = true,
             leftWidthFraction = if (metrics.terminal == TerminalType.HANDHELD) 0.47f else 0.38f,
             background = {
-                HomeRobotStage(
-                    stage = stage,
-                    detailMode = false,
-                    metrics = metrics,
-                    modifier = Modifier.fillMaxSize()
-                )
+                stage(metrics, Modifier.fillMaxSize())
             },
             rightContent = { rightModifier ->
                 Box(modifier = rightModifier.fillMaxSize()) {
@@ -157,7 +153,7 @@ fun ConfirmRoute(
                         ConfirmStopButton(
                             busy = stopBusy,
                             metrics = metrics,
-                            onClick = { viewModel.sendIntent(com.gamepad.controller.domain.model.UiIntent.Estop) },
+                            onClick = onEstop,
                             modifier = Modifier.align(Alignment.BottomEnd)
                         )
                     }
@@ -167,8 +163,8 @@ fun ConfirmRoute(
                 ConfirmFooter(
                     ui = ui,
                     metrics = metrics,
-                    onPrimary = viewModel::onConfirmPrimary,
-                    onRetry = viewModel::onConfirmRetry,
+                    onPrimary = onPrimary,
+                    onRetry = onRetry,
                     onDisconnect = {
                         val decision = ConfirmDisconnectPolicy.decide(confirmState, bodyStatus.state)
                         modal = ConfirmModalState(
@@ -245,13 +241,13 @@ fun ConfirmRoute(
                 onPrimary = {
                     modal = null
                     if (current.confirmDisconnect) {
-                        viewModel.onConfirmDisconnect()
+                        onDisconnect()
                     }
                 },
                 onSecondary = {
                     modal = null
                     if (!current.confirmDisconnect && ui.backToControl) {
-                        viewModel.onConfirmPrimary()
+                        onPrimary()
                     }
                 }
             )

@@ -41,7 +41,7 @@ class AppSessionModelTest {
             firmwareVersion = firmware,
             connectionMode = mode,
             batterySoc = battery,
-            skillState = skillState,
+            bodyStatus = skillState?.let { RobotBodyStateMapper.map(it) },
             leaseState = lease,
             appBlocked = appBlocked,
             appVersion = appVersion,

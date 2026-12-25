@@ -5,13 +5,6 @@ package com.gamepad.controller.domain.model
 
 import roboparty.v1.Skill.SkillState
 
-/** 主界面机器人本体状态展示内容。 */
-data class RobotBodyStatusUi(
-    val state: RobotBodyState,
-    val label: String,
-    val description: String
-)
-
 /**
  * 机器人本体状态映射。
  *

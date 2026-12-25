@@ -5,11 +5,6 @@ package com.gamepad.controller.data.settings
 
 import android.content.Context
 
-internal interface HapticsSettingStorage {
-    fun read(): Boolean?
-    fun write(enabled: Boolean)
-}
-
 private class SharedPreferencesHapticsSettingStorage(
     private val context: Context
 ) : HapticsSettingStorage {
@@ -28,25 +23,6 @@ private class SharedPreferencesHapticsSettingStorage(
     }
 }
 
-/**
- * 手柄设置「振动提示」开关持久化（默认开启）。
- *
- * 票 10 只负责保存偏好；实际振动触发与静默降级由票 12 接入。
- */
-class HapticsSettingStore internal constructor(
-    private val storage: HapticsSettingStorage
-) {
-    constructor(context: Context) : this(
-        SharedPreferencesHapticsSettingStorage(context)
-    )
-
-    var enabled: Boolean
-        get() = storage.read() ?: DEFAULT_ENABLED
-        set(value) {
-            storage.write(value)
-        }
-
-    companion object {
-        const val DEFAULT_ENABLED = true
-    }
-}
+/** Android 工厂：沿用原 SharedPreferences 文件与键名。 */
+fun HapticsSettingStore(context: Context): HapticsSettingStore =
+    HapticsSettingStore(SharedPreferencesHapticsSettingStorage(context))

@@ -121,22 +121,7 @@ fun VirtualPairingLampContent(
                         .background(lit?.let(::lampPairColor) ?: RpColors.Control)
                         .border(4.dp, borderColor.copy(alpha = if (lit != null) 1f else 0.5f), CircleShape),
                     contentAlignment = Alignment.Center
-                ) {
-                    if (lit == null) {
-                        Text(
-                            text = if (position.phase == ColorFlashPhase.PREPARE) "准备" else "灭",
-                            color = RpColors.TextMuted,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                Text(
-                    text = state.litColorLabel?.let { "当前亮灯：$it" } ?: "灯板未亮",
-                    color = if (lit != null) RpColors.TextPrimary else RpColors.TextSecondary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                ) { }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
@@ -162,18 +147,40 @@ fun VirtualPairingLampContent(
                         )
                     }
                 }
-                Text(
-                    text = colorFlashStatus(
-                        state.timing,
-                        state.flashStartedAtMs,
-                        state.nowMs,
-                        "等待机器人闪灯…"
-                    ),
-                    color = RpColors.BrandText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.Center
-                )
+                if (lit != null) {
+                    // 仅在灯亮起阶段显示颜色文案；未亮/间隔阶段保持暗态空白。
+                    Text(
+                        text = state.litCaption.orEmpty(),
+                        color = RpColors.TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = colorFlashStatus(
+                            state.timing,
+                            state.flashStartedAtMs,
+                            state.nowMs,
+                            "等待机器人闪灯…"
+                        ),
+                        color = RpColors.BrandText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center
+                    )
+                } else if (position.phase == ColorFlashPhase.DONE) {
+                    Text(
+                        text = colorFlashStatus(
+                            state.timing,
+                            state.flashStartedAtMs,
+                            state.nowMs,
+                            "等待机器人闪灯…"
+                        ),
+                        color = RpColors.BrandText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center
+                    )
+                }
                 Text(
                     text = "与配对页“重新闪灯”及开发者页提示同步；完成后自动关闭",
                     color = RpColors.TextMuted,

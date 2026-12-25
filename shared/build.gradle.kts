@@ -27,6 +27,9 @@ kotlin {
         }
         val androidMain by getting {
             dependsOn(jvmCommonMain)
+            dependencies {
+                implementation(libs.activity.compose)
+            }
         }
         val jvmMain by getting {
             dependsOn(jvmCommonMain)

@@ -249,7 +249,7 @@ class DesktopStorageTest {
     @Test
     fun `initial page resolves only from args or environment`() {
         assertEquals(
-            DesktopPage.SETTINGS,
+            DesktopPage.HOME,
             resolveInitialPage("handheld", emptyArray(), emptyMap())
         )
         assertEquals(

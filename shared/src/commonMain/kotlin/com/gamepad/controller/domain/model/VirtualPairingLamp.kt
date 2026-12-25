@@ -48,6 +48,10 @@ data class VirtualPairingLampState(
 
     val litColorLabel: String?
         get() = litColor?.let(PairingColors::label)
+
+    /** 灯窗文案：只在亮起阶段存在；未亮/间隔阶段为空（不显示“灭/灯板未亮”）。 */
+    val litCaption: String?
+        get() = litColorLabel?.let { "当前亮灯：$it" }
 }
 
 object VirtualPairingLampPolicy {

@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -14,15 +15,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material3.Icon
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import com.gamepad.controller.R
+import com.gamepad.controller.presentation.platform.LocalRobotFrontPainter
+import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 
 /**
@@ -65,20 +71,39 @@ fun RobotStagePlaceholder(
                 )
         )
 
-        Image(
-            painter = painterResource(id = R.drawable.rp1_front),
-            contentDescription = "RP1.3 机器人（静态首帧占位）",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .padding(bottom = bottomPadding)
-                .width(imageWidth)
-                .height(imageHeight)
-                .graphicsLayer {
-                    val zoom = if (detailMode) 1.35f else 1f
-                    scaleX = zoom
-                    scaleY = zoom
-                    transformOrigin = TransformOrigin(0.5f, 0.18f)
-                }
-        )
+        val painter = LocalRobotFrontPainter.current
+        if (painter != null) {
+            Image(
+                painter = painter,
+                contentDescription = "RP1.3 机器人（静态首帧占位）",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .padding(bottom = bottomPadding)
+                    .width(imageWidth)
+                    .height(imageHeight)
+                    .graphicsLayer {
+                        val zoom = if (detailMode) 1.35f else 1f
+                        scaleX = zoom
+                        scaleY = zoom
+                        transformOrigin = TransformOrigin(0.5f, 0.18f)
+                    }
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .padding(bottom = bottomPadding + imageHeight * 0.16f)
+                    .size(imageHeight * 0.38f)
+                    .clip(RoundedCornerShape((imageHeight.value * 0.18f).dp))
+                    .background(RpColors.Raise),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Devices,
+                    contentDescription = "RP1.3 机器人（静态首帧占位）",
+                    tint = RpColors.TextSecondary,
+                    modifier = Modifier.fillMaxSize(0.62f)
+                )
+            }
+        }
     }
 }

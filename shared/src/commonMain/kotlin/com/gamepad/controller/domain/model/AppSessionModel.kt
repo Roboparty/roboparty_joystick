@@ -4,7 +4,6 @@
 package com.gamepad.controller.domain.model
 
 import com.gamepad.controller.data.model.enums.ConnectionStatus
-import roboparty.v1.Skill.SkillState
 
 /** 掌机 App 的顶层路由。 */
 enum class AppRoute {
@@ -151,7 +150,8 @@ data class HomeInput(
     val connectionMode: String? = null,
     val speedLimitLabel: String? = null,
     val batterySoc: Float? = null,
-    val skillState: SkillState? = null,
+    /** 已映射的机器人本体状态（Android 由 SkillState 映射，桌面由虚拟连接状态映射）。 */
+    val bodyStatus: RobotBodyStatusUi? = null,
     val leaseState: LeaseState = LeaseState.IDLE,
     val appBlocked: Boolean = false,
     val appVersion: String = "",
@@ -169,7 +169,11 @@ object HomeUiModelFactory {
 
     fun derive(input: HomeInput): HomeUiModel {
         val connected = input.connectionStatus.isConnected
-        val body = RobotBodyStateMapper.map(input.skillState)
+        val body = input.bodyStatus ?: RobotBodyStatusUi(
+            state = RobotBodyState.UNKNOWN,
+            label = "状态未知",
+            description = "尚未收到机器人本体状态"
+        )
         val leaseBanner = ControlLeaseUiPolicy.mainBanner(
             leaseState = input.leaseState,
             connected = connected,
@@ -373,7 +377,7 @@ object HomeUiModelFactory {
             batteryLevel = batteryLevel,
             bodyState = body.state,
             bodyLabel = body.label,
-            bodyKnown = input.skillState != null && body.state != RobotBodyState.UNKNOWN,
+            bodyKnown = input.bodyStatus != null && body.state != RobotBodyState.UNKNOWN,
             alert = alert,
             cta = cta,
             callouts = callouts,

@@ -58,16 +58,19 @@ class VirtualPairingLampTest {
         assertEquals(profile.pairingColors, prepare.colors)
         assertEquals("虚拟 · 客厅", prepare.displayName)
         assertNull(prepare.litColor)
+        assertNull(prepare.litCaption)
 
         // prepare 3s 后第 1 次亮红（相邻同色也按索引取色）。
         val first = VirtualPairingLampPolicy.build(page, profile, nowMs = 4_000L)!!
         assertEquals("red", first.litColor)
         assertEquals("红", first.litColorLabel)
+        assertEquals("当前亮灯：红", first.litCaption)
         assertEquals(0, first.position().index)
 
         // 间隔 0.5s 熄灯。
         val gap = VirtualPairingLampPolicy.build(page, profile, nowMs = 5_500L)!!
         assertNull(gap.litColor)
+        assertNull(gap.litCaption)
 
         val second = VirtualPairingLampPolicy.build(page, profile, nowMs = 6_000L)!!
         assertEquals("red", second.litColor)

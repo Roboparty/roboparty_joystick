@@ -88,7 +88,7 @@ data class DeviceSafetySnapshot(
     val stopPending: Boolean = false,
     val stopUnconfirmed: Boolean = false,
     val bodyState: RobotBodyState = RobotBodyState.UNKNOWN,
-    val bodyLabel: String = RobotBodyStateMapper.LABEL_UNKNOWN
+    val bodyLabel: String = "状态未知"
 )
 
 enum class DeviceSwitchDecision {
@@ -364,7 +364,7 @@ object MyDevicesPolicy {
         targetName: String,
         currentName: String,
         targetKey: String? = null,
-        bodyLabel: String = RobotBodyStateMapper.LABEL_UNKNOWN
+        bodyLabel: String = "状态未知"
     ): MyDevicesDialogState? = when (decision) {
         DeviceSwitchDecision.CONNECT -> null
         DeviceSwitchDecision.CONFIRM_SWITCH -> MyDevicesDialogState(
@@ -402,7 +402,7 @@ object MyDevicesPolicy {
 
     fun dialogForDisconnect(
         decision: DeviceDisconnectDecision,
-        bodyLabel: String = RobotBodyStateMapper.LABEL_UNKNOWN
+        bodyLabel: String = "状态未知"
     ): MyDevicesDialogState? = when (decision) {
         DeviceDisconnectDecision.NONE -> null
         DeviceDisconnectDecision.CONFIRM -> MyDevicesDialogState(

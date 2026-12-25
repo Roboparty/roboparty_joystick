@@ -3,8 +3,6 @@
 
 package com.gamepad.controller.presentation.components
 
-import android.os.SystemClock
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -96,6 +94,8 @@ import com.gamepad.controller.presentation.components.settings.navigation.Settin
 import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavGesture
 import com.gamepad.controller.presentation.components.settings.navigation.SettingsPane
 import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
+import com.gamepad.controller.presentation.platform.LocalAppClock
+import com.gamepad.controller.presentation.platform.PlatformBackHandler
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 import kotlinx.coroutines.delay
@@ -153,6 +153,7 @@ fun SettingsCenter(
 ) {
     val navController = remember { SettingsNavController() }
     val gesture = remember { SettingsNavGesture() }
+    val clock = LocalAppClock.current
     val scope = rememberCoroutineScope()
     val contentScroll = rememberScrollState()
 
@@ -321,7 +322,7 @@ fun SettingsCenter(
 
     LaunchedEffect(settingsInputEvents) {
         settingsInputEvents?.collect { input ->
-            val now = SystemClock.uptimeMillis()
+            val now = clock.uptimeMs()
             val events = when {
                 input.isButtonEvent && input.button != null ->
                     gesture.onButton(input.button, input.isActionDown, now)
@@ -335,11 +336,11 @@ fun SettingsCenter(
     LaunchedEffect(Unit) {
         while (true) {
             delay(25L)
-            gesture.tick(SystemClock.uptimeMillis()).forEach { handleNavEvent(it) }
+            gesture.tick(clock.uptimeMs()).forEach { handleNavEvent(it) }
         }
     }
 
-    BackHandler {
+    PlatformBackHandler {
         if (externalOverlayOpen) {
             onOverlayDismiss()
         } else {

@@ -256,6 +256,9 @@ class RobotControlViewModel(
     private val appInfo: AppInfo
 ) : ViewModel() {
 
+    /** 共享 UI 手势计时读取的平台时钟。 */
+    val appClock: AppClock get() = clock
+
     companion object {
         private const val TAG = "RobotControlVM"
         private const val DISCOVERY_SCAN_TIMEOUT_SECONDS = 10
