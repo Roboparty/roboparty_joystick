@@ -20,6 +20,17 @@ kotlin {
     jvm()
 
     sourceSets {
+        val commonMain by getting
+        // Android 与桌面都是 JVM：仅用于 JVM/Android 共用的网络/加密实现，不进入 commonMain。
+        val jvmCommonMain by creating {
+            dependsOn(commonMain)
+        }
+        val androidMain by getting {
+            dependsOn(jvmCommonMain)
+        }
+        val jvmMain by getting {
+            dependsOn(jvmCommonMain)
+        }
         commonMain.dependencies {
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
@@ -31,6 +42,12 @@ kotlin {
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
+        }
+        val jvmTest by getting {
+            dependencies {
+                implementation(kotlin("test"))
+                implementation(libs.kotlinx.coroutines.core)
+            }
         }
     }
 }

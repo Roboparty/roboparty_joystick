@@ -4,6 +4,7 @@
 package com.gamepad.controller.presentation.components.settings
 
 import com.gamepad.controller.data.auth.PairFailureCodes
+import com.gamepad.controller.platform.currentEpochMillis
 import com.gamepad.controller.data.auth.PairingBackend
 import com.gamepad.controller.data.auth.PairingCode
 import com.gamepad.controller.data.auth.PairingFailure
@@ -73,10 +74,10 @@ data class CodePairingCloseResult(
  * 复用 [PairingUseCase] 的 6 位码会话接口与进程级 [PairingSessionCoordinator]，
  * 处理输入过滤、失败剩余次数、6 次封禁 2 小时提示、超时与取消清理。
  */
-class CodePairingFlow internal constructor(
+class CodePairingFlow(
     private val backend: PairingBackend,
     private val coordinator: PairingSessionCoordinator,
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { currentEpochMillis() }
 ) {
     private val _state = MutableStateFlow(CodePairingState())
     val state: StateFlow<CodePairingState> = _state.asStateFlow()

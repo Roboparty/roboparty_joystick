@@ -4,6 +4,7 @@
 package com.gamepad.controller.presentation.components.settings
 
 import com.gamepad.controller.data.auth.PairFailureCodes
+import com.gamepad.controller.platform.currentEpochMillis
 import com.gamepad.controller.data.auth.PairTiming
 import com.gamepad.controller.data.auth.PairingBackend
 import com.gamepad.controller.data.auth.PairingColors
@@ -17,7 +18,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.Locale
 
 enum class ColorPairingStage {
     INTRO,
@@ -82,9 +82,11 @@ data class ColorPairingCloseResult(
     val refresh: Boolean = false
 )
 
-private fun formatSeconds(value: Double): String =
-    if (value == value.toLong().toDouble()) value.toLong().toString()
-    else String.format(Locale.ROOT, "%.1f", value)
+private fun formatSeconds(value: Double): String {
+    if (value == value.toLong().toDouble()) return value.toLong().toString()
+    val tenths = kotlin.math.round(value * 10.0).toLong()
+    return "${tenths / 10}.${(tenths % 10 + 10) % 10}"
+}
 
 /**
  * 灯色配对弹窗的纯 Kotlin 状态层（不依赖 Compose / Android）。
@@ -93,10 +95,10 @@ private fun formatSeconds(value: Double): String =
  * [PairingSessionCoordinator]；界面只渲染 [state] 和派发动作。
  * 超时通过注入的时钟与 [checkTimeout] 驱动，测试无需真实等待。
  */
-class ColorPairingFlow internal constructor(
+class ColorPairingFlow(
     private val backend: PairingBackend,
     private val coordinator: PairingSessionCoordinator,
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { currentEpochMillis() }
 ) {
     private val _state = MutableStateFlow(ColorPairingState())
     val state: StateFlow<ColorPairingState> = _state.asStateFlow()

@@ -3,23 +3,13 @@
 
 package com.gamepad.controller.data.auth
 
-import kotlinx.coroutines.Dispatchers
+import com.gamepad.controller.platform.ioDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
-import javax.net.ssl.HostnameVerifier
-import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 @Serializable
 private data class PairStartRequest(
@@ -80,7 +70,7 @@ data class PairError(
 )
 
 @Serializable
-private data class PairErrorEnvelope(
+internal data class PairErrorEnvelope(
     val error: PairError = PairError()
 )
 
@@ -100,7 +90,7 @@ class PairingException(
     val remainingSeconds: Long? = null,
     val blockedUntil: Double? = null,
     val remainingAttempts: Int? = null
-) : IOException(message)
+) : Exception(message)
 
 /** 可注入的配对 HTTP 传输层（JVM 测试用 fake，正式走配对引导 HTTPS）。 */
 interface PairingTransport {
@@ -117,7 +107,7 @@ interface PairingTransport {
  */
 class PairingClient(
     private val timeoutMs: Int = 5000,
-    private val transport: PairingTransport = HttpPairingTransport(timeoutMs)
+    private val transport: PairingTransport = defaultPairingTransport(timeoutMs)
 ) {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -128,7 +118,7 @@ class PairingClient(
         appPublicKey: String,
         deviceName: String,
         method: String = "code"
-    ): PairStartSession = withContext(Dispatchers.IO) {
+    ): PairStartSession = withContext(ioDispatcher()) {
         val body = json.encodeToString(PairStartRequest(appPublicKey, deviceName, method))
         val text = transport.post(host, port, "/pair/session/start", body)
         json.decodeFromString<PairStartSession>(text)
@@ -141,7 +131,7 @@ class PairingClient(
         code: String,
         appPublicKey: String,
         deviceName: String
-    ): PairResult = withContext(Dispatchers.IO) {
+    ): PairResult = withContext(ioDispatcher()) {
         val body = json.encodeToString(PairVerifyRequest(sessionId, code, appPublicKey, deviceName))
         val text = transport.post(host, port, "/pair/session/verify", body)
         json.decodeFromString<PairResult>(text)
@@ -154,7 +144,7 @@ class PairingClient(
         colors: List<String>,
         appPublicKey: String,
         deviceName: String
-    ): PairResult = withContext(Dispatchers.IO) {
+    ): PairResult = withContext(ioDispatcher()) {
         val body = json.encodeToString(
             PairVerifyColorsRequest(sessionId, colors, appPublicKey, deviceName)
         )
@@ -167,7 +157,7 @@ class PairingClient(
         port: Int,
         sessionId: String,
         appPublicKey: String
-    ): PairReplayResult = withContext(Dispatchers.IO) {
+    ): PairReplayResult = withContext(ioDispatcher()) {
         val body = json.encodeToString(PairSessionRequest(sessionId, appPublicKey))
         val text = transport.post(host, port, "/pair/session/replay", body)
         json.decodeFromString<PairReplayResult>(text)
@@ -178,67 +168,9 @@ class PairingClient(
         port: Int,
         sessionId: String,
         appPublicKey: String
-    ): PairCancelResult = withContext(Dispatchers.IO) {
+    ): PairCancelResult = withContext(ioDispatcher()) {
         val body = json.encodeToString(PairSessionRequest(sessionId, appPublicKey))
         val text = transport.post(host, port, "/pair/session/cancel", body)
         json.decodeFromString<PairCancelResult>(text)
-    }
-}
-
-/** 正式配对引导请求：临时 trust-all，仅用于 /pair/session 下的配对路由。 */
-class HttpPairingTransport(private val timeoutMs: Int = 5000) : PairingTransport {
-
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-
-    override fun post(host: String, port: Int, path: String, body: String): String {
-        val connection = (URL("https://$host:$port$path").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Accept", "application/json")
-        }
-        if (connection is HttpsURLConnection) {
-            val trust = pairingBootstrapTrustManager
-            val context = SSLContext.getInstance("TLS")
-            context.init(null, arrayOf<TrustManager>(trust), SecureRandom())
-            connection.sslSocketFactory = context.socketFactory
-            connection.hostnameVerifier = HostnameVerifier { _, _ -> true }
-        }
-        try {
-            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val responseCode = connection.responseCode
-            val stream = if (responseCode in 200..299) {
-                connection.inputStream
-            } else {
-                connection.errorStream
-            }
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (responseCode !in 200..299) {
-                val error = runCatching {
-                    json.decodeFromString<PairErrorEnvelope>(text).error
-                }.getOrNull()
-                val message = error?.message?.takeIf { it.isNotBlank() }
-                    ?: "pairing HTTP $responseCode"
-                throw PairingException(
-                    error?.code.orEmpty(),
-                    message,
-                    error?.remainingSeconds,
-                    error?.blockedUntil,
-                    error?.remainingAttempts
-                )
-            }
-            return text
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    /** 仅用于配对外引导请求；普通接口仍由 SpkiPinTrustManager 严格校验 pin。 */
-    private val pairingBootstrapTrustManager = object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
 }

@@ -3,6 +3,7 @@
 
 package com.gamepad.controller.data.auth
 
+import com.gamepad.controller.platform.currentEpochMillis
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,7 +59,7 @@ data class PairingCoordinatorState(
 }
 
 /** 灯色/6 位码配对流程用到的机器人操作，便于纯 Kotlin 流程层注入 fake。 */
-internal interface PairingBackend {
+interface PairingBackend {
     suspend fun startColorPairing(): PairingUseCase.Session
     suspend fun submitColors(sessionId: String, colors: List<String>): PairingUseCase.Outcome
     suspend fun replayColor(sessionId: String): PairTiming
@@ -67,7 +68,7 @@ internal interface PairingBackend {
     suspend fun cancelPairing(sessionId: String)
 }
 
-internal class UseCasePairingBackend(private val useCase: PairingUseCase) : PairingBackend {
+class UseCasePairingBackend(private val useCase: PairingUseCase) : PairingBackend {
     override suspend fun startColorPairing(): PairingUseCase.Session =
         useCase.startColorPairing()
 
@@ -95,8 +96,8 @@ internal class UseCasePairingBackend(private val useCase: PairingUseCase) : Pair
  * 一个配对/设备管理任务，一边运行时另一边返回忙。广播命令后续通过
  * [tryBegin]/[finish] 与 [bindSession]/[clearSession]/[publishResult] 接入。
  */
-class PairingSessionCoordinator internal constructor(
-    private val clock: () -> Long = { System.currentTimeMillis() }
+class PairingSessionCoordinator(
+    private val clock: () -> Long = { currentEpochMillis() }
 ) {
     private val lock = Any()
     private val _state = MutableStateFlow(PairingCoordinatorState())

@@ -3,14 +3,10 @@
 
 package com.gamepad.controller.data.auth
 
-import android.content.Context
-import android.os.Build
-import com.gamepad.controller.data.config.ConnectionConfig
-import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.virtual.VirtualRobotManager
 import com.gamepad.controller.data.virtual.VirtualTargets
 import com.gamepad.controller.data.virtual.VirtualVerifyResult
-import java.io.IOException
+import kotlinx.coroutines.CancellationException
 
 /** 配对错误码分类：颜色/配对码可重试，其余会结束当前会话需清理本地状态。 */
 object PairFailureCodes {
@@ -50,106 +46,42 @@ class PairingFailure(
     if (code.isNotBlank()) "$baseMessage ($code)" else baseMessage
 )
 
-internal interface PairingKeyAccess {
+/** 配对密钥访问接缝：Android 走 Keystore，桌面虚拟配对走 profile 本地占位实现。 */
+interface PairingKeyAccess {
     fun ensurePublicKeyBase64(): String
     fun appKeyId(): String
     fun setAppKeyId(value: String)
     fun signBase64(message: String): String
 }
 
-private class AppKeyAccess(private val store: AppKeyStore) : PairingKeyAccess {
-    override fun ensurePublicKeyBase64(): String = store.ensurePublicKeyBase64()
-    override fun appKeyId(): String = store.appKeyId()
-    override fun setAppKeyId(value: String) = store.setAppKeyId(value)
-    override fun signBase64(message: String): String = store.signBase64(message)
-}
-
-internal interface PairingEndpointAccess {
+/** 配对目标地址接缝：与界面配置共用同一份 host/port。 */
+interface PairingEndpointAccess {
     val serverHost: String
     val serverPort: Int
     fun setServerHost(value: String?)
     fun setServerPort(value: Int?)
 }
 
-private class EndpointAccess(private val endpoints: EndpointStore) : PairingEndpointAccess {
-    override val serverHost: String get() = endpoints.serverHost
-    override val serverPort: Int get() = endpoints.serverPort
-    override fun setServerHost(value: String?) = endpoints.setServerHost(value)
-    override fun setServerPort(value: Int?) = endpoints.setServerPort(value)
-}
-
 /**
  * 掌机发起的 6 位码 / 灯色序列配对用例。
  *
  * 界面和 `pair` 命令都走这里：公钥在 Android Keystore 里，配对请求必须由
- * 本进程发出，脚本无法代劳。目标地址取 [EndpointStore]，与界面配置共用一份。
+ * 本进程发出，脚本无法代劳。目标地址取 [PairingEndpointAccess]，与界面配置共用一份。
  * 配对成功后自动保存服务端返回的 TLS pin、设备身份和 appKeyId。
  */
-class PairingUseCase internal constructor(
+class PairingUseCase(
     private val keys: PairingKeyAccess,
     private val bindingStore: RobotBindingStore,
     private val endpoints: PairingEndpointAccess,
     private val client: PairingClient,
-    private val aboutClient: RobotAboutClient,
-    private val trustClient: RobotTrustClient,
     private val deviceName: String,
-    private val identityProbe: suspend (String, Int, String) -> Boolean,
-    private val virtualRobots: VirtualRobotManager? = null
+    private val identityProbe: suspend (String, Int, String) -> Boolean = { host, port, pin ->
+        defaultIdentityProbe(5000, host, port, pin)
+    },
+    private val virtualRobots: VirtualRobotManager? = null,
+    private val aboutClient: RobotAboutClient = RobotAboutClient(5000, virtualRobots),
+    private val trustClient: RobotTrustClient = RobotTrustClient()
 ) {
-    constructor(
-        context: Context,
-        endpoints: EndpointStore,
-        config: ConnectionConfig,
-        virtualRobots: VirtualRobotManager
-    ) : this(
-        keys = AppKeyAccess(AppKeyStore(context)),
-        bindingStore = RobotBindingStore(context),
-        endpoints = EndpointAccess(endpoints),
-        client = PairingClient(config.auth.timeoutMs.toInt()),
-        aboutClient = RobotAboutClient(config.auth.timeoutMs.toInt(), virtualRobots),
-        trustClient = RobotTrustClient(config.auth.timeoutMs.toInt()),
-        deviceName = Build.MODEL,
-        identityProbe = { host, port, pin ->
-            try {
-                IdentityClient(config.auth.timeoutMs.toInt()).fetch(host, port, pin)
-                true
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                false
-            }
-        },
-        virtualRobots = virtualRobots
-    )
-
-    internal constructor(
-        keys: PairingKeyAccess,
-        bindingStore: RobotBindingStore,
-        endpoints: PairingEndpointAccess,
-        client: PairingClient,
-        deviceName: String,
-        identityProbe: suspend (String, Int, String) -> Boolean = { host, port, pin ->
-            try {
-                IdentityClient().fetch(host, port, pin)
-                true
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                false
-            }
-        },
-        virtualRobots: VirtualRobotManager? = null
-    ) : this(
-        keys = keys,
-        bindingStore = bindingStore,
-        endpoints = endpoints,
-        client = client,
-        aboutClient = RobotAboutClient(5000, virtualRobots),
-        trustClient = RobotTrustClient(),
-        deviceName = deviceName,
-        identityProbe = identityProbe,
-        virtualRobots = virtualRobots
-    )
 
     data class Session(
         val sessionId: String,
@@ -265,7 +197,9 @@ class PairingUseCase internal constructor(
             )
         } catch (e: RobotTrustException) {
             throw mapTrustError(e)
-        } catch (e: IOException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             throw IllegalStateException("无法连接机器人: ${e.message}", e)
         }
     }
@@ -302,7 +236,9 @@ class PairingUseCase internal constructor(
             return result.app
         } catch (e: RobotTrustException) {
             throw mapTrustError(e)
-        } catch (e: IOException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             throw IllegalStateException("无法连接机器人: ${e.message}", e)
         }
     }
@@ -327,7 +263,7 @@ class PairingUseCase internal constructor(
         if (VirtualTargets.isVirtualHost(host)) return virtualRobots?.get(VirtualTargets.idFromHost(host).orEmpty()) != null
         return try {
             aboutClient.fetchPublic(host, port).features.contains("pair-color-v1")
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             false
@@ -366,7 +302,9 @@ class PairingUseCase internal constructor(
             )
         } catch (e: PairingException) {
             throw mapPairingError(e)
-        } catch (e: IOException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             throw IllegalStateException("无法连接机器人: ${e.message}", e)
         }
         if (result.sessionId.isBlank()) {
@@ -403,7 +341,9 @@ class PairingUseCase internal constructor(
             )
         } catch (e: PairingException) {
             throw mapPairingError(e)
-        } catch (e: IOException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             throw IllegalStateException("无法连接机器人: ${e.message}", e)
         }
         return completeVerification(result, host, port)
@@ -431,7 +371,9 @@ class PairingUseCase internal constructor(
             )
         } catch (e: PairingException) {
             throw mapPairingError(e)
-        } catch (e: IOException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             throw IllegalStateException("无法连接机器人: ${e.message}", e)
         }
         return completeVerification(result, host, port)
@@ -450,7 +392,9 @@ class PairingUseCase internal constructor(
             client.replay(host, port, sessionId, keys.ensurePublicKeyBase64())
         } catch (e: PairingException) {
             throw mapPairingError(e)
-        } catch (e: IOException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             throw IllegalStateException("无法连接机器人: ${e.message}", e)
         }
         if (!result.ok) {
@@ -471,7 +415,9 @@ class PairingUseCase internal constructor(
             client.cancel(host, port, sessionId, keys.ensurePublicKeyBase64())
         } catch (e: PairingException) {
             throw mapPairingError(e)
-        } catch (e: IOException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             throw IllegalStateException("无法连接机器人: ${e.message}", e)
         }
         if (!result.ok) {

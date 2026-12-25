@@ -5,7 +5,9 @@ package com.roboparty.desktop
 
 import com.gamepad.controller.data.settings.DeveloperModeStore
 import com.gamepad.controller.data.virtual.VirtualRobotManager
+import com.gamepad.controller.data.virtual.VirtualTargets
 import com.gamepad.controller.domain.model.DeveloperModeController
+import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -284,4 +286,42 @@ class DesktopStorageTest {
         )
     }
 
+
+    @Test
+    fun `desktop virtual pairing saves binding per profile and enables paired direct connect lookup`() = runBlocking {
+        val dir = Files.createTempDirectory("rp-desktop-pairing")
+        val otherDir = Files.createTempDirectory("rp-desktop-pairing-other")
+        try {
+            val session = DesktopWindowSession(windowProfiles.first { it.id == "handheld" }, dir)
+            val other = DesktopWindowSession(windowProfiles.first { it.id == "tablet" }, otherDir)
+            try {
+                val robot = session.virtualRobots.add("客厅")
+                val host = VirtualTargets.host(robot.id)
+                assertFalse(session.isVirtualPaired(robot))
+                session.settings.serverHost = host
+                session.settings.serverPort = VirtualTargets.DEFAULT_PORT
+                val colorSession = session.pairingUseCase.startColorPairing()
+                val outcome = session.pairingUseCase.submitColors(
+                    colorSession.sessionId,
+                    session.virtualRobots.get(robot.id)!!.pairingColors
+                )
+                assertEquals(VirtualTargets.serial(robot.id), outcome.serial)
+                assertTrue(session.isVirtualPaired(session.virtualRobots.get(robot.id)!!))
+                assertTrue(session.bindingStore.load()?.virtualId == robot.id)
+                assertEquals(host, session.settings.serverHost)
+                // 另一窗口 profile 完全隔离，仍显示未配对。
+                assertFalse(other.isVirtualPaired(robot))
+                assertTrue(other.bindingStore.loadAll().isEmpty())
+                // 重新加载同一 profile 仍保留“历史已配对”绑定，可跳过配对直接连接。
+                val reopened = DesktopWindowSession(windowProfiles.first { it.id == "handheld" }, dir)
+                assertTrue(reopened.isVirtualPaired(reopened.virtualRobots.get(robot.id)!!))
+                assertTrue(reopened.bindingStore.loadAll().any { it.virtualId == robot.id })
+            } finally {
+                Unit
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+            otherDir.toFile().deleteRecursively()
+        }
+    }
 }

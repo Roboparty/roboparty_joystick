@@ -27,9 +27,17 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.gamepad.controller.data.auth.KeyValueRobotBindingStorage
+import com.gamepad.controller.data.auth.PairingClient
+import com.gamepad.controller.data.auth.PairingSessionCoordinator
+import com.gamepad.controller.data.auth.PairingUseCase
+import com.gamepad.controller.data.auth.RobotBindingStore
+import com.gamepad.controller.data.auth.UseCasePairingBackend
 import com.gamepad.controller.data.settings.DeveloperModeStore
+import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.data.virtual.VirtualRobotDebugState
 import com.gamepad.controller.data.virtual.VirtualRobotManager
+import com.gamepad.controller.data.virtual.VirtualRobotProfile
 import com.gamepad.controller.data.virtual.VirtualTargets
 import com.gamepad.controller.domain.model.DeviceDiscoveryReducer
 import com.gamepad.controller.domain.model.DeveloperModeController
@@ -37,12 +45,17 @@ import com.gamepad.controller.domain.model.DiscoveryEffect
 import com.gamepad.controller.domain.model.DiscoveryEvent
 import com.gamepad.controller.domain.model.DiscoveryScanPhase
 import com.gamepad.controller.domain.model.DiscoveryUiState
+import com.gamepad.controller.domain.model.PairingTarget
 import com.gamepad.controller.domain.model.TerminalType
+import com.gamepad.controller.domain.model.VirtualPairingLampPolicy
 import com.gamepad.controller.domain.model.VirtualRobotPresentation
 import com.gamepad.controller.platform.AppLogger
 import com.gamepad.controller.presentation.components.AboutDeveloperSettingsPage
 import com.gamepad.controller.presentation.components.DeviceDiscoveryPage
+import com.gamepad.controller.presentation.components.PairingFlowPage
+import com.gamepad.controller.presentation.components.VirtualPairingLampContent
 import com.gamepad.controller.presentation.components.rp.RpToast
+import com.gamepad.controller.presentation.pairing.PairingPageController
 import com.gamepad.controller.presentation.theme.GamepadControllerTheme
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayout
@@ -176,15 +189,37 @@ fun resolveInitialPage(
     return parse(env["ROBOPARTY_DESKTOP_PAGE"]) ?: DesktopPage.SETTINGS
 }
 
-/** 独立窗口会话：每个窗口各自持有 profile 存储、开发者模式与虚拟机器人档案。 */
-class DesktopWindowSession(val profile: WindowProfile) {
-    val storage = FilePlatformStorage(profileDir(profile.id))
+/** 独立窗口会话：每个窗口各自持有 profile 存储、开发者模式、虚拟机器人档案与配对绑定。 */
+class DesktopWindowSession(
+    val profile: WindowProfile,
+    dataDir: java.nio.file.Path = profileDir(profile.id)
+) {
+    val storage = FilePlatformStorage(dataDir)
     val clock = DesktopClock()
     val logger = DesktopLogger()
     val appInfo = DesktopAppInfo()
+    val settings = SettingsStore(storage)
     val developerStore = DeveloperModeStore(storage)
     val developerController = DeveloperModeController(developerStore, clock)
     val virtualRobots = VirtualRobotManager(storage, clock)
+    val bindingStore = RobotBindingStore(
+        KeyValueRobotBindingStorage(storage.open(RobotBindingStore.PREFS_NAME))
+    )
+    val pairingCoordinator = PairingSessionCoordinator { clock.nowMs() }
+    val pairingUseCase = PairingUseCase(
+        keys = DesktopPairingKeyAccess(storage.open("app_pairing")),
+        bindingStore = bindingStore,
+        endpoints = DesktopPairingEndpointAccess(settings),
+        client = PairingClient(5000, DesktopVirtualOnlyPairingTransport()),
+        deviceName = profile.title,
+        identityProbe = { _, _, _ -> false },
+        virtualRobots = virtualRobots
+    )
+
+    fun isVirtualPaired(profile: VirtualRobotProfile): Boolean {
+        val host = VirtualTargets.host(profile.id)
+        return bindingStore.loadAll().any { it.virtualId == profile.id || it.host == host }
+    }
 }
 
 private fun appendReloadLog(message: String) {
@@ -286,6 +321,32 @@ private fun rememberViewportScale(
     return scale
 }
 
+/** 亮灯窗口位置：优先贴在发起配对的窗口右侧，放不下时放左侧，并夹在当前显示器工作区内。 */
+private fun lampWindowPosition(
+    awtWindow: java.awt.Window,
+    widthDp: Int,
+    heightDp: Int
+): Pair<Int, Int> {
+    val displays = detectDesktopDisplays()
+    val centerX = awtWindow.x + awtWindow.width / 2
+    val centerY = awtWindow.y + awtWindow.height / 2
+    val display = displays.firstOrNull {
+        centerX in it.workArea.x..it.workArea.right && centerY in it.workArea.y..it.workArea.bottom
+    } ?: displays.firstOrNull()
+    val work = display?.workArea
+    val gap = 16
+    var x = awtWindow.x + awtWindow.width + gap
+    if (work != null) {
+        if (x + widthDp > work.right) x = awtWindow.x - widthDp - gap
+        x = x.coerceIn(work.x, maxOf(work.x, work.right - widthDp))
+    }
+    var y = awtWindow.y + 40
+    if (work != null) {
+        y = y.coerceIn(work.y, maxOf(work.y, work.bottom - heightDp))
+    }
+    return x to y
+}
+
 @Composable
 private fun DesktopWindow(
     session: DesktopWindowSession,
@@ -311,11 +372,63 @@ private fun DesktopWindow(
     var pane by remember { mutableStateOf(initialPage) }
     var discoveryState by remember { mutableStateOf(DiscoveryUiState()) }
     var discoveryScanJob by remember { mutableStateOf<Job?>(null) }
+    var bindingRevision by remember { mutableStateOf(0) }
+    var connectedHost by remember { mutableStateOf<String?>(null) }
+    var pairingReturnHost by remember { mutableStateOf<String?>(null) }
+    var pairingReturnPort by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
 
     fun showToast(message: String, warning: Boolean = false) {
         toast = message to warning
     }
+
+    fun clearConnection() {
+        val host = connectedHost ?: return
+        VirtualTargets.idFromHost(host)?.let { id ->
+            session.virtualRobots.updateDebug(id) { it.copy(connected = false) }
+        }
+        connectedHost = null
+    }
+
+    fun restoreEndpointsAfterVirtualPairing() {
+        session.settings.serverHost = pairingReturnHost
+        session.settings.serverPort = pairingReturnPort
+        pairingReturnHost = null
+        pairingReturnPort = null
+    }
+
+    val pairingPageController = remember(session) {
+        PairingPageController(
+            backend = UseCasePairingBackend(session.pairingUseCase),
+            coordinator = session.pairingCoordinator,
+            scope = scope,
+            clock = { session.clock.nowMs() },
+            onConnectRequested = { target, outcome ->
+                val binding = session.bindingStore.find(outcome.serial)
+                    ?: session.bindingStore.find(target.host)
+                if (binding != null) {
+                    session.pairingUseCase.activateBinding(binding, target.host, target.port)
+                }
+                VirtualTargets.idFromHost(target.host)?.let { id ->
+                    session.virtualRobots.updateDebug(id) {
+                        it.copy(connected = true, bodyState = "READY")
+                    }
+                }
+                connectedHost = target.host
+                bindingRevision += 1
+                pairingReturnHost = null
+                pairingReturnPort = null
+                pane = DesktopPage.DISCOVERY
+                showToast("已连接 ${target.displayName}（配对成功）")
+            },
+            onReturned = { _, _, message ->
+                restoreEndpointsAfterVirtualPairing()
+                bindingRevision += 1
+                if (message.isNotBlank()) showToast(message)
+            }
+        )
+    }
+    val pairingPage by pairingPageController.page.collectAsState()
 
     LaunchedEffect(toast) {
         val current = toast ?: return@LaunchedEffect
@@ -331,7 +444,10 @@ private fun DesktopWindow(
     val candidates = VirtualRobotPresentation.candidates(
         developerModeEnabled = enabled,
         profiles = profiles,
-        isPaired = { false }
+        isPaired = { profileToCheck ->
+            bindingRevision // 绑定变化时触发候选列表刷新
+            session.isVirtualPaired(profileToCheck)
+        }
     )
     LaunchedEffect(candidates) {
         discoveryState = DeviceDiscoveryReducer.reduce(
@@ -340,15 +456,61 @@ private fun DesktopWindow(
         ).state
     }
 
+    fun startVirtualPairing(robot: VirtualRobotProfile) {
+        if (pairingPage.isFlowVisible) return
+        clearConnection()
+        pairingReturnHost = session.settings.serverHost
+        pairingReturnPort = session.settings.serverPort
+        val host = VirtualTargets.host(robot.id)
+        session.settings.serverHost = host
+        session.settings.serverPort = VirtualTargets.DEFAULT_PORT
+        val target = PairingTarget(
+            displayName = VirtualTargets.displayName(robot.name),
+            host = host,
+            port = VirtualTargets.DEFAULT_PORT,
+            virtual = true
+        )
+        pairingPageController.startVirtualPairing(target, robot.pairingMethod)
+    }
+
+    fun connectPairedVirtual(robotId: String): Boolean {
+        val robot = session.virtualRobots.get(robotId) ?: run {
+            showToast("虚拟机器人不存在", warning = true)
+            return false
+        }
+        val host = VirtualTargets.host(robotId)
+        val binding = session.bindingStore.loadAll().firstOrNull {
+            it.virtualId == robotId || it.host == host
+        } ?: return false
+        val selected = session.pairingUseCase.activateBinding(
+            binding,
+            host,
+            VirtualTargets.DEFAULT_PORT
+        ) ?: binding
+        session.bindingStore.select(RobotBindingStore.bindingKey(selected))
+        clearConnection()
+        connectedHost = host
+        session.virtualRobots.updateDebug(robotId) {
+            it.copy(connected = true, bodyState = "READY")
+        }
+        bindingRevision += 1
+        pane = DesktopPage.DISCOVERY
+        showToast("已连接 ${VirtualTargets.displayName(robot.name)}（历史已配对直连）")
+        return true
+    }
+
     fun applyDiscovery(event: DiscoveryEvent) {
         val transition = DeviceDiscoveryReducer.reduce(discoveryState, event)
         discoveryState = transition.state
         transition.effects.forEach { effect ->
             when (effect) {
                 is DiscoveryEffect.LaunchVirtualPairing ->
-                    showToast("虚拟配对流程将在后续版本接入（${effect.displayName}）")
-                is DiscoveryEffect.LaunchVirtualConnect ->
-                    showToast("已配对虚拟机器人连接将在后续版本接入（${effect.displayName}）")
+                    session.virtualRobots.get(effect.robotId)?.let(::startVirtualPairing)
+                is DiscoveryEffect.LaunchVirtualConnect -> {
+                    if (!connectPairedVirtual(effect.robotId)) {
+                        session.virtualRobots.get(effect.robotId)?.let(::startVirtualPairing)
+                    }
+                }
                 else -> Unit
             }
         }
@@ -375,9 +537,21 @@ private fun DesktopWindow(
         developerModeEnabled = enabled,
         showVirtualDebug = showVirtualDebug,
         profiles = profiles,
-        isPaired = { false },
-        connectedHost = null,
+        isPaired = { profileToCheck ->
+            bindingRevision
+            session.isVirtualPaired(profileToCheck)
+        },
+        connectedHost = connectedHost,
         debugState = { id -> debugStates[id] ?: VirtualRobotDebugState(robotId = id) }
+    )
+
+    val lampProfile = pairingPage.target?.host
+        ?.let(VirtualTargets::idFromHost)
+        ?.let { id -> profiles.firstOrNull { it.id == id } }
+    val lampState = VirtualPairingLampPolicy.build(
+        page = pairingPage,
+        profile = lampProfile,
+        nowMs = session.clock.nowMs()
     )
 
     fun addVirtualRobot(name: String): Boolean = try {
@@ -405,13 +579,35 @@ private fun DesktopWindow(
 
     fun removeVirtualRobot(id: String) {
         val profileToRemove = session.virtualRobots.get(id) ?: return
+        val host = VirtualTargets.host(id)
+        session.bindingStore.loadAll()
+            .filter { it.virtualId == id || it.host == host }
+            .forEach { session.bindingStore.remove(RobotBindingStore.bindingKey(it)) }
+        if (connectedHost == host) clearConnection()
+        if (session.settings.serverHost == host) {
+            val real = session.bindingStore.loadAll().firstOrNull { it.virtualId.isBlank() }
+            session.settings.serverHost = real?.host
+            session.settings.serverPort = real?.port
+        }
         session.virtualRobots.remove(id)
+        bindingRevision += 1
         showToast("已删除 ${VirtualTargets.displayName(profileToRemove.name)}")
     }
 
     fun clearVirtualRobots() {
-        val removed = session.virtualRobots.clear()
-        if (removed.isNotEmpty()) showToast("已清除全部虚拟机器人")
+        val removed = session.virtualRobots.all()
+        if (removed.isEmpty()) return
+        val hosts = removed.map { VirtualTargets.host(it.id) }.toSet()
+        session.bindingStore.removeVirtualBindings()
+        if (connectedHost?.let { it in hosts } == true) clearConnection()
+        if (VirtualTargets.isVirtualHost(session.settings.serverHost)) {
+            val real = session.bindingStore.loadAll().firstOrNull { it.virtualId.isBlank() }
+            session.settings.serverHost = real?.host
+            session.settings.serverPort = real?.port
+        }
+        session.virtualRobots.clear()
+        bindingRevision += 1
+        showToast("已清除全部虚拟机器人")
     }
 
     fun refreshVirtualPrompt(id: String) {
@@ -425,11 +621,45 @@ private fun DesktopWindow(
         )
     }
 
+    if (lampState != null) {
+        val lampWidth = 420
+        val lampHeight = 500
+        val lampPos = remember(awtWindow) {
+            lampWindowPosition(awtWindow, lampWidth, lampHeight)
+        }
+        Window(
+            onCloseRequest = { pairingPageController.returnToList() },
+            title = "亮灯窗口 · ${profile.title}",
+            state = rememberWindowState(
+                size = DpSize(lampWidth.dp, lampHeight.dp),
+                position = WindowPosition(lampPos.first.dp, lampPos.second.dp)
+            ),
+            resizable = false
+        ) {
+            GamepadControllerTheme {
+                VirtualPairingLampContent(
+                    baseState = lampState,
+                    clock = { session.clock.nowMs() }
+                )
+            }
+        }
+    }
+
     CompositionLocalProvider(
         LocalDensity provides Density(viewportScale, LocalDensity.current.fontScale)
     ) {
         Box(modifier = Modifier.fillMaxSize().background(RpColors.Canvas)) {
-            when (pane) {
+            if (pairingPage.isFlowVisible) {
+                PairingFlowPage(
+                    page = pairingPage,
+                    controller = pairingPageController,
+                    metrics = metrics,
+                    background = {
+                        Box(modifier = Modifier.fillMaxSize().background(RpColors.Canvas))
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else when (pane) {
                 DesktopPage.SETTINGS -> AboutDeveloperSettingsPage(
                     appVersion = session.appInfo.versionName,
                     terminal = profile.terminal,
@@ -441,7 +671,21 @@ private fun DesktopWindow(
                         feedback.toast?.let { showToast(it, feedback.warning) }
                     },
                     onAboutVersionLeft = { session.developerController.onAboutVersionLeft() },
-                    onSetDeveloperMode = { session.developerController.setEnabled(it) },
+                    onSetDeveloperMode = { newEnabled ->
+                        session.developerController.setEnabled(newEnabled)
+                        if (!newEnabled) {
+                            if (connectedHost != null && VirtualTargets.isVirtualHost(connectedHost)) {
+                                clearConnection()
+                            }
+                            if (VirtualTargets.isVirtualHost(session.settings.serverHost)) {
+                                val real = session.bindingStore.loadAll()
+                                    .firstOrNull { it.virtualId.isBlank() }
+                                session.settings.serverHost = real?.host
+                                session.settings.serverPort = real?.port
+                            }
+                            bindingRevision += 1
+                        }
+                    },
                     onSetShowVirtualDebug = { session.developerController.setShowVirtualDebug(it) },
                     onAddVirtualRobot = ::addVirtualRobot,
                     onRenameVirtualRobot = ::renameVirtualRobot,
@@ -449,9 +693,7 @@ private fun DesktopWindow(
                     onClearVirtualRobots = ::clearVirtualRobots,
                     onRefreshVirtualPrompt = ::refreshVirtualPrompt,
                     onStartVirtualPairing = { id ->
-                        session.virtualRobots.get(id)?.let { profileToPair ->
-                            showToast("虚拟配对流程将在后续版本接入（${VirtualTargets.displayName(profileToPair.name)}）")
-                        }
+                        session.virtualRobots.get(id)?.let(::startVirtualPairing)
                     },
                     onReloadProbe = { key ->
                         if (profile.id == "handheld") {

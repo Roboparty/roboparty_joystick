@@ -3,9 +3,9 @@
 
 package com.gamepad.controller.data.auth
 
-import android.content.Context
-import android.content.SharedPreferences
 import com.gamepad.controller.data.model.DeviceIdentity
+import com.gamepad.controller.platform.KeyValueStorage
+import com.gamepad.controller.platform.currentEpochMillis
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -15,11 +15,10 @@ import kotlinx.serialization.json.Json
  * App 与多台机器人的绑定记录。
  *
  * 每台机器人保存自己的 serial/设备公钥/TLS pin 与 host:port；本地删除某条
- * 绑定只影响本机，不会清除 Android Keystore 里的 App 密钥，也不会影响其他
- * 已配对机器人的绑定。旧版单绑定 SharedPreferences 在首次读取时自动迁移到
- * v2 列表并保持为当前选择。
+ * 绑定只影响本机，不会清除 App 密钥，也不会影响其他已配对机器人的绑定。
+ * 旧版单绑定存储在首次读取时自动迁移到 v2 列表并保持为当前选择。
  */
-internal interface RobotBindingStorage {
+interface RobotBindingStorage {
     fun getString(key: String, defValue: String?): String?
     fun getInt(key: String, defValue: Int): Int
     fun getLong(key: String, defValue: Long): Long
@@ -30,45 +29,35 @@ internal interface RobotBindingStorage {
     fun clear()
 }
 
-private class SharedPreferencesBindingStorage(
-    private val prefs: SharedPreferences
+/** 复用共享 [KeyValueStorage] 的绑定存储；Android 走 SharedPreferences 文件，桌面走 profile 文件。 */
+class KeyValueRobotBindingStorage(
+    private val storage: KeyValueStorage
 ) : RobotBindingStorage {
     override fun getString(key: String, defValue: String?): String? =
-        prefs.getString(key, defValue)
+        storage.getString(key, defValue) ?: defValue
 
-    override fun getInt(key: String, defValue: Int): Int = prefs.getInt(key, defValue)
+    override fun getInt(key: String, defValue: Int): Int =
+        if (storage.contains(key)) storage.getInt(key, defValue) else defValue
 
-    override fun getLong(key: String, defValue: Long): Long = prefs.getLong(key, defValue)
+    override fun getLong(key: String, defValue: Long): Long =
+        if (storage.contains(key)) storage.getLong(key, defValue) else defValue
 
     override fun putString(key: String, value: String?) {
-        prefs.edit().putString(key, value).apply()
+        if (value == null) storage.remove(key) else storage.putString(key, value)
     }
 
-    override fun putInt(key: String, value: Int) {
-        prefs.edit().putInt(key, value).apply()
-    }
+    override fun putInt(key: String, value: Int) = storage.putInt(key, value)
 
-    override fun putLong(key: String, value: Long) {
-        prefs.edit().putLong(key, value).apply()
-    }
+    override fun putLong(key: String, value: Long) = storage.putLong(key, value)
 
-    override fun remove(key: String) {
-        prefs.edit().remove(key).apply()
-    }
+    override fun remove(key: String) = storage.remove(key)
 
-    override fun clear() {
-        prefs.edit().clear().apply()
-    }
+    override fun clear() = storage.clear()
 }
 
-class RobotBindingStore internal constructor(
+class RobotBindingStore(
     private val prefs: RobotBindingStorage
 ) {
-    constructor(context: Context) : this(
-        SharedPreferencesBindingStorage(
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        )
-    )
 
     @Serializable
     data class Binding(
@@ -154,7 +143,7 @@ class RobotBindingStore internal constructor(
             tlsSpkiSha256 = tlsSpkiSha256,
             host = host,
             port = port,
-            boundAt = System.currentTimeMillis(),
+            boundAt = currentEpochMillis(),
             hostname = hostname,
             model = model,
             virtualId = virtualId
@@ -209,7 +198,7 @@ class RobotBindingStore internal constructor(
         host: String,
         port: Int,
         serial: String,
-        atMs: Long = System.currentTimeMillis()
+        atMs: Long = currentEpochMillis()
     ): Binding? {
         val all = loadAll()
         if (all.isEmpty()) return null
@@ -223,7 +212,7 @@ class RobotBindingStore internal constructor(
     }
 
     /** 记录某台机器人最近一次真实连接成功的时间（不改身份/当前选择）。 */
-    fun markUsed(ref: String, atMs: Long = System.currentTimeMillis()): Binding? {
+    fun markUsed(ref: String, atMs: Long = currentEpochMillis()): Binding? {
         val target = find(ref) ?: return null
         val key = bindingKey(target)
         val all = loadAll()
@@ -262,7 +251,7 @@ class RobotBindingStore internal constructor(
         return removed
     }
 
-    /** 清除本机全部机器人绑定；不触碰 AppKeyStore 里的 Keystore 密钥。 */
+    /** 清除本机全部机器人绑定；不触碰 App 密钥。 */
     fun clear() {
         prefs.clear()
     }

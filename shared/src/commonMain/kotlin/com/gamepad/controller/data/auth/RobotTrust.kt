@@ -3,20 +3,12 @@
 
 package com.gamepad.controller.data.auth
 
-import kotlinx.coroutines.Dispatchers
+import com.gamepad.controller.platform.ioDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.security.SecureRandom
-import javax.net.ssl.HostnameVerifier
-import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
 
 /** 机器人信任列表中的一台已配对掌机（来自 /api/pairing/apps）。 */
 @Serializable
@@ -109,7 +101,7 @@ interface TrustTransport {
  */
 class RobotTrustClient(
     private val timeoutMs: Int = 5000,
-    private val transport: TrustTransport = HttpsTrustTransport(timeoutMs)
+    private val transport: TrustTransport = defaultTrustTransport(timeoutMs)
 ) {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
@@ -120,7 +112,7 @@ class RobotTrustClient(
         pinSha256: String,
         appKeyId: String,
         sign: (String) -> String
-    ): String = withContext(Dispatchers.IO) {
+    ): String = withContext(ioDispatcher()) {
         require(pinSha256.isNotBlank()) { "TLS SPKI pin is required" }
         require(appKeyId.isNotBlank()) { "appKeyId is required" }
         val challengeBody = json.encodeToString(TrustChallengeRequest(appKeyId))
@@ -146,7 +138,7 @@ class RobotTrustClient(
         port: Int,
         pinSha256: String,
         token: String
-    ): List<PairedApp> = withContext(Dispatchers.IO) {
+    ): List<PairedApp> = withContext(ioDispatcher()) {
         require(pinSha256.isNotBlank()) { "TLS SPKI pin is required" }
         require(token.isNotBlank()) { "Bearer token is required" }
         val response = transport.request(
@@ -162,10 +154,10 @@ class RobotTrustClient(
         pinSha256: String,
         token: String,
         appKeyId: String
-    ): TrustRevokeResponse = withContext(Dispatchers.IO) {
+    ): TrustRevokeResponse = withContext(ioDispatcher()) {
         require(pinSha256.isNotBlank()) { "TLS SPKI pin is required" }
         require(token.isNotBlank()) { "Bearer token is required" }
-        val encoded = URLEncoder.encode(appKeyId, "UTF-8")
+        val encoded = encodePathSegment(appKeyId)
         val response = transport.request(
             "DELETE", host, port, "/api/pairing/apps/$encoded", null, token, pinSha256
         )
@@ -182,49 +174,22 @@ class RobotTrustClient(
         val message = error?.message?.takeIf { it.isNotBlank() } ?: "HTTP ${response.status} on $path"
         throw RobotTrustException(code, message, response.status)
     }
-}
 
-/** 正式信任管理请求：必须携带配对时钉住的 TLS SPKI pin。 */
-class HttpsTrustTransport(private val timeoutMs: Int = 5000) : TrustTransport {
-    override fun request(
-        method: String,
-        host: String,
-        port: Int,
-        path: String,
-        body: String?,
-        token: String?,
-        pinSha256: String
-    ): TrustHttpResponse {
-        require(pinSha256.isNotBlank()) { "TLS SPKI pin is required" }
-        val connection = (URL("https://$host:$port$path").openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            setRequestProperty("Accept", "application/json")
-            if (token != null) setRequestProperty("Authorization", "Bearer $token")
-            if (body != null) {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
+    private fun encodePathSegment(raw: String): String = buildString {
+        raw.encodeToByteArray().forEach { byte ->
+            val value = byte.toInt() and 0xFF
+            val ch = value.toChar()
+            if (ch.isLetterOrDigit() || ch in "-_.~") {
+                append(ch)
+            } else {
+                append('%')
+                append(HEX[value shr 4])
+                append(HEX[value and 0x0F])
             }
         }
-        if (connection is HttpsURLConnection) {
-            val trust = SpkiPinTrustManager(pinSha256)
-            val context = SSLContext.getInstance("TLS")
-            context.init(null, arrayOf<TrustManager>(trust), SecureRandom())
-            connection.sslSocketFactory = context.socketFactory
-            // 机器人换热点/IP 后同一 pin 仍应可连；身份由 pin 决定。
-            connection.hostnameVerifier = HostnameVerifier { _, _ -> true }
-        }
-        try {
-            if (body != null) {
-                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            }
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            return TrustHttpResponse(status, text)
-        } finally {
-            connection.disconnect()
-        }
+    }
+
+    private companion object {
+        const val HEX = "0123456789ABCDEF"
     }
 }

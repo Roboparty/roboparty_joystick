@@ -3,11 +3,12 @@
 
 package com.gamepad.controller.data.auth
 
+import com.gamepad.controller.platform.decodeBase64
+import com.gamepad.controller.platform.decodeBase64Url
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
-import java.util.Base64
 
 /**
  * 配对成功后机器人返回的设备签名身份负载。
@@ -49,13 +50,13 @@ object PairingIdentityVerifier {
             "配对负载缺少设备签名"
         }
         val payloadBytes = decodeBase64Url(identity.signedPayload)
-        val signature = Base64.getDecoder().decode(identity.signature)
-        val spki = Base64.getDecoder().decode(identity.devicePublicKey)
+        val signature = decodeBase64(identity.signature)
+        val spki = decodeBase64(identity.devicePublicKey)
         require(
             spki.size == 44 && spki.copyOfRange(0, 12).contentEquals(ED25519_SPKI_PREFIX)
         ) { "机器人设备公钥无效" }
         val rawPublicKey = spki.copyOfRange(12, 44)
-        if (!Ed25519Verify.verify(rawPublicKey, payloadBytes, signature)) {
+        if (!verifyEd25519(rawPublicKey, payloadBytes, signature)) {
             throw IllegalArgumentException("配对负载设备签名校验失败")
         }
         val signed = try {
@@ -76,11 +77,6 @@ object PairingIdentityVerifier {
                 signed.appKeyId == identity.appKeyId
         ) { "配对负载字段与签名内容不一致" }
         return signed
-    }
-
-    private fun decodeBase64Url(raw: String): ByteArray {
-        val padded = raw + "=".repeat((4 - raw.length % 4) % 4)
-        return Base64.getUrlDecoder().decode(padded)
     }
 }
 

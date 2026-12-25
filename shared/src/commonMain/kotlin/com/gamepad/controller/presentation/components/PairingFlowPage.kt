@@ -57,18 +57,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.gamepad.controller.data.auth.ColorFlashPhase
-import com.gamepad.controller.data.auth.ColorFlashSchedule
 import com.gamepad.controller.data.auth.PairTiming
 import com.gamepad.controller.data.auth.PairingColors
 import com.gamepad.controller.data.auth.PairingUseCase
 import com.gamepad.controller.data.auth.PairingCountdowns
+import com.gamepad.controller.data.auth.colorFlashStatus
 import com.gamepad.controller.domain.model.PairingMethod
 import com.gamepad.controller.domain.model.PairingOccupiedInfo
 import com.gamepad.controller.domain.model.PairingPageMode
 import com.gamepad.controller.domain.model.PairingTarget
 import com.gamepad.controller.domain.model.TerminalType
-import com.gamepad.controller.presentation.RobotControlViewModel
 import com.gamepad.controller.presentation.components.rp.RpBanner
 import com.gamepad.controller.presentation.components.rp.RpBannerLevel
 import com.gamepad.controller.presentation.components.rp.RpCountdownRing
@@ -78,18 +76,16 @@ import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
 import com.gamepad.controller.presentation.components.rp.RpStageNote
 import com.gamepad.controller.presentation.components.rp.RpTextField
 import com.gamepad.controller.presentation.pairing.PairingModalAction
+import com.gamepad.controller.presentation.pairing.PairingPageController
 import com.gamepad.controller.presentation.pairing.PairingModalFactory
 import com.gamepad.controller.presentation.pairing.PairingModalUi
 import com.gamepad.controller.presentation.pairing.PairingPageState
 import com.gamepad.controller.presentation.pairing.cleanPairingMessage
 import com.gamepad.controller.presentation.components.settings.CodePairingStage
 import com.gamepad.controller.presentation.components.settings.ColorPairingStage
-import com.gamepad.controller.presentation.stage.HomeRobotStage
-import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 import kotlinx.coroutines.delay
-import java.util.Locale
 
 /** 用于输入框/提示文案的配对目标展示名。 */
 private fun PairingTarget?.label(): String =
@@ -103,9 +99,11 @@ private fun pairColor(color: String): Color = when (color) {
     else -> RpColors.TextMuted
 }
 
-private fun formatTimingValue(value: Double): String =
-    if (value == value.toLong().toDouble()) value.toLong().toString()
-    else String.format(Locale.ROOT, "%.1f", value)
+private fun formatTimingValue(value: Double): String {
+    if (value == value.toLong().toDouble()) return value.toLong().toString()
+    val tenths = kotlin.math.round(value * 10.0).toLong()
+    return "${tenths / 10}.${(tenths % 10 + 10) % 10}"
+}
 
 /**
  * T-03c 灯色/6 位码配对页 + T-04 占用页入口。
@@ -115,47 +113,39 @@ private fun formatTimingValue(value: Double): String =
  * RpFlowScaffold；页面只渲染 ViewModel 暴露的 [PairingPageState]。
  */
 @Composable
-fun PairingFlowRoute(
-    viewModel: RobotControlViewModel,
+fun PairingFlowPage(
+    page: PairingPageState,
+    controller: PairingPageController,
     metrics: RpLayoutMetrics,
-    stage: RobotStage,
+    background: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val page by viewModel.pairingPage.collectAsState()
-    val background: @Composable () -> Unit = {
-        HomeRobotStage(
-            stage = stage,
-            detailMode = false,
-            metrics = metrics,
-            modifier = Modifier.fillMaxSize()
-        )
-    }
     when (page.mode) {
         PairingPageMode.IDLE -> Unit
         PairingPageMode.CHECKING -> PairingCheckingPage(
             page = page,
             metrics = metrics,
             background = background,
-            onBack = viewModel::onPairingReturnToList,
+            onBack = controller::returnToList,
             modifier = modifier
         )
         PairingPageMode.OCCUPIED -> OccupiedPage(
             occupied = page.occupied,
             metrics = metrics,
             background = background,
-            onBack = viewModel::onPairingReturnToList,
+            onBack = controller::returnToList,
             modifier = modifier
         )
         PairingPageMode.COLOR -> ColorPairingPage(
             page = page,
-            viewModel = viewModel,
+            controller = controller,
             metrics = metrics,
             background = background,
             modifier = modifier
         )
         PairingPageMode.CODE -> CodePairingPage(
             page = page,
-            viewModel = viewModel,
+            controller = controller,
             metrics = metrics,
             background = background,
             modifier = modifier
@@ -164,24 +154,24 @@ fun PairingFlowRoute(
 }
 
 @Composable
-private fun PairingTimerEffect(page: PairingPageState, viewModel: RobotControlViewModel) {
+private fun PairingTimerEffect(page: PairingPageState, controller: PairingPageController) {
     val deadline = page.activeDeadlineMs
     val busy = page.activeBusy
     LaunchedEffect(deadline, busy, page.mode) {
         if (page.target?.virtual == true) return@LaunchedEffect
         if (deadline == null || busy) return@LaunchedEffect
-        val remaining = deadline - viewModel.pairingNowMs()
+        val remaining = deadline - controller.nowMs()
         if (remaining > 0) delay(remaining + 30L)
-        viewModel.onPairingTimeoutCheck()
+        controller.onTimeoutCheck()
     }
 }
 
 @Composable
 private fun rememberPairingNow(
     page: PairingPageState,
-    viewModel: RobotControlViewModel
+    controller: PairingPageController
 ): Long {
-    var nowMs by remember { mutableStateOf(viewModel.pairingNowMs()) }
+    var nowMs by remember { mutableStateOf(controller.nowMs()) }
     LaunchedEffect(
         page.mode,
         page.activeDeadlineMs,
@@ -189,7 +179,7 @@ private fun rememberPairingNow(
         page.code.stage
     ) {
         while (true) {
-            nowMs = viewModel.pairingNowMs()
+            nowMs = controller.nowMs()
             delay(100L)
         }
     }
@@ -265,15 +255,15 @@ private fun PairingCheckingPage(
 @Composable
 private fun ColorPairingPage(
     page: PairingPageState,
-    viewModel: RobotControlViewModel,
+    controller: PairingPageController,
     metrics: RpLayoutMetrics,
     background: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val state = page.color
     val target = page.target
-    val nowMs = rememberPairingNow(page, viewModel)
-    PairingTimerEffect(page, viewModel)
+    val nowMs = rememberPairingNow(page, controller)
+    PairingTimerEffect(page, controller)
     val headerRing = PairingHeaderRing(page, nowMs, metrics)
     val timing = state.flashTiming
     val flashStatus = colorFlashStatus(timing, state.flashStartedAtMs, nowMs, state.message)
@@ -301,7 +291,7 @@ private fun ColorPairingPage(
             title = "设备配对",
             subtitle = "目标设备：${target.label()}",
             metrics = metrics,
-            onBack = viewModel::onPairingReturnToList,
+            onBack = controller::returnToList,
             showBackKeycap = true,
             backEnabled = !state.busy,
             leftWidthFraction = if (metrics.terminal == TerminalType.HANDHELD) 0.48f else 0.38f,
@@ -311,7 +301,7 @@ private fun ColorPairingPage(
                 Box(rightModifier.fillMaxSize()) {
                     RpSecondaryButton(
                         text = if (state.stage == ColorPairingStage.REPLAYING) "正在请求闪灯…" else "重新闪灯",
-                        onClick = viewModel::onPairingReflash,
+                        onClick = controller::onReflash,
                         metrics = metrics,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -330,7 +320,7 @@ private fun ColorPairingPage(
                 ) {
                     RpSecondaryButton(
                         text = "取消",
-                        onClick = viewModel::onPairingReturnToList,
+                        onClick = controller::returnToList,
                         metrics = metrics,
                         modifier = Modifier.weight(1f),
                         enabled = !state.busy,
@@ -339,7 +329,7 @@ private fun ColorPairingPage(
                     )
                     RpPrimaryButton(
                         text = "确认配对",
-                        onClick = viewModel::onPairingSubmit,
+                        onClick = controller::onSubmit,
                         metrics = metrics,
                         modifier = Modifier.weight(1.35f),
                         enabled = state.canSubmit,
@@ -475,7 +465,7 @@ private fun ColorPairingPage(
                                         color = color,
                                         metrics = metrics,
                                         enabled = state.canAddColor,
-                                        onClick = { viewModel.onPairingColorClick(color) },
+                                        onClick = { controller.onColorClick(color) },
                                         modifier = Modifier
                                             .weight(1f)
                                             .height((metrics.buttonHeightDp * 1.32f).dp)
@@ -490,7 +480,7 @@ private fun ColorPairingPage(
                     ) {
                         RpSecondaryButton(
                             text = "删除",
-                            onClick = viewModel::onPairingUndo,
+                            onClick = controller::onUndo,
                             metrics = metrics,
                             modifier = Modifier.weight(1f),
                             enabled = state.canUndo,
@@ -499,7 +489,7 @@ private fun ColorPairingPage(
                         )
                         RpSecondaryButton(
                             text = "清空",
-                            onClick = viewModel::onPairingClear,
+                            onClick = controller::onClear,
                             metrics = metrics,
                             modifier = Modifier.weight(1f),
                             enabled = state.canClear,
@@ -508,7 +498,7 @@ private fun ColorPairingPage(
                     }
                     RpSecondaryButton(
                         text = "使用 6 位配对码",
-                        onClick = { viewModel.onPairingSwitchMethod(PairingMethod.CODE) },
+                        onClick = { controller.onSwitchMethod(PairingMethod.CODE) },
                         metrics = metrics,
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !state.busy,
@@ -522,7 +512,7 @@ private fun ColorPairingPage(
                 modal = modal,
                 outcome = page.activeSuccessOutcome,
                 metrics = metrics,
-                onAction = viewModel::onPairingModalAction
+                onAction = controller::onModalAction
             )
         }
     }
@@ -531,15 +521,15 @@ private fun ColorPairingPage(
 @Composable
 private fun CodePairingPage(
     page: PairingPageState,
-    viewModel: RobotControlViewModel,
+    controller: PairingPageController,
     metrics: RpLayoutMetrics,
     background: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val state = page.code
     val target = page.target
-    val nowMs = rememberPairingNow(page, viewModel)
-    PairingTimerEffect(page, viewModel)
+    val nowMs = rememberPairingNow(page, controller)
+    PairingTimerEffect(page, controller)
     val headerRing = PairingHeaderRing(page, nowMs, metrics)
     val errorModal = if (state.stage == CodePairingStage.ERROR) {
         PairingModalFactory.errorModal(
@@ -587,7 +577,7 @@ private fun CodePairingPage(
             title = "设备配对",
             subtitle = "目标设备：${target.label()}",
             metrics = metrics,
-            onBack = viewModel::onPairingReturnToList,
+            onBack = controller::returnToList,
             showBackKeycap = true,
             backEnabled = !state.busy,
             leftWidthFraction = if (metrics.terminal == TerminalType.HANDHELD) 0.48f else 0.38f,
@@ -631,7 +621,7 @@ private fun CodePairingPage(
                 ) {
                     RpSecondaryButton(
                         text = "取消",
-                        onClick = viewModel::onPairingReturnToList,
+                        onClick = controller::returnToList,
                         metrics = metrics,
                         modifier = Modifier.weight(1f),
                         enabled = !state.busy,
@@ -640,7 +630,7 @@ private fun CodePairingPage(
                     )
                     RpPrimaryButton(
                         text = "确认配对",
-                        onClick = viewModel::onPairingSubmit,
+                        onClick = controller::onSubmit,
                         metrics = metrics,
                         modifier = Modifier.weight(1.35f),
                         enabled = state.canSubmit,
@@ -712,7 +702,7 @@ private fun CodePairingPage(
                                 text = filtered,
                                 selection = TextRange(filtered.length)
                             )
-                            viewModel.onPairingCodeChanged(filtered)
+                            controller.onCodeChanged(filtered)
                         },
                         placeholder = "请输入 6 位数字配对码",
                         metrics = metrics,
@@ -724,7 +714,7 @@ private fun CodePairingPage(
                         keyboardActions = KeyboardActions(
                             onDone = {
                                 keyboard?.hide()
-                                viewModel.onPairingSubmit()
+                                controller.onSubmit()
                             }
                         ),
                         focusRequester = focusRequester
@@ -752,7 +742,7 @@ private fun CodePairingPage(
                     if (page.colorSupported) {
                         RpSecondaryButton(
                             text = "改用灯色配对",
-                            onClick = { viewModel.onPairingSwitchMethod(PairingMethod.COLOR) },
+                            onClick = { controller.onSwitchMethod(PairingMethod.COLOR) },
                             metrics = metrics,
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !state.busy,
@@ -767,7 +757,7 @@ private fun CodePairingPage(
                 modal = modal,
                 outcome = page.activeSuccessOutcome,
                 metrics = metrics,
-                onAction = viewModel::onPairingModalAction
+                onAction = controller::onModalAction
             )
         }
     }
@@ -852,29 +842,6 @@ private fun OccupiedPage(
 private fun timingSummary(timing: PairTiming): String =
     "准备${formatTimingValue(timing.prepareS)}s · 每色${formatTimingValue(timing.onS)}s · " +
         "间隔${formatTimingValue(timing.gapS)}s · ${timing.count}色"
-
-private fun colorFlashStatus(
-    timing: PairTiming,
-    startedAtMs: Long?,
-    nowMs: Long,
-    message: String
-): String {
-    if (startedAtMs == null) {
-        return message.takeIf { it.isNotBlank() } ?: "等待机器人闪灯…"
-    }
-    val position = ColorFlashSchedule.phaseAt(timing, nowMs - startedAtMs)
-    return when (position.phase) {
-        ColorFlashPhase.PREPARE -> {
-            val seconds = (position.remainingMs + 999L) / 1000L
-            "准备闪灯… ${seconds} 秒"
-        }
-        ColorFlashPhase.ON ->
-            "机器人灯板第 ${position.index + 1}/${timing.count} 次闪灯"
-        ColorFlashPhase.GAP -> "颜色间隔…"
-        ColorFlashPhase.DONE -> "闪灯完成，请按顺序选择颜色"
-        ColorFlashPhase.IDLE -> message.takeIf { it.isNotBlank() } ?: "等待机器人闪灯…"
-    }
-}
 
 @Composable
 private fun ColorSlot(

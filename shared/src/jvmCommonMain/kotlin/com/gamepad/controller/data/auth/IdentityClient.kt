@@ -31,7 +31,7 @@ class IdentityClient(private val timeoutMs: Int = 5000) {
     }
 
     suspend fun fetch(host: String, port: Int, pinSha256: String): DeviceIdentity =
-        withContext(Dispatchers.IO) {
+        withContext(com.gamepad.controller.platform.ioDispatcher()) {
             require(pinSha256.isNotBlank()) { "TLS SPKI pin is required" }
             val connection = (URL("https://$host:$port/identity").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"

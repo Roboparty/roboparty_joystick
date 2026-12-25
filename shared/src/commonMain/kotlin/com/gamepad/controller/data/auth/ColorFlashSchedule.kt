@@ -63,6 +63,30 @@ object ColorFlashSchedule {
     private fun secondsToMs(s: Double): Long = (s.coerceAtLeast(0.0) * 1000.0).toLong()
 }
 
+/** App 内配对页与桌面独立亮灯窗口共用的闪灯状态文案（同一 [ColorFlashSchedule] 相位）。 */
+fun colorFlashStatus(
+    timing: PairTiming,
+    startedAtMs: Long?,
+    nowMs: Long,
+    message: String
+): String {
+    if (startedAtMs == null) {
+        return message.takeIf { it.isNotBlank() } ?: "等待机器人闪灯…"
+    }
+    val position = ColorFlashSchedule.phaseAt(timing, nowMs - startedAtMs)
+    return when (position.phase) {
+        ColorFlashPhase.PREPARE -> {
+            val seconds = (position.remainingMs + 999L) / 1000L
+            "准备闪灯… ${seconds} 秒"
+        }
+        ColorFlashPhase.ON ->
+            "机器人灯板第 ${position.index + 1}/${timing.count} 次闪灯"
+        ColorFlashPhase.GAP -> "颜色间隔…"
+        ColorFlashPhase.DONE -> "闪灯完成，请按顺序选择颜色"
+        ColorFlashPhase.IDLE -> message.takeIf { it.isNotBlank() } ?: "等待机器人闪灯…"
+    }
+}
+
 /** 配对倒计时纯计算：剩余秒数向上取整，<=10 秒进入警示色。 */
 data class PairingCountdown(
     val totalSeconds: Int,
