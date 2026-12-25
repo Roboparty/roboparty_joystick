@@ -55,6 +55,8 @@ import com.gamepad.controller.data.settings.SavedApPasswordStore
 import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.data.virtual.VirtualRobotManager
 import com.gamepad.controller.data.virtual.VirtualTargets
+import com.gamepad.controller.platform.AppClock
+import com.gamepad.controller.platform.AppInfo
 import com.gamepad.controller.domain.model.AboutState
 import com.gamepad.controller.domain.model.AppOverlay
 import com.gamepad.controller.domain.model.AppRoute
@@ -82,9 +84,8 @@ import com.gamepad.controller.domain.model.ControlWorkspacePolicy
 import com.gamepad.controller.domain.model.ControlWorkspaceUi
 import com.gamepad.controller.domain.model.DeviceDiscoveryReducer
 import com.gamepad.controller.domain.model.DeviceDropdownKind
-import com.gamepad.controller.domain.model.DeveloperTapResult
+import com.gamepad.controller.domain.model.DeveloperModeController
 import com.gamepad.controller.domain.model.DeveloperUiState
-import com.gamepad.controller.domain.model.DeveloperUnlockGesture
 import com.gamepad.controller.domain.model.DeviceInfoInput
 import com.gamepad.controller.domain.model.DeviceSafetySnapshot
 import com.gamepad.controller.domain.model.DeviceSwitchDecision
@@ -255,7 +256,9 @@ class RobotControlViewModel(
     private val hapticsSettingStore: HapticsSettingStore,
     private val hapticsController: HapticsController,
     private val virtualRobots: VirtualRobotManager,
-    private val developerModeStore: DeveloperModeStore
+    private val developerModeStore: DeveloperModeStore,
+    private val clock: AppClock,
+    private val appInfo: AppInfo
 ) : ViewModel() {
 
     companion object {
@@ -301,11 +304,11 @@ class RobotControlViewModel(
 
     // ==================== 开发者模式 / 虚拟机器人 ====================
 
-    private val developerGesture = DeveloperUnlockGesture()
+    private val developerController = DeveloperModeController(developerModeStore, clock)
     private val _developerUiState = MutableStateFlow(DeveloperUiState())
     val developerUiStateFlow: StateFlow<DeveloperUiState> = _developerUiState.asStateFlow()
-    val developerModeEnabled: StateFlow<Boolean> = developerModeStore.enabledFlow
-    val showVirtualDebug: StateFlow<Boolean> = developerModeStore.showVirtualDebugFlow
+    val developerModeEnabled: StateFlow<Boolean> = developerController.enabledFlow
+    val showVirtualDebug: StateFlow<Boolean> = developerController.showVirtualDebugFlow
     private var virtualPairingActive = false
     private var virtualPairingFromDiscovery = false
     private var virtualPairingReturnHost: String? = null
@@ -383,33 +386,20 @@ class RobotControlViewModel(
     // ==================== 开发者模式 / 虚拟机器人操作 ====================
 
     fun onAboutVersionTap() {
-        val result = developerGesture.registerTap(
-            nowMs = SystemClock.uptimeMillis(),
-            alreadyUnlocked = developerModeStore.enabled
-        )
-        when (result) {
-            DeveloperTapResult.AlreadyUnlocked ->
-                showUiToast("开发者模式已开启")
-            DeveloperTapResult.Unlocked -> {
-                developerModeStore.enabled = true
-                showUiToast("开发者模式已开启")
-            }
-            is DeveloperTapResult.Progress -> if (result.showHint) {
-                showUiToast("再点击 ${result.remaining} 次进入开发者模式")
-            }
-        }
+        val feedback = developerController.onAboutVersionTap()
+        feedback.toast?.let { showUiToast(it, feedback.warning) }
     }
 
     fun onAboutVersionLeft() {
-        developerGesture.reset()
+        developerController.onAboutVersionLeft()
     }
 
     fun setDeveloperModeEnabled(enabled: Boolean) {
-        developerModeStore.enabled = enabled
+        developerController.setEnabled(enabled)
     }
 
     fun setShowVirtualDebug(enabled: Boolean) {
-        developerModeStore.showVirtualDebug = enabled
+        developerController.setShowVirtualDebug(enabled)
     }
 
     fun addVirtualRobot(name: String): Boolean {
@@ -651,7 +641,7 @@ class RobotControlViewModel(
 
     private fun handleDeveloperModeChanged(enabled: Boolean) {
         if (!enabled) {
-            developerGesture.reset()
+            developerController.resetGesture()
             val host = _uiState.value.serverHost
             if (VirtualTargets.isVirtualHost(host)) {
                 disconnectRobot()
@@ -4059,12 +4049,7 @@ class RobotControlViewModel(
     val aboutState: StateFlow<AboutState> = _aboutState.asStateFlow()
     private var aboutJob: Job? = null
 
-    private fun currentAppVersion(): String = try {
-        appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName.orEmpty()
-    } catch (e: Exception) {
-        Log.w(TAG, "read app version failed: ${e.message}")
-        ""
-    }
+    private fun currentAppVersion(): String = appInfo.versionName
 
     /**
      * 读取当前机器人的关于信息：

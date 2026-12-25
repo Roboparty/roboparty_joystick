@@ -5,17 +5,6 @@ package com.gamepad.controller.domain.model
 
 import roboparty.v1.Skill.SkillState
 
-/** 机器人本体控制器状态（来自 [SkillState.state] / `resetting` / `stale`）。 */
-enum class RobotBodyState {
-    DISABLED,
-    ENABLED,
-    RESETTING,
-    RESET,
-    INFERENCE,
-    UNKNOWN,
-    STALE
-}
-
 /** 主界面机器人本体状态展示内容。 */
 data class RobotBodyStatusUi(
     val state: RobotBodyState,

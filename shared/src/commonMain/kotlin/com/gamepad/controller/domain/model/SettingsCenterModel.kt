@@ -107,7 +107,7 @@ object SettingsCenterPolicy {
 
     const val HIGH_SPEED_TITLE = "高速运行安全提醒"
 
-    const val ABOUT_APP_NAME = "RP1-App"
+    val ABOUT_APP_NAME: String get() = "RP1-App"
     const val ABOUT_APPLICABLE_MODEL = "RP1.3 系列人形机器人"
 
     /** 设置中心默认三组；开发者模式解锁后增加隐藏的「开发者」分组。 */

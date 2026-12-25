@@ -9,19 +9,6 @@ import com.gamepad.controller.domain.model.AbComboArbiter
 import com.gamepad.controller.domain.model.AbComboEvent
 import kotlin.math.abs
 
-/** 设置页导航方向。 */
-enum class NavDirection { UP, DOWN, LEFT, RIGHT }
-
-/** 手势解析后交给导航控制器的语义事件。 */
-sealed interface NavGestureEvent {
-    data class Direction(val direction: NavDirection) : NavGestureEvent
-    data object Confirm : NavGestureEvent
-    data object Back : NavGestureEvent
-    data object PreviousTab : NavGestureEvent
-    data object NextTab : NavGestureEvent
-    data object Estop : NavGestureEvent
-}
-
 /**
  * 设置页手柄手势解析：
  * - 左摇杆 + 十字键 → 方向（按下立即触发，推住延迟连发）

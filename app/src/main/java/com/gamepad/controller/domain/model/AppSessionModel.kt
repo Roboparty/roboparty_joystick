@@ -6,9 +6,6 @@ package com.gamepad.controller.domain.model
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import roboparty.v1.Skill.SkillState
 
-/** 终端类型：只影响键帽/焦点/操控提示等局部差异，页面树保持同一套。 */
-enum class TerminalType { HANDHELD, TABLET }
-
 /** 掌机 App 的顶层路由。 */
 enum class AppRoute {
     HOME,

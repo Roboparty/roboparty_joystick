@@ -108,10 +108,6 @@ private const val ITEM_SPEED_SLIDER = "settings-speed-slider"
 private const val ITEM_SPEED_RESET = "settings-speed-reset"
 private const val ITEM_SPEED_APPLY = "settings-speed-apply"
 private const val ITEM_HAPTICS = "settings-haptics-toggle"
-private const val ITEM_ABOUT_ROBOT = "settings-about-robot"
-private const val ITEM_ABOUT_SAFETY = "settings-about-safety"
-private const val ITEM_DEV_MODE = "settings-dev-mode"
-private const val ITEM_DEV_SHOW_DEBUG = "settings-dev-show-debug"
 private const val ITEM_DEV_ADD = "settings-dev-add"
 private const val ITEM_DEV_CLEAR = "settings-dev-clear"
 
@@ -451,12 +447,19 @@ fun SettingsCenter(
                                 navController = navController,
                                 onSetDeveloperMode = onSetDeveloperMode,
                                 onSetShowVirtualDebug = onSetShowVirtualDebug,
-                                onAddVirtualRobot = onAddVirtualRobot,
-                                onRenameVirtualRobot = onRenameVirtualRobot,
-                                onRemoveVirtualRobot = onRemoveVirtualRobot,
-                                onClearVirtualRobots = onClearVirtualRobots,
-                                onRefreshVirtualPrompt = onRefreshVirtualPrompt,
-                                onStartVirtualPairing = onStartVirtualPairing
+                                virtualRobotsContent = {
+                                    VirtualRobotManagementSection(
+                                        developerState = developerState,
+                                        metrics = metrics,
+                                        navController = navController,
+                                        onAddVirtualRobot = onAddVirtualRobot,
+                                        onRenameVirtualRobot = onRenameVirtualRobot,
+                                        onRemoveVirtualRobot = onRemoveVirtualRobot,
+                                        onClearVirtualRobots = onClearVirtualRobots,
+                                        onRefreshVirtualPrompt = onRefreshVirtualPrompt,
+                                        onStartVirtualPairing = onStartVirtualPairing
+                                    )
+                                }
                             )
                         }
                     }
@@ -598,30 +601,6 @@ private fun SettingsTab(
             RpKeycapHint(label = "A", metrics = metrics, highlighted = focused)
         }
     }
-}
-
-@Composable
-private fun SettingsCard(
-    metrics: RpLayoutMetrics,
-    modifier: Modifier = Modifier,
-    focused: Boolean = false,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.35f).dp)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(RpColors.Surface)
-            .then(if (focused) Modifier.background(com.gamepad.controller.presentation.components.rp.RpFocusBg, shape) else Modifier)
-            .border(1.dp, RpColors.Line, shape)
-            .padding(
-                horizontal = (metrics.contentPaddingDp * 1.15f).dp,
-                vertical = (metrics.contentPaddingDp * 1.05f).dp
-            ),
-        verticalArrangement = Arrangement.spacedBy((metrics.contentPaddingDp * 0.62f).dp),
-        content = content
-    )
 }
 
 @Composable
@@ -966,164 +945,6 @@ private fun ControllerSettingsPane(
     }
 }
 
-@Composable
-private fun RpToggleSwitch(
-    checked: Boolean,
-    metrics: RpLayoutMetrics,
-    focused: Boolean
-) {
-    val trackWidth = (metrics.baseSp * 3.35f).dp
-    val trackHeight = (metrics.baseSp * 1.85f).dp
-    val thumbSize = trackHeight - 6.dp
-    Box(
-        modifier = Modifier
-            .width(trackWidth)
-            .height(trackHeight)
-            .clip(RoundedCornerShape(50))
-            .background(if (checked) RpColors.Brand else RpColors.Control)
-            .border(
-                1.dp,
-                if (focused) RpColors.TextSoft else if (checked) RpColors.Brand else RpColors.Edge,
-                RoundedCornerShape(50)
-            )
-            .padding(3.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
-    ) {
-        Box(
-            modifier = Modifier
-                .size(thumbSize)
-                .clip(CircleShape)
-                .background(Color.White)
-        )
-    }
-}
-
-@Composable
-private fun AboutAppPane(
-    appVersion: String,
-    showRobotInfoEntry: Boolean,
-    metrics: RpLayoutMetrics,
-    navController: SettingsNavController,
-    onOpenSafety: () -> Unit,
-    onOpenRobotInfo: () -> Unit,
-    onVersionTap: () -> Unit
-) {
-    val rows = SettingsCenterPolicy.aboutRows(appVersion)
-    SettingsCard(metrics = metrics) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            rows.forEachIndexed { index, (label, value) ->
-                if (index > 0) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(RpColors.Line)
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = (metrics.buttonHeightDp * 1.12f).dp)
-                        .padding(vertical = (metrics.smallSp * 0.35f).dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy((metrics.contentPaddingDp * 0.8f).dp)
-                ) {
-                    Text(
-                        text = label,
-                        color = RpColors.TextSecondary,
-                        fontSize = (metrics.baseSp + 0.5f * metrics.scale).sp,
-                        modifier = Modifier.weight(0.42f)
-                    )
-                    Text(
-                        text = value,
-                        color = RpColors.TextPrimary,
-                        fontSize = (metrics.baseSp + 0.5f * metrics.scale).sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier
-                            .weight(0.58f)
-                            .then(
-                                if (label == "当前版本") {
-                                    Modifier.clickable(onClick = onVersionTap)
-                                } else {
-                                    Modifier
-                                }
-                            )
-                    )
-                }
-            }
-        }
-        val actionShape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
-        val aboutRobotFocused = navController.pane == SettingsPane.CONTENT &&
-            navController.focusedContentId == ITEM_ABOUT_ROBOT
-        val aboutSafetyFocused = navController.pane == SettingsPane.CONTENT &&
-            navController.focusedContentId == ITEM_ABOUT_SAFETY
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val stacked = maxWidth < (metrics.baseSp * 22f).dp
-            val content: @Composable () -> Unit = {
-                if (showRobotInfoEntry) {
-                    Box(
-                        modifier = Modifier.settingsNavItem(
-                            id = ITEM_ABOUT_ROBOT,
-                            shape = actionShape,
-                            enabled = true,
-                            focusable = true,
-                            onConfirm = onOpenRobotInfo
-                        )
-                    ) {
-                        RpSecondaryButton(
-                            text = "查看机器人信息",
-                            onClick = onOpenRobotInfo,
-                            metrics = metrics,
-                            keycap = if (metrics.hasGamepad && aboutRobotFocused) "A" else null,
-                            keycapHighlighted = aboutRobotFocused,
-                            focused = aboutRobotFocused,
-                            heightDp = metrics.buttonHeightDp * 0.9f
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier.settingsNavItem(
-                        id = ITEM_ABOUT_SAFETY,
-                        shape = actionShape,
-                        enabled = true,
-                        focusable = true,
-                        onConfirm = onOpenSafety
-                    )
-                ) {
-                    RpSecondaryButton(
-                        text = "查看安全须知",
-                        onClick = onOpenSafety,
-                        metrics = metrics,
-                        keycap = if (metrics.hasGamepad && aboutSafetyFocused) "A" else null,
-                        keycapHighlighted = aboutSafetyFocused,
-                        focused = aboutSafetyFocused,
-                        heightDp = metrics.buttonHeightDp * 0.9f
-                    )
-                }
-            }
-            if (stacked) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(
-                        (metrics.contentPaddingDp * 0.45f).dp
-                    )
-                ) { content() }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(
-                        (metrics.contentPaddingDp * 0.5f).dp,
-                        Alignment.End
-                    ),
-                    verticalAlignment = Alignment.CenterVertically
-                ) { content() }
-            }
-        }
-    }
-}
-
 private fun virtualPairColor(raw: String): Color = when (raw.trim().lowercase()) {
     "red" -> RpColors.PairRed
     "yellow" -> RpColors.PairYellow
@@ -1141,13 +962,10 @@ private fun virtualPairColorLabel(raw: String): String = when (raw.trim().lowerc
 }
 
 @Composable
-private fun DeveloperSettingsPane(
-    developerModeEnabled: Boolean,
+private fun VirtualRobotManagementSection(
     developerState: DeveloperUiState,
     metrics: RpLayoutMetrics,
     navController: SettingsNavController,
-    onSetDeveloperMode: (Boolean) -> Unit,
-    onSetShowVirtualDebug: (Boolean) -> Unit,
     onAddVirtualRobot: (String) -> Boolean,
     onRenameVirtualRobot: (String, String) -> Boolean,
     onRemoveVirtualRobot: (String) -> Unit,
@@ -1158,7 +976,6 @@ private fun DeveloperSettingsPane(
     var addName by remember { mutableStateOf(TextFieldValue("")) }
     var renameTargetId by remember { mutableStateOf<String?>(null) }
     var renameValue by remember { mutableStateOf(TextFieldValue("")) }
-    var confirmDisable by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     val actionShape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
     val contentFocusedId = navController.focusedContentId.takeIf {
@@ -1176,109 +993,6 @@ private fun DeveloperSettingsPane(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy((metrics.contentPaddingDp * 0.55f).dp)
     ) {
-        // ---- 开发者模式开关 ----
-        val modeFocused = contentFocusedId == ITEM_DEV_MODE
-        val modeShape = RoundedCornerShape((metrics.cornerRadiusDp * 1.35f).dp)
-        val toggleMode = {
-            if (developerModeEnabled) confirmDisable = true else onSetDeveloperMode(true)
-        }
-        SettingsCard(
-            metrics = metrics,
-            focused = modeFocused,
-            modifier = Modifier.settingsNavItem(
-                id = ITEM_DEV_MODE,
-                shape = modeShape,
-                enabled = true,
-                focusable = true,
-                onConfirm = toggleMode,
-                drawHighlight = false
-            )
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth().clickable(onClick = toggleMode)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = (metrics.contentPaddingDp * 0.8f).dp),
-                    verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.25f).dp)
-                ) {
-                    Text(
-                        text = "开发者模式",
-                        color = RpColors.TextPrimary,
-                        fontSize = (metrics.baseSp + 2f * metrics.scale).sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "关闭会断开虚拟连接并隐藏开发者页与虚拟设备，虚拟机器人记录保留",
-                        color = RpColors.TextSecondary,
-                        fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                        lineHeight = (metrics.smallSp * 1.4f).sp
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.4f).dp)
-                ) {
-                    RpToggleSwitch(
-                        checked = developerModeEnabled,
-                        metrics = metrics,
-                        focused = modeFocused
-                    )
-                    RpKeycapHint(label = "A", metrics = metrics, highlighted = modeFocused)
-                }
-            }
-        }
-
-        // ---- 调试信息显示开关 ----
-        val debugFocused = contentFocusedId == ITEM_DEV_SHOW_DEBUG
-        val toggleDebug = { onSetShowVirtualDebug(!developerState.showVirtualDebug) }
-        SettingsCard(
-            metrics = metrics,
-            focused = debugFocused,
-            modifier = Modifier.settingsNavItem(
-                id = ITEM_DEV_SHOW_DEBUG,
-                shape = modeShape,
-                enabled = true,
-                focusable = true,
-                onConfirm = toggleDebug,
-                drawHighlight = false
-            )
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth().clickable(onClick = toggleDebug)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = (metrics.contentPaddingDp * 0.8f).dp),
-                    verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.2f).dp)
-                ) {
-                    Text(
-                        text = "显示模拟调试状态",
-                        color = RpColors.TextPrimary,
-                        fontSize = (metrics.baseSp + 0.5f * metrics.scale).sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "默认关闭；开启后在虚拟机器人卡片里显示连接/租约/帧计数/最近输入/停止回执",
-                        color = RpColors.TextSecondary,
-                        fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                        lineHeight = (metrics.smallSp * 1.4f).sp
-                    )
-                }
-                RpToggleSwitch(
-                    checked = developerState.showVirtualDebug,
-                    metrics = metrics,
-                    focused = debugFocused
-                )
-            }
-        }
-
         // ---- 添加虚拟机器人 ----
         SettingsCard(metrics = metrics) {
             Text(
@@ -1397,27 +1111,6 @@ private fun DeveloperSettingsPane(
         }
     }
 
-    if (confirmDisable) {
-        SettingsNavDialog(
-            onConfirm = {
-                confirmDisable = false
-                onSetDeveloperMode(false)
-            },
-            onDismiss = { confirmDisable = false }
-        ) {
-            DeveloperConfirmDialog(
-                title = "关闭开发者模式？",
-                message = "将断开当前虚拟机器人连接，并隐藏开发者页与虚拟设备；虚拟机器人记录会保留，重新开启后可继续使用。",
-                confirmLabel = "关闭开发者模式",
-                metrics = metrics,
-                onCancel = { confirmDisable = false },
-                onConfirm = {
-                    confirmDisable = false
-                    onSetDeveloperMode(false)
-                }
-            )
-        }
-    }
     if (confirmClear) {
         SettingsNavDialog(
             onConfirm = {
@@ -1689,82 +1382,6 @@ private fun VirtualRobotCard(
                     color = RpColors.TextSecondary,
                     fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DeveloperConfirmDialog(
-    title: String,
-    message: String,
-    confirmLabel: String,
-    metrics: RpLayoutMetrics,
-    onCancel: () -> Unit,
-    onConfirm: () -> Unit
-) {
-    Dialog(
-        onDismissRequest = onCancel,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(RpColors.Scrim)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.35f).dp)
-            Column(
-                modifier = Modifier
-                    .padding(horizontal = (metrics.contentPaddingDp * 2f).dp)
-                    .widthIn(max = (metrics.baseSp * 28f).dp)
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .background(RpColors.Surface)
-                    .border(1.dp, RpColors.Edge, shape)
-                    .padding(
-                        horizontal = (metrics.contentPaddingDp * 1.4f).dp,
-                        vertical = (metrics.contentPaddingDp * 1.25f).dp
-                    ),
-                verticalArrangement = Arrangement.spacedBy((metrics.contentPaddingDp * 0.75f).dp)
-            ) {
-                Text(
-                    text = title,
-                    color = RpColors.TextPrimary,
-                    fontSize = (metrics.titleSp + 1f * metrics.scale).sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = message,
-                    color = RpColors.TextSecondary,
-                    fontSize = (metrics.baseSp).sp,
-                    lineHeight = (metrics.baseSp * 1.45f).sp
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(
-                        (metrics.smallSp * 0.5f).dp,
-                        Alignment.End
-                    )
-                ) {
-                    RpSecondaryButton(
-                        text = "取消",
-                        onClick = onCancel,
-                        metrics = metrics,
-                        heightDp = metrics.buttonHeightDp * 0.9f
-                    )
-                    RpPrimaryButton(
-                        text = confirmLabel,
-                        onClick = onConfirm,
-                        metrics = metrics,
-                        heightDp = metrics.buttonHeightDp * 0.9f
-                    )
-                }
             }
         }
     }

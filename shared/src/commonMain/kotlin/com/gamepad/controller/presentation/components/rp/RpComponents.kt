@@ -35,7 +35,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.LocalTextStyle
-import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,11 +47,9 @@ import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 
 private val DPAD_KEYCAP_LABELS = setOf("←", "→", "↑", "↓")
 
-/** 去掉字体默认上下留白，避免 CJK 文字在按钮/keycap 中视觉偏下。 */
+/** 去掉字体默认上下留白，避免 CJK 文字在按钮/keycap 中视觉偏下；平台实现见 rpCenteredTextPlatform。 */
 @Composable
-fun rpCenteredTextStyle(): TextStyle = LocalTextStyle.current.copy(
-    platformStyle = PlatformTextStyle(includeFontPadding = false)
-)
+fun rpCenteredTextStyle(): TextStyle = rpCenteredTextPlatform(LocalTextStyle.current)
 
 /** 掌机实体键帽（neutral 风格：白底深字，圆角胶囊）。 */
 @Composable

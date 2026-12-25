@@ -127,6 +127,8 @@ protobuf {
 }
 
 dependencies {
+    implementation(project(":shared"))
+
     // --- AndroidX Core ---
     implementation(libs.core.ktx)
     implementation(libs.lifecycle.runtime.ktx)

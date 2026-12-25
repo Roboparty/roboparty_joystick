@@ -29,6 +29,14 @@ import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.data.virtual.VirtualRobotManager
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.domain.service.GamepadInputService
+import com.gamepad.controller.platform.AndroidAppClock
+import com.gamepad.controller.platform.AndroidAppInfo
+import com.gamepad.controller.platform.AndroidAppLogger
+import com.gamepad.controller.platform.AndroidPlatformStorage
+import com.gamepad.controller.platform.AppClock
+import com.gamepad.controller.platform.AppInfo
+import com.gamepad.controller.platform.AppLogger
+import com.gamepad.controller.platform.PlatformStorage
 import com.gamepad.controller.presentation.RobotControlViewModel
 import com.gamepad.controller.presentation.loadtest.LoadTestController
 import kotlinx.coroutines.CoroutineScope
@@ -48,19 +56,24 @@ class AppGraph(context: Context) {
         CoroutineScope(SupervisorJob() + Dispatchers.Default)
     }
 
+    val platformStorage: PlatformStorage by lazy { AndroidPlatformStorage(appContext) }
+    val appClock: AppClock = AndroidAppClock()
+    val appLogger: AppLogger = AndroidAppLogger()
+    val appInfo: AppInfo = AndroidAppInfo()
+
     val connectionConfig: ConnectionConfig by lazy { ConnectionConfig.load(appContext) }
     val pairingSessionCoordinator: PairingSessionCoordinator by lazy {
         PairingSessionCoordinator()
     }
 
-    val settingsStore: SettingsStore by lazy { SettingsStore(appContext) }
+    val settingsStore: SettingsStore by lazy { SettingsStore(platformStorage) }
     val endpointStore: EndpointStore by lazy {
         EndpointStore(settings = settingsStore, config = connectionConfig)
     }
     val systemScreenTimeout: SystemScreenTimeout by lazy {
         SystemScreenTimeout(context = appContext, settingsStore = settingsStore)
     }
-    val developerModeStore: DeveloperModeStore by lazy { DeveloperModeStore(appContext) }
+    val developerModeStore: DeveloperModeStore by lazy { DeveloperModeStore(platformStorage) }
     val hapticsSettingStore: HapticsSettingStore by lazy { HapticsSettingStore(appContext) }
     val savedApPasswordStore: SavedApPasswordStore by lazy { SavedApPasswordStore(appContext) }
     val safetyAcknowledgementStore: SafetyAcknowledgementStore by lazy {
@@ -136,7 +149,9 @@ class AppGraph(context: Context) {
                     hapticsSettingStore = hapticsSettingStore,
                     hapticsController = hapticsController,
                     virtualRobots = virtualRobotManager,
-                    developerModeStore = developerModeStore
+                    developerModeStore = developerModeStore,
+                    clock = appClock,
+                    appInfo = appInfo
                 ) as T
             }
         }
