@@ -4,9 +4,6 @@
 package com.gamepad.controller.data.settings
 
 import android.content.Context
-import dagger.hilt.android.qualifiers.ApplicationContext
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * 应用设置存储。
@@ -15,8 +12,7 @@ import javax.inject.Singleton
  * 界面和 adb 命令改过的地址以本文件为准，控制 / 配对 / OTA 读同一份。
  * 后续把 `app_pairing` / `robot_binding` 合并进来时仍然沿用这个文件。
  */
-@Singleton
-class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
+class SettingsStore(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 

@@ -18,12 +18,9 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
-import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * Android WiFi 自动化执行器（App 进程内单例，保持连接直到切换/失败/进程退出）。
@@ -41,9 +38,8 @@ import javax.inject.Singleton
  *   广播回调跑在主线程）；需要精确位置权限与开启定位服务，Android 13+ 还需附近 WiFi/
  *   设备权限。系统可能对扫描限流。
  */
-@Singleton
-class WifiConnector @Inject constructor(
-    @ApplicationContext private val context: Context
+class WifiConnector(
+    private val context: Context
 ) {
 
     private data class ActiveRequest(

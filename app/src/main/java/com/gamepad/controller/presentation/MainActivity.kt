@@ -28,13 +28,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.gamepad.controller.data.model.DeviceProfile
 import com.gamepad.controller.data.model.packet.AxesState
+import com.gamepad.controller.di.appGraph
 import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.settings.SystemScreenTimeout
 import com.gamepad.controller.presentation.components.MainScreen
 import com.gamepad.controller.presentation.loadtest.LoadTestController
 import com.gamepad.controller.presentation.theme.GamepadControllerTheme
-import dagger.hilt.android.AndroidEntryPoint
-import javax.inject.Inject
 import kotlin.math.abs
 
 /**
@@ -46,19 +45,20 @@ import kotlin.math.abs
  * - 管理生命周期（onPause/onResume → Fail-safe）
  * - 熄屏超时：系统设置负责计时，App 只在操作中或常亮档持有 KEEP_SCREEN_ON
  */
-@AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: RobotControlViewModel by viewModels()
+    private val viewModel: RobotControlViewModel by viewModels {
+        applicationContext.appGraph.robotControlViewModelFactory()
+    }
 
-    @Inject
-    lateinit var gamepadInputManager: GamepadInputManager
+    private val gamepadInputManager: GamepadInputManager
+        get() = applicationContext.appGraph.gamepadInputManager
 
-    @Inject
-    lateinit var systemScreenTimeout: SystemScreenTimeout
+    private val systemScreenTimeout: SystemScreenTimeout
+        get() = applicationContext.appGraph.systemScreenTimeout
 
-    @Inject
-    lateinit var loadTestController: LoadTestController
+    private val loadTestController: LoadTestController
+        get() = applicationContext.appGraph.loadTestController
 
     private val focusRequester = FocusRequester()
     private val mainHandler = Handler(Looper.getMainLooper())

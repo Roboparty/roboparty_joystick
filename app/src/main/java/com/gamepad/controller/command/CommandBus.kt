@@ -5,8 +5,6 @@ package com.gamepad.controller.command
 
 import com.gamepad.controller.domain.model.DiscoveryUiState
 import com.gamepad.controller.domain.model.OtaState
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * 只在 App 正在运行时才成立的命令（连接 / 输入注入）。
@@ -88,8 +86,7 @@ interface LiveSession {
  * 广播与 ViewModel 之间的单槽。ViewModel 在 init 注册、onCleared 注销；
  * 没有注册就说明 App 没在运行（或界面已退）。
  */
-@Singleton
-class CommandBus @Inject constructor() {
+class CommandBus {
 
     @Volatile
     private var current: LiveSession? = null

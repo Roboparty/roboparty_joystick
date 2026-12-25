@@ -8,20 +8,16 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.gamepad.controller.BuildConfig
-import dagger.hilt.android.AndroidEntryPoint
-import javax.inject.Inject
+import com.gamepad.controller.di.appGraph
 
 /**
  * adb 命令入口：显式组件（只能 `-n` 指定），靠 ordered broadcast 的
  * resultCode/resultData 把结果交回脚本。
  */
-@AndroidEntryPoint
 class CommandReceiver : BroadcastReceiver() {
 
-    @Inject
-    lateinit var executor: CommandExecutor
-
     override fun onReceive(context: Context, intent: Intent) {
+        val executor = context.appGraph.commandExecutor
         val line = intent.getStringExtra(EXTRA_CMD).orEmpty()
         if (!CommandExposure.isExposed(BuildConfig.DEBUG)) {
             deliver(CommandExposure.rejection(), line)

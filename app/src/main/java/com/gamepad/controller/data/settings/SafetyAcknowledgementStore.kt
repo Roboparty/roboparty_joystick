@@ -4,9 +4,6 @@
 package com.gamepad.controller.data.settings
 
 import android.content.Context
-import dagger.hilt.android.qualifiers.ApplicationContext
-import javax.inject.Inject
-import javax.inject.Singleton
 
 internal interface SafetyAcknowledgementStorage {
     fun readAll(): Set<String>
@@ -43,12 +40,10 @@ private class SharedPreferencesSafetyAcknowledgementStorage(
  * 同一机器人内容版本升级后需要重新确认，不同机器人互不影响；只保存确认标记，
  * 不保存任何设备凭证。
  */
-@Singleton
 class SafetyAcknowledgementStore internal constructor(
     private val storage: SafetyAcknowledgementStorage
 ) {
-    @Inject
-    constructor(@ApplicationContext context: Context) : this(
+    constructor(context: Context) : this(
         SharedPreferencesSafetyAcknowledgementStorage(context)
     )
 

@@ -4,9 +4,6 @@
 package com.gamepad.controller.data.settings
 
 import android.content.Context
-import dagger.hilt.android.qualifiers.ApplicationContext
-import javax.inject.Inject
-import javax.inject.Singleton
 
 internal interface ApPasswordStorage {
     fun readAll(): Map<String, String>
@@ -43,12 +40,10 @@ private class SharedPreferencesApPasswordStorage(
  * 只保存用户勾选「记住密码」且真实连接成功的密码；取消勾选或密码失效时删除。
  * 密码不出现在日志/toString 中。
  */
-@Singleton
 class SavedApPasswordStore internal constructor(
     private val storage: ApPasswordStorage
 ) {
-    @Inject
-    constructor(@ApplicationContext context: Context) : this(
+    constructor(context: Context) : this(
         SharedPreferencesApPasswordStorage(context)
     )
 

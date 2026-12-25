@@ -6,8 +6,6 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.compose.multiplatform)
-    alias(libs.plugins.hilt)
-    alias(libs.plugins.ksp)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.protobuf)
 }
@@ -146,11 +144,6 @@ dependencies {
 
     // --- Navigation Compose ---
     implementation(libs.navigation.compose)
-
-    // --- Hilt DI ---
-    implementation(libs.hilt.android)
-    ksp(libs.hilt.compiler)
-    implementation(libs.hilt.navigation.compose)
 
     // --- Lottie ---
     implementation("com.airbnb.android:lottie-compose:6.6.7")

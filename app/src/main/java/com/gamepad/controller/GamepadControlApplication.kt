@@ -5,20 +5,21 @@ package com.gamepad.controller
 
 import android.app.Application
 import android.util.Log
-import dagger.hilt.android.HiltAndroidApp
+import com.gamepad.controller.di.AppGraph
 
 /**
  * 手柄控制器 Application
  *
- * Hilt 入口点（@HiltAndroidApp 自动生成 DI 组件）
+ * 持有进程级显式组合根 [appGraph]。
  *
  * 初始化职责（后续扩展）：
  * - SDK 初始化
  * - 全局配置加载
  * - 日志初始化
  */
-@HiltAndroidApp
 class GamepadControlApplication : Application() {
+
+    val appGraph: AppGraph by lazy { AppGraph(this) }
 
     companion object {
         private const val TAG = "GamepadControl"

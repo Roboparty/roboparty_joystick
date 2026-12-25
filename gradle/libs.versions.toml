@@ -2,7 +2,6 @@
 # Build tools
 agp = "8.11.1"
 kotlin = "2.2.21"
-ksp = "2.2.21-2.0.4"
 compose-multiplatform = "1.10.3"
 compose-material3 = "1.9.0"
 compose-material-icons = "1.7.3"
@@ -12,10 +11,6 @@ core-ktx = "1.12.0"
 lifecycle = "2.7.0"
 activity-compose = "1.8.2"
 navigation-compose = "2.7.7"
-
-# Hilt DI
-hilt = "2.58"
-hilt-navigation-compose = "1.1.0"
 
 # Networking
 okhttp = "4.12.0"
@@ -51,11 +46,6 @@ compose-material-icons-extended = { module = "org.jetbrains.compose.material:mat
 # Navigation
 navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigation-compose" }
 
-# Hilt DI
-hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
-hilt-compiler = { group = "com.google.dagger", name = "hilt-compiler", version.ref = "hilt" }
-hilt-navigation-compose = { group = "androidx.hilt", name = "hilt-navigation-compose", version.ref = "hilt-navigation-compose" }
-
 # Networking
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 okhttp-logging = { group = "com.squareup.okhttp3", name = "logging-interceptor", version.ref = "okhttp" }
@@ -76,7 +66,5 @@ android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "compose-multiplatform" }
-hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
-ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 protobuf = { id = "com.google.protobuf", version.ref = "protobuf-plugin" }

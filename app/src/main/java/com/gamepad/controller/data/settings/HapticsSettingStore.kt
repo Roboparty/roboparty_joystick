@@ -4,9 +4,6 @@
 package com.gamepad.controller.data.settings
 
 import android.content.Context
-import dagger.hilt.android.qualifiers.ApplicationContext
-import javax.inject.Inject
-import javax.inject.Singleton
 
 internal interface HapticsSettingStorage {
     fun read(): Boolean?
@@ -36,12 +33,10 @@ private class SharedPreferencesHapticsSettingStorage(
  *
  * 票 10 只负责保存偏好；实际振动触发与静默降级由票 12 接入。
  */
-@Singleton
 class HapticsSettingStore internal constructor(
     private val storage: HapticsSettingStorage
 ) {
-    @Inject
-    constructor(@ApplicationContext context: Context) : this(
+    constructor(context: Context) : this(
         SharedPreferencesHapticsSettingStorage(context)
     )
 

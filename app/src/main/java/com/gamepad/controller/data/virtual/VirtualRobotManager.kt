@@ -12,14 +12,11 @@ import com.gamepad.controller.data.model.AboutKeys
 import com.gamepad.controller.data.model.DeviceIdentity
 import com.gamepad.controller.data.model.FullAbout
 import com.gamepad.controller.data.model.PublicAbout
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.random.Random
 
 internal interface VirtualRobotStorage {
@@ -51,14 +48,12 @@ private class SharedPreferencesVirtualRobotStorage(
  *   写入带 virtualId 的绑定记录。
  * - 配对提示（序列/6 位码）默认自动创建，不过期；只有手动刷新才生成新的。
  */
-@Singleton
 class VirtualRobotManager internal constructor(
     private val storage: VirtualRobotStorage,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val random: Random = Random.Default
 ) {
-    @Inject
-    constructor(@ApplicationContext context: Context) : this(
+    constructor(context: Context) : this(
         SharedPreferencesVirtualRobotStorage(context)
     )
 

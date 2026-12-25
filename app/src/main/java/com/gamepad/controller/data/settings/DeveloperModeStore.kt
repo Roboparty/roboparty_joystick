@@ -4,12 +4,9 @@
 package com.gamepad.controller.data.settings
 
 import android.content.Context
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import javax.inject.Inject
-import javax.inject.Singleton
 
 internal interface DeveloperModeStorage {
     fun readEnabled(): Boolean
@@ -41,12 +38,10 @@ private class SharedPreferencesDeveloperModeStorage(
 }
 
 /** 开发者模式与虚拟调试状态开关的持久化状态（可被界面与广播命令共享观察）。 */
-@Singleton
 class DeveloperModeStore internal constructor(
     private val storage: DeveloperModeStorage
 ) {
-    @Inject
-    constructor(@ApplicationContext context: Context) : this(
+    constructor(context: Context) : this(
         SharedPreferencesDeveloperModeStorage(context)
     )
 

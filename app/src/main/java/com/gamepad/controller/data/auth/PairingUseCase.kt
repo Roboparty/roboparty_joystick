@@ -10,10 +10,7 @@ import com.gamepad.controller.data.settings.EndpointStore
 import com.gamepad.controller.data.virtual.VirtualRobotManager
 import com.gamepad.controller.data.virtual.VirtualTargets
 import com.gamepad.controller.data.virtual.VirtualVerifyResult
-import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /** 配对错误码分类：颜色/配对码可重试，其余会结束当前会话需清理本地状态。 */
 object PairFailureCodes {
@@ -88,7 +85,6 @@ private class EndpointAccess(private val endpoints: EndpointStore) : PairingEndp
  * 本进程发出，脚本无法代劳。目标地址取 [EndpointStore]，与界面配置共用一份。
  * 配对成功后自动保存服务端返回的 TLS pin、设备身份和 appKeyId。
  */
-@Singleton
 class PairingUseCase internal constructor(
     private val keys: PairingKeyAccess,
     private val bindingStore: RobotBindingStore,
@@ -100,9 +96,8 @@ class PairingUseCase internal constructor(
     private val identityProbe: suspend (String, Int, String) -> Boolean,
     private val virtualRobots: VirtualRobotManager? = null
 ) {
-    @Inject
     constructor(
-        @ApplicationContext context: Context,
+        context: Context,
         endpoints: EndpointStore,
         config: ConnectionConfig,
         virtualRobots: VirtualRobotManager

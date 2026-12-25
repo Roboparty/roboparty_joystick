@@ -5,9 +5,6 @@ package com.gamepad.controller.data.settings
 
 import android.content.Context
 import android.provider.Settings
-import dagger.hilt.android.qualifiers.ApplicationContext
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * 系统熄屏超时的唯一真源：直接读写 `Settings.System.SCREEN_OFF_TIMEOUT`。
@@ -16,9 +13,8 @@ import javax.inject.Singleton
  * “关（常亮）”不把系统值改成负数，只用 [SettingsStore.screenAlwaysOn]
  * 标记 App 前台常亮，避免退出 App 后系统永不熄屏。
  */
-@Singleton
-class SystemScreenTimeout @Inject constructor(
-    @ApplicationContext private val context: Context,
+class SystemScreenTimeout(
+    private val context: Context,
     private val settingsStore: SettingsStore
 ) {
 

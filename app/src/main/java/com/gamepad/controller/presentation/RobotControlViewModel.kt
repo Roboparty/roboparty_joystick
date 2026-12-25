@@ -193,8 +193,6 @@ import com.gamepad.controller.presentation.components.settings.ColorPairingState
 import com.gamepad.controller.presentation.pairing.PairingPageState
 import com.gamepad.controller.presentation.state.StickState
 import com.gamepad.controller.presentation.theme.RpLayout
-import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -231,7 +229,6 @@ import roboparty.v1.Status.RouteState
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import java.util.Locale
-import javax.inject.Inject
 
 /**
  * 机器人控制 ViewModel
@@ -242,9 +239,8 @@ import javax.inject.Inject
  * - Fail-safe：后台 → 急停
  */
 @OptIn(FlowPreview::class)
-@HiltViewModel
-class RobotControlViewModel @Inject constructor(
-    @ApplicationContext private val appContext: Context,
+class RobotControlViewModel(
+    private val appContext: Context,
     private val controlChannel: ControlChannel,
     private val gamepadInputService: GamepadInputService,
     private val config: ConnectionConfig,

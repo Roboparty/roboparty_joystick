@@ -4,8 +4,6 @@
 package com.gamepad.controller.data.settings
 
 import com.gamepad.controller.data.config.ConnectionConfig
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * 机器人地址的唯一真源。
@@ -13,8 +11,7 @@ import javax.inject.Singleton
  * 优先用 [SettingsStore] 里存过的值，没存过才回落到 assets 的 `connection_config.json`。
  * 控制通道、配对、OTA 都从这里取，避免“界面改了 IP、配对仍连旧地址”。
  */
-@Singleton
-class EndpointStore @Inject constructor(
+class EndpointStore(
     private val settings: SettingsStore,
     private val config: ConnectionConfig
 ) {

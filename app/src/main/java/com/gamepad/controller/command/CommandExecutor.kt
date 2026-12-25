@@ -33,12 +33,9 @@ import com.gamepad.controller.domain.model.OtaState
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.presentation.MainActivity
 import com.gamepad.controller.presentation.loadtest.LoadTestController
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * 广播命令的执行点。
@@ -46,9 +43,8 @@ import javax.inject.Singleton
  * 不需要界面的命令在这里直接做完（配对、配置、状态、熄屏）；连接与输入注入
  * 交给正在运行的界面进程（[CommandBus]），没运行就明确回 NOT_READY。
  */
-@Singleton
-class CommandExecutor @Inject constructor(
-    @ApplicationContext private val context: Context,
+class CommandExecutor(
+    private val context: Context,
     private val endpoints: EndpointStore,
     private val settings: SettingsStore,
     private val systemScreenTimeout: SystemScreenTimeout,
