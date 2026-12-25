@@ -333,7 +333,13 @@ class RobotControlController(
             toast(ControlWorkspacePolicy.SEQUENCE_HINT, warn = true)
             return
         }
-        if (_controlWorkspacePending.value != null) return
+        val pending = _controlWorkspacePending.value
+        if (pending != null) {
+            val reached = ControlWorkspacePolicy.stepOf(body.state) == pending.targetStep
+            if (!reached) return
+            // 状态快照可能先于确认协程续体可见；已到达目标的陈旧 pending 不应挡住下一次切换。
+            _controlWorkspacePending.value = null
+        }
         if (plan.confirmKind != null) {
             _controlWorkspaceDialog.value = ControlConfirmRequest(plan.confirmKind, plan)
             return

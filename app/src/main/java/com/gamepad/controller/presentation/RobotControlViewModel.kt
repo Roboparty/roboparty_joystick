@@ -72,7 +72,6 @@ import com.gamepad.controller.domain.model.CONFIRM_REQUIRED_CONTROL_FEATURES
 import com.gamepad.controller.domain.model.ConfirmFlowEvent
 import com.gamepad.controller.domain.model.ConfirmFlowReducer
 import com.gamepad.controller.domain.model.ConfirmFlowState
-import com.gamepad.controller.domain.model.ConfirmGateFailure
 import com.gamepad.controller.domain.model.ConfirmGateInput
 import com.gamepad.controller.domain.model.ConfirmPageMode
 import com.gamepad.controller.domain.model.ConfirmUiModelFactory
@@ -189,6 +188,14 @@ import com.gamepad.controller.domain.service.StopReceipt
 import com.gamepad.controller.domain.service.StopReceiptStage
 import com.gamepad.controller.domain.service.GamepadInputService
 import com.gamepad.controller.presentation.pairing.PairingModalAction
+import com.gamepad.controller.presentation.AppSessionController
+import com.gamepad.controller.presentation.AppSessionPlatform
+import com.gamepad.controller.presentation.ConfirmValidationRequest
+import com.gamepad.controller.presentation.ConnectionStartResult
+import com.gamepad.controller.presentation.SessionScanOutcome
+import com.gamepad.controller.domain.model.AppDerivedModels
+import com.gamepad.controller.domain.model.ConfirmGateFailure
+import com.gamepad.controller.domain.model.GamepadHardwarePolicy
 import com.gamepad.controller.presentation.pairing.PairingPageController
 import com.gamepad.controller.presentation.pairing.PairingPageState
 import com.gamepad.controller.presentation.state.StickState
@@ -296,423 +303,282 @@ class RobotControlViewModel(
     )
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
-    /** 会话/路由纯状态模型：页面与后续广播命令共用同一套转换。 */
-    private val _sessionState = MutableStateFlow(AppSessionState())
-    val sessionState: StateFlow<AppSessionState> = _sessionState.asStateFlow()
-
-    // ==================== T-03/T-03x/T-03s/T-23 确认页 / 门禁 ====================
-
     private val bindingStore = RobotBindingStore(appContext)
-    private val _robotBinding = MutableStateFlow<RobotBindingStore.Binding?>(loadVisibleActiveBinding())
-    val robotBinding: StateFlow<RobotBindingStore.Binding?> = _robotBinding.asStateFlow()
-    private val _bindings = MutableStateFlow(loadVisibleBindings())
-    val bindings: StateFlow<List<RobotBindingStore.Binding>> = _bindings.asStateFlow()
     val robotIdentity: StateFlow<DeviceIdentity?> = controlChannel.identity
-
-    // ==================== 开发者模式 / 虚拟机器人 ====================
-
     private val developerController = DeveloperModeController(developerModeStore, clock)
-    private val _developerUiState = MutableStateFlow(DeveloperUiState())
-    val developerUiStateFlow: StateFlow<DeveloperUiState> = _developerUiState.asStateFlow()
-    val developerModeEnabled: StateFlow<Boolean> = developerController.enabledFlow
-    val showVirtualDebug: StateFlow<Boolean> = developerController.showVirtualDebugFlow
-    private var virtualPairingActive = false
-    private var virtualPairingFromDiscovery = false
-    private var virtualPairingReturnHost: String? = null
-    private var virtualPairingReturnPort: Int? = null
+    private val safetyAcknowledgements = SafetyAcknowledgementStore(appContext)
 
-    private fun currentVirtualCandidates(): List<VirtualRobotCandidate> {
-        val bindings = bindingStore.loadAll()
-        return VirtualRobotPresentation.candidates(
-            developerModeEnabled = developerModeStore.enabled,
-            profiles = virtualRobots.all(),
-            isPaired = { profile ->
-                val host = VirtualTargets.host(profile.id)
-                bindings.any { it.virtualId == profile.id || it.host == host }
-            }
+    private val controlDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "robot-control").apply { priority = Thread.NORM_PRIORITY + 1 }
+    }.asCoroutineDispatcher()
+    private val controlScope = CoroutineScope(SupervisorJob() + controlDispatcher)
+    private val reconnecting = AtomicBoolean(false)
+    private val trustedConnectBusyGate = TrustedConnectBusyGate()
+    private var pairingEntryJob: Job? = null
+
+    private val sessionPlatform = object : AppSessionPlatform {
+        override fun terminalType(): TerminalType = currentTerminalType()
+        override fun appVersion(): String =
+            _aboutState.value.appVersion.ifBlank { currentAppVersion() }
+        override fun connectionStatus(): ConnectionStatus = _uiState.value.connectionStatus
+        override fun isConnected(): Boolean =
+            _uiState.value.connectionStatus == ConnectionStatus.CONNECTED
+        override fun serverHost(): String = _uiState.value.serverHost
+        override fun serverPort(): Int = _uiState.value.serverPort
+        override fun connectionError(): String? = _uiState.value.connectionError
+        override fun bodyStatus(): RobotBodyStatusUi = currentBodyStatus()
+        override fun batterySocPercent(): Float? = effectiveBatterySoc()
+        override fun connectionMode(): String? =
+            if (isConnected()) _aboutState.value.connectionMode.takeIf { it.isNotBlank() } else null
+        override fun robotName(): String? {
+            val about = _aboutState.value
+            return about.fullAbout?.identity?.hostname?.takeIf { it.isNotBlank() }
+                ?: about.fullAbout?.identity?.model?.takeIf { it.isNotBlank() }
+                ?: about.publicAbout?.model?.takeIf { it.isNotBlank() }
+        }
+        override fun firmwareVersion(): String? =
+            _aboutState.value.fullAbout?.firmwareVersion?.takeIf { it.isNotBlank() }
+        override fun identity(): DeviceIdentity? = controlChannel.identity.value
+        override fun deviceIdentity(): DeviceIdentity? = controlChannel.identity.value
+        override fun fullAbout(): FullAbout? = _aboutState.value.fullAbout
+        override fun publicAbout(): PublicAbout? = _aboutState.value.publicAbout
+        override fun deviceConnectionMode(): String =
+            if (isConnected()) _aboutState.value.connectionMode else ""
+        override fun deviceAppVersion(): String =
+            _aboutState.value.appVersion.ifBlank { currentAppVersion() }
+        override fun fallbackRobotName(): String =
+            _uiState.value.serverHost.ifBlank { "机器人" }
+        override fun hasGamepad(): Boolean = GamepadHardwarePolicy.effectiveHasGamepad(
+            currentTerminalType(),
+            _uiState.value.hasPhysicalGamepad
         )
-    }
+        override fun isConnectBusy(): Boolean {
+            val status = _uiState.value.connectionStatus
+            return status == ConnectionStatus.CONNECTED ||
+                status == ConnectionStatus.CONNECTING ||
+                reconnecting.get()
+        }
+        override fun apSupported(): Boolean =
+            appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)
 
-    /** 开发者页增删改名/开关变化时同步 T-02 搜索列表里的虚拟项（不依赖 Wi-Fi 扫描）。 */
-    private fun syncVirtualDiscovery() {
-        applyDiscovery(DiscoveryEvent.VirtualCandidatesChanged(currentVirtualCandidates()))
-    }
-
-    private fun loadVisibleBindings(): List<RobotBindingStore.Binding> =
-        bindingStore.loadAll().filter {
-            developerModeStore.enabled || it.virtualId.isBlank()
+        override fun applyEndpointConfig(host: String?, port: Int?, clearError: Boolean) {
+            endpoints.setServerHost(host)
+            endpoints.setServerPort(port)
+            _uiState.update {
+                it.copy(
+                    serverHost = endpoints.serverHost,
+                    serverPort = endpoints.serverPort,
+                    connectionError = if (clearError) null else it.connectionError
+                )
+            }
         }
 
-    private fun loadVisibleActiveBinding(): RobotBindingStore.Binding? {
-        val visible = loadVisibleBindings()
-        if (visible.isEmpty()) return null
-        val activeKey = bindingStore.load()?.let { RobotBindingStore.bindingKey(it) }
-        return visible.firstOrNull { RobotBindingStore.bindingKey(it) == activeKey }
-            ?: visible.first()
+        override fun requestConnection(host: String, port: Int): ConnectionStartResult {
+            controlController.onConnectRequested()
+            connectRobot()
+            return ConnectionStartResult.IN_PROGRESS
+        }
+
+        override fun disconnectTransport() {
+            trustedConnectBusyGate.clear()
+            controlController.onManualDisconnect()
+            reconnectJob?.cancel()
+            reconnectJob = null
+            connectJob?.cancel()
+            connectJob = null
+            viewModelScope.launch {
+                controlChannel.disconnect()
+            }
+        }
+
+        override fun onConnectionEstablishedHook() {
+            refreshAbout()
+        }
+
+        override fun onEndpointsSwitchedOffVirtual() {
+            _aboutState.value = AboutState(appVersion = currentAppVersion())
+        }
+
+        override fun handleControlRouteBack() {
+            if (controlController.controlWorkspaceDialog.value != null) {
+                onControlWorkspaceDialogCancel()
+            } else {
+                onControlWorkspaceReturnHome()
+            }
+        }
+
+        override fun onControlStateChanged(state: RobotControlState) {
+            syncUiStateFromController(state)
+        }
+
+        override fun validationIdentity(): DeviceIdentity? = controlChannel.identity.value
+        override fun validationProtocolVersion(): Int? =
+            controlChannel.negotiatedProtocolVersion.value
+        override fun validationFeatures(): Set<String> = controlChannel.features.value
+        override fun validationBinding(): RobotBindingStore.Binding? =
+            bindingStore.bindingFor(_uiState.value.serverHost, _uiState.value.serverPort)
+                ?: bindingStore.load()
+        override fun validateStrictOnConnect(): Boolean = true
+        override fun confirmRetryAllowed(): Boolean = true
+        override fun confirmRetryDelayMs(): Long = 320L
+
+        override fun onValidationFailureHaptic() {
+            if (!reconnecting.get()) triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
+        }
+
+        override fun onConnectValidationHaptic(failure: ConfirmGateFailure?) {
+            if (failure == null) {
+                triggerHaptic(HapticsEvent.CONNECT_SUCCESS)
+            } else if (!reconnecting.get()) {
+                triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
+            }
+        }
+
+        override fun onToast(message: String, warning: Boolean) {
+            if (warning) triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
+        }
+
+        override fun onHaptic(event: HapticsEvent) {
+            triggerHaptic(event)
+        }
+
+        override fun onMyDevicesDecisionHaptic(event: HapticsEvent) {
+            triggerHaptic(event)
+        }
+
+        override suspend fun scanNetworks(): SessionScanOutcome {
+            val outcome = withContext(Dispatchers.IO) {
+                wifiConnector.scan(DISCOVERY_SCAN_TIMEOUT_SECONDS)
+            }
+            return when (outcome) {
+                is WifiScanOutcome.Scanned -> SessionScanOutcome.Scanned(
+                    networks = outcome.networks,
+                    savedSsids = savedApPasswords.savedSsids()
+                )
+                is WifiScanOutcome.Failed -> SessionScanOutcome.Failed(outcome.reason, outcome.detail)
+            }
+        }
+
+        override suspend fun connectAccessPoint(
+            ssid: String,
+            password: String?
+        ): com.gamepad.controller.data.network.WifiConnectOutcome =
+            withContext(Dispatchers.IO) {
+                wifiConnector.connect(
+                    WifiConnectRequest(
+                        ssid = ssid,
+                        password = password?.ifBlank { null },
+                        timeoutSeconds = AP_CONNECT_TIMEOUT_SECONDS
+                    )
+                )
+            }
+
+        override fun savedApPassword(ssid: String): String? = savedApPasswords.passwordFor(ssid)
+        override fun rememberApPassword(ssid: String, password: String) {
+            savedApPasswords.remember(ssid, password)
+        }
+        override fun forgetApPassword(ssid: String) {
+            savedApPasswords.forget(ssid)
+        }
+        override fun onLinkEstablished(ssid: String) {
+            startLinkEstablishedFlow(ssid)
+        }
+        override fun onDiscoveryLeft() {
+            cancelPairingEntry()
+        }
+        override fun cancelPairingEntry() {
+            pairingEntryJob?.cancel()
+            pairingEntryJob = null
+        }
+        override fun onTrustedConnectArmed(target: PairingTarget) {
+            trustedConnectBusyGate.arm(target)
+        }
+        override fun onVirtualRobotRenamed(
+            profile: com.gamepad.controller.data.virtual.VirtualRobotProfile
+        ) {
+            if (VirtualTargets.isVirtualHost(_uiState.value.serverHost)) refreshAbout()
+        }
+        override fun onPairingError() {
+            triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
+        }
+
+        override suspend fun listTrustedApps(
+            binding: RobotBindingStore.Binding
+        ): List<com.gamepad.controller.data.auth.PairedApp> =
+            pairingUseCase.listPairedDevices(binding)
+
+        override suspend fun revokeTrustedApp(
+            appKeyId: String,
+            binding: RobotBindingStore.Binding
+        ) {
+            pairingUseCase.revokePairedDevice(appKeyId, binding)
+        }
+
+        override fun trustAppKeyId(): String = pairingUseCase.appKeyId()
     }
 
-    // ==================== 我的设备 / 信任设备管理 ====================
+    private val sessionController = AppSessionController(
+        scope = viewModelScope,
+        clock = clock,
+        controlChannel = controlChannel,
+        bindingStore = bindingStore,
+        safetyAcknowledgements = safetyAcknowledgements,
+        hapticsSettingStore = hapticsSettingStore,
+        developerController = developerController,
+        virtualRobots = virtualRobots,
+        pairingUseCase = pairingUseCase,
+        pairingSessionCoordinator = pairingSessionCoordinator,
+        platform = sessionPlatform,
+        sendScope = controlScope,
+        skillBusy = { skillBusyBlocked || _skillUiState.value.busy },
+        onAppBlockedInteraction = {
+            _uiState.update { it.copy(appBlockHintCount = it.appBlockHintCount + 1) }
+        }
+    )
 
-    private val _myDevicesDialog = MutableStateFlow<MyDevicesDialogState?>(null)
-    val myDevicesDialog: StateFlow<MyDevicesDialogState?> = _myDevicesDialog.asStateFlow()
+    val sessionState: StateFlow<AppSessionState> get() = sessionController.sessionState
+    val robotBinding: StateFlow<RobotBindingStore.Binding?> get() = sessionController.robotBinding
+    val bindings: StateFlow<List<RobotBindingStore.Binding>> get() = sessionController.bindings
+    val developerUiStateFlow: StateFlow<DeveloperUiState> get() = sessionController.developerUiStateFlow
+    val developerModeEnabled: StateFlow<Boolean> get() = sessionController.developerModeEnabled
+    val showVirtualDebug: StateFlow<Boolean> get() = sessionController.showVirtualDebug
+    val myDevicesDialog: StateFlow<MyDevicesDialogState?> get() = sessionController.myDevicesDialog
+    val myDevicesTrust: StateFlow<TrustedDevicesState> get() = sessionController.myDevicesTrust
+    val confirmState: StateFlow<ConfirmFlowState> get() = sessionController.confirmState
+    val safetyNotice: StateFlow<SafetyNoticeState> get() = sessionController.safetyNotice
+    val controlIntroToken: StateFlow<Int> get() = sessionController.controlIntroToken
+    val uiToast: StateFlow<String?> get() = sessionController.uiToast
+    val uiToastWarning: StateFlow<Boolean> get() = sessionController.uiToastWarning
+    val hapticsEnabled: StateFlow<Boolean> get() = sessionController.hapticsEnabled
 
-    private val _myDevicesTrust = MutableStateFlow(TrustedDevicesState())
-    val myDevicesTrust: StateFlow<TrustedDevicesState> = _myDevicesTrust.asStateFlow()
-    private var trustLoadJob: Job? = null
-    private var trustRevokeJob: Job? = null
-    private var myDevicesTrustTargetKey: String? = null
+    fun setHapticsEnabled(enabled: Boolean) = sessionController.setHapticsEnabled(enabled)
 
-    private val _confirmState = MutableStateFlow(ConfirmFlowState())
-    val confirmState: StateFlow<ConfirmFlowState> = _confirmState.asStateFlow()
-    private var confirmRetryJob: Job? = null
-
-    // ==================== 首次控制安全须知 & 全局过渡/提示 ====================
-
-    private val safetyAcknowledgements = SafetyAcknowledgementStore(appContext)
-    private val _safetyNotice = MutableStateFlow(SafetyNoticeState())
-    val safetyNotice: StateFlow<SafetyNoticeState> = _safetyNotice.asStateFlow()
-
-    private val _controlIntroToken = MutableStateFlow(0)
-    val controlIntroToken: StateFlow<Int> = _controlIntroToken.asStateFlow()
-
-    private val _uiToast = MutableStateFlow<String?>(null)
-    val uiToast: StateFlow<String?> = _uiToast.asStateFlow()
-    private val _uiToastWarning = MutableStateFlow(false)
-    val uiToastWarning: StateFlow<Boolean> = _uiToastWarning.asStateFlow()
-    private var uiToastJob: Job? = null
-
-    // ==================== 手柄设置（振动提示开关偏好） ====================
-
-    private val _hapticsEnabled = MutableStateFlow(hapticsSettingStore.enabled)
-    val hapticsEnabled: StateFlow<Boolean> = _hapticsEnabled.asStateFlow()
-
-    fun setHapticsEnabled(enabled: Boolean) {
-        hapticsSettingStore.enabled = enabled
-        _hapticsEnabled.value = enabled
-        showUiToast(if (enabled) "已开启振动提示" else "已关闭振动提示")
-    }
+    fun derivedModels(): AppDerivedModels = sessionController.deriveModels()
 
     // ==================== 开发者模式 / 虚拟机器人操作 ====================
 
-    fun onAboutVersionTap() {
-        val feedback = developerController.onAboutVersionTap()
-        feedback.toast?.let { showUiToast(it, feedback.warning) }
-    }
+    fun onAboutVersionTap() = sessionController.onAboutVersionTap()
 
-    fun onAboutVersionLeft() {
-        developerController.onAboutVersionLeft()
-    }
+    fun onAboutVersionLeft() = sessionController.onAboutVersionLeft()
 
-    fun setDeveloperModeEnabled(enabled: Boolean) {
-        developerController.setEnabled(enabled)
-    }
+    fun setDeveloperModeEnabled(enabled: Boolean) =
+        sessionController.setDeveloperModeEnabled(enabled)
 
-    fun setShowVirtualDebug(enabled: Boolean) {
-        developerController.setShowVirtualDebug(enabled)
-    }
+    fun setShowVirtualDebug(enabled: Boolean) =
+        sessionController.setShowVirtualDebug(enabled)
 
-    fun addVirtualRobot(name: String): Boolean {
-        return try {
-            val profile = virtualRobots.add(name.trim())
-            showUiToast("已添加 ${VirtualTargets.displayName(profile.name)}")
-            recomputeDeveloperUiState()
-            syncVirtualDiscovery()
-            true
-        } catch (e: IllegalArgumentException) {
-            showUiToast(e.message ?: "名称无效", warn = true)
-            false
-        }
-    }
+    fun addVirtualRobot(name: String): Boolean = sessionController.addVirtualRobot(name)
 
-    fun renameVirtualRobot(id: String, name: String): Boolean {
-        return try {
-            val profile = virtualRobots.rename(id, name) ?: run {
-                showUiToast("虚拟机器人不存在", warn = true)
-                return false
-            }
-            val displayName = VirtualTargets.displayName(profile.name)
-            bindingStore.loadAll()
-                .filter { it.virtualId == id || it.host == VirtualTargets.host(id) }
-                .forEach { binding ->
-                    bindingStore.updateAbout(
-                        ref = RobotBindingStore.bindingKey(binding),
-                        hostname = displayName,
-                        model = profile.model
-                    )
-                }
-            refreshBindings()
-            if (VirtualTargets.isVirtualHost(_uiState.value.serverHost)) refreshAbout()
-            recomputeDeveloperUiState()
-            syncVirtualDiscovery()
-            true
-        } catch (e: IllegalArgumentException) {
-            showUiToast(e.message ?: "名称无效", warn = true)
-            false
-        }
-    }
+    fun renameVirtualRobot(id: String, name: String): Boolean =
+        sessionController.renameVirtualRobot(id, name)
 
-    fun removeVirtualRobot(id: String) {
-        val profile = virtualRobots.get(id) ?: return
-        val host = VirtualTargets.host(profile.id)
-        val currentHost = _uiState.value.serverHost
-        if (currentHost == host) disconnectRobot()
-        bindingStore.loadAll()
-            .filter { it.virtualId == id || it.host == host }
-            .forEach { bindingStore.remove(RobotBindingStore.bindingKey(it)) }
-        virtualRobots.remove(id)
-        if (VirtualTargets.isVirtualHost(currentHost)) switchEndpointsOffVirtual()
-        refreshBindings()
-        recomputeDeveloperUiState()
-        syncVirtualDiscovery()
-        showUiToast("已删除 ${VirtualTargets.displayName(profile.name)}")
-    }
+    fun removeVirtualRobot(id: String) = sessionController.removeVirtualRobot(id)
 
-    fun clearVirtualRobots() {
-        val removed = virtualRobots.all()
-        if (removed.isEmpty()) return
-        val hosts = removed.map { VirtualTargets.host(it.id) }.toSet()
-        val currentHost = _uiState.value.serverHost
-        if (VirtualTargets.isVirtualHost(currentHost) && currentHost in hosts) {
-            disconnectRobot()
-        }
-        bindingStore.removeVirtualBindings()
-        virtualRobots.clear()
-        if (VirtualTargets.isVirtualHost(currentHost)) switchEndpointsOffVirtual()
-        refreshBindings()
-        recomputeDeveloperUiState()
-        syncVirtualDiscovery()
-        showUiToast("已清除全部虚拟机器人")
-    }
+    fun clearVirtualRobots() = sessionController.clearVirtualRobots()
 
-    fun refreshVirtualPrompt(id: String) {
-        val profile = virtualRobots.refreshPrompt(id) ?: run {
-            showUiToast("虚拟机器人不存在", warn = true)
-            return
-        }
-        showUiToast(
-            if (profile.pairingMethod == "code") "已刷新虚拟配对码"
-            else "已刷新虚拟灯色序列"
-        )
-        recomputeDeveloperUiState()
-    }
+    fun refreshVirtualPrompt(id: String) = sessionController.refreshVirtualPrompt(id)
 
-    fun startVirtualPairing(id: String) {
-        startVirtualPairingInternal(id, fromDiscovery = false)
-    }
-
-    private fun startVirtualPairingFromDiscovery(id: String): Boolean {
-        return startVirtualPairingInternal(id, fromDiscovery = true)
-    }
-
-    /** T-02 点已配对虚拟项：复用本机绑定直接连接，不再进入配对页。 */
-    private fun startVirtualConnectFromDiscovery(id: String): Boolean {
-        val profile = virtualRobots.get(id) ?: run {
-            showUiToast("虚拟机器人不存在", warn = true)
-            return false
-        }
-        val ui = _uiState.value
-        if (ui.connectionStatus == ConnectionStatus.CONNECTED ||
-            ui.connectionStatus == ConnectionStatus.CONNECTING ||
-            reconnecting.get()
-        ) {
-            showUiToast("请先结束控制并断开当前机器人", warn = true)
-            return false
-        }
-        if (pairingPage.value.isFlowVisible) return false
-        val host = VirtualTargets.host(id)
-        val port = VirtualTargets.DEFAULT_PORT
-        val binding = bindingStore.loadAll().firstOrNull {
-            it.virtualId == id || it.host == host
-        } ?: return startVirtualPairingInternal(id, fromDiscovery = true)
-        val selected = pairingUseCase.activateBinding(binding, host, port) ?: run {
-            showUiToast("未找到已配对机器人记录", warn = true)
-            return false
-        }
-        _aboutState.value = AboutState(appVersion = currentAppVersion())
-        _uiState.update {
-            it.copy(
-                serverHost = host,
-                serverPort = port,
-                connectionStatus = ConnectionStatus.CONNECTING,
-                connectionError = null
-            )
-        }
-        pairingPageController.clearPage()
-        refreshBindings()
-        _robotBinding.value = selected
-        val target = PairingTarget(
-            displayName = VirtualTargets.displayName(profile.name),
-            host = host,
-            port = port,
-            virtual = true
-        )
-        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
-        trustedConnectBusyGate.arm(target)
-        connectRobot()
-        return true
-    }
-
-    private fun startVirtualPairingInternal(id: String, fromDiscovery: Boolean): Boolean {
-        val profile = virtualRobots.get(id) ?: run {
-            showUiToast("虚拟机器人不存在", warn = true)
-            return false
-        }
-        val ui = _uiState.value
-        if (ui.connectionStatus == ConnectionStatus.CONNECTED ||
-            ui.connectionStatus == ConnectionStatus.CONNECTING ||
-            reconnecting.get()
-        ) {
-            showUiToast("请先结束控制并断开当前机器人", warn = true)
-            return false
-        }
-        if (pairingPage.value.isFlowVisible) return false
-        val host = VirtualTargets.host(id)
-        val port = VirtualTargets.DEFAULT_PORT
-        virtualPairingReturnHost = endpoints.serverHost
-        virtualPairingReturnPort = endpoints.serverPort
-        virtualPairingActive = true
-        virtualPairingFromDiscovery = fromDiscovery
-        endpoints.setServerHost(host)
-        endpoints.setServerPort(port)
-        _uiState.update { it.copy(serverHost = host, serverPort = port) }
-        val target = PairingTarget(
-            displayName = VirtualTargets.displayName(profile.name),
-            host = host,
-            port = port,
-            virtual = true
-        )
-        pairingPageController.startVirtualPairing(target, profile.pairingMethod)
-        return true
-    }
-
-    private fun switchEndpointsOffVirtual() {
-        val real = bindingStore.loadAll().firstOrNull { it.virtualId.isBlank() }
-        if (real != null) {
-            val selected = pairingUseCase.selectBinding(RobotBindingStore.bindingKey(real)) ?: real
-            endpoints.setServerHost(selected.host)
-            endpoints.setServerPort(selected.port)
-        } else {
-            endpoints.setServerHost(null)
-            endpoints.setServerPort(null)
-        }
-        _uiState.update {
-            it.copy(
-                serverHost = endpoints.serverHost,
-                serverPort = endpoints.serverPort,
-                connectionError = null
-            )
-        }
-        _aboutState.value = AboutState(appVersion = currentAppVersion())
-        _robotBinding.value = loadVisibleActiveBinding()
-    }
-
-    private fun restoreVirtualPairingEndpoints() {
-        val host = virtualPairingReturnHost
-        val port = virtualPairingReturnPort
-        virtualPairingReturnHost = null
-        virtualPairingReturnPort = null
-        if (host != null) endpoints.setServerHost(host)
-        if (port != null) endpoints.setServerPort(port)
-        _uiState.update {
-            it.copy(
-                serverHost = endpoints.serverHost,
-                serverPort = endpoints.serverPort,
-                connectionError = null
-            )
-        }
-        refreshBindings()
-    }
-
-    private fun finishVirtualPairingReturn() {
-        virtualPairingActive = false
-        virtualPairingFromDiscovery = false
-        restoreVirtualPairingEndpoints()
-        _sessionState.update { state ->
-            val base = if (state.route == AppRoute.SETTINGS) state
-            else AppSessionReducer.reduce(state, AppSessionEvent.OpenRoute(AppRoute.SETTINGS), null)
-            AppSessionReducer.reduce(
-                base,
-                AppSessionEvent.SettingsTabChanged(SettingsGroup.DEVELOPER.storageKey),
-                null
-            )
-        }
-        recomputeDeveloperUiState()
-    }
-
-    /** 从 T-02 搜索列表发起的虚拟配对取消/返回时回到搜索列表，而不是开发者页。 */
-    private fun finishVirtualPairingReturnToDiscovery() {
-        virtualPairingActive = false
-        virtualPairingFromDiscovery = false
-        restoreVirtualPairingEndpoints()
-        restoreDiscoveryList()
-        recomputeDeveloperUiState()
-    }
-
-    private fun handleDeveloperModeChanged(enabled: Boolean) {
-        if (!enabled) {
-            developerController.resetGesture()
-            val host = _uiState.value.serverHost
-            if (VirtualTargets.isVirtualHost(host)) {
-                disconnectRobot()
-                switchEndpointsOffVirtual()
-            }
-            refreshBindings()
-        } else {
-            refreshBindings()
-        }
-        recomputeDeveloperUiState()
-        syncVirtualDiscovery()
-    }
-
-    private fun observeDeveloperState() {
-        viewModelScope.launch {
-            developerModeStore.enabledFlow.drop(1).collect { handleDeveloperModeChanged(it) }
-        }
-        viewModelScope.launch {
-            developerModeStore.showVirtualDebugFlow.collect { recomputeDeveloperUiState() }
-        }
-        viewModelScope.launch {
-            virtualRobots.profiles.collect {
-                recomputeDeveloperUiState()
-                syncVirtualDiscovery()
-            }
-        }
-        viewModelScope.launch {
-            virtualRobots.debugStates.collect { recomputeDeveloperUiState() }
-        }
-        viewModelScope.launch {
-            _bindings.collect {
-                recomputeDeveloperUiState()
-                syncVirtualDiscovery()
-            }
-        }
-        viewModelScope.launch {
-            _uiState.collect { recomputeDeveloperUiState() }
-        }
-        recomputeDeveloperUiState()
-        syncVirtualDiscovery()
-    }
-
-    private fun recomputeDeveloperUiState() {
-        val enabled = developerModeStore.enabled
-        val showDebug = developerModeStore.showVirtualDebug
-        val bindings = _bindings.value
-        val ui = _uiState.value
-        val connectedHost = ui.serverHost.takeIf {
-            ui.connectionStatus == ConnectionStatus.CONNECTED
-        }
-        _developerUiState.value = VirtualRobotPresentation.developerState(
-            developerModeEnabled = enabled,
-            showVirtualDebug = showDebug,
-            profiles = virtualRobots.all(),
-            isPaired = { profile ->
-                val host = VirtualTargets.host(profile.id)
-                bindings.any { it.virtualId == profile.id || it.host == host }
-            },
-            connectedHost = connectedHost,
-            debugState = { id -> virtualRobots.debug(id) }
-        )
-    }
+    fun startVirtualPairing(id: String) = sessionController.startVirtualPairing(id)
 
     private fun currentTerminalType(): TerminalType {
         val configuration = appContext.resources.configuration
@@ -725,7 +591,7 @@ class RobotControlViewModel(
     private fun triggerHaptic(event: HapticsEvent) {
         hapticsController.trigger(
             event = event,
-            enabled = _hapticsEnabled.value,
+            enabled = hapticsEnabled.value,
             terminal = currentTerminalType()
         )
     }
@@ -738,33 +604,13 @@ class RobotControlViewModel(
         ?.takeIf { it.isFinite() && it >= 0f }
 
     /** 设置中心界面提示复用全局 toast。 */
-    fun showSettingsToast(message: String, warning: Boolean = false) {
-        showUiToast(message, warning)
-    }
+    fun showSettingsToast(message: String, warning: Boolean = false) =
+        sessionController.showSettingsToast(message, warning)
 
     // ==================== 共享控制编排 ====================
 
-    val controlController: RobotControlController by lazy {
-        RobotControlController(
-            channel = controlChannel,
-            scope = viewModelScope,
-            sendScope = controlScope,
-            clock = clock,
-            confirmState = { _confirmState.value },
-            updateConfirmState = { _confirmState.value = it },
-            onOpenRoute = { route -> dispatchSession(AppSessionEvent.OpenRoute(route)) },
-            isControlRoute = { _sessionState.value.route == AppRoute.CONTROL },
-            safetyModalVisible = { _safetyNotice.value.visible },
-            inSession = { _confirmState.value.inSession },
-            skillBusy = { skillBusyBlocked || _skillUiState.value.busy },
-            onToast = { message, warn -> showUiToast(message, warn) },
-            onHaptic = { event -> triggerHaptic(event) },
-            onAppBlockedInteraction = {
-                _uiState.update { it.copy(appBlockHintCount = it.appBlockHintCount + 1) }
-            },
-            onStateChanged = { state -> syncUiStateFromController(state) }
-        )
-    }
+    val controlController: RobotControlController
+        get() = sessionController.controlController
 
     private fun syncUiStateFromController(s: RobotControlState) {
         _uiState.update { current ->
@@ -806,227 +652,34 @@ class RobotControlViewModel(
     val abComboHold: StateFlow<AbComboHoldUi>
         get() = controlController.abComboHold
 
-    private data class ConfirmGateOverrides(
-        val minProtocolVersion: Int? = null,
-        val additionalFeatures: Set<String> = emptySet(),
-        val speedFault: Boolean = false
-    )
-
-    fun dispatchSession(event: AppSessionEvent, homeUi: HomeUiModel? = null) {
-        // 首页下拉历史/已配对设备：关闭菜单后按真实绑定、连接与安全门禁处理。
-        if (event is AppSessionEvent.DropdownItemClick &&
-            event.kind == DeviceDropdownKind.HISTORY
-        ) {
-            _sessionState.update { AppSessionReducer.reduce(it, AppSessionEvent.CloseOverlay, homeUi) }
-            val ref = bindingKeyFromDropdownKey(event.key)
-            if (ref != null) {
-                onMyDevicesConnectBinding(ref)
-            } else {
-                showUiToast("未找到已配对机器人记录", warn = true)
-            }
-            return
-        }
-        // 首页下拉「当前连接」按 HTML 规则进入确认族对应状态（T-03x/T-03s/T-23/T-03）；
-        // 未连接时代码不拦截，保持纯 reducer 的默认路由。
-        if (event is AppSessionEvent.DropdownItemClick &&
-            event.kind == DeviceDropdownKind.CURRENT &&
-            openConfirmCurrentDevice()
-        ) {
-            return
-        }
-        // 进入控制前先走安全须知门禁（触屏按钮与手柄 A 走同一入口）。
-        val state = _sessionState.value
-        if (state.route == AppRoute.HOME && state.overlay == AppOverlay.NONE) {
-            val action = when {
-                event is AppSessionEvent.CtaClick && event.action == HomeCtaAction.OPEN_CONTROL -> true
-                event is AppSessionEvent.Confirm &&
-                    state.focus == HomeFocusKey.PRIMARY_CTA &&
-                    homeUi?.cta?.action == HomeCtaAction.OPEN_CONTROL -> true
-                else -> false
-            }
-            if (action) {
-                enterControlSession(cinematic = true)
-                return
-            }
-        }
-        val guideTwoColumns = currentTerminalType() == TerminalType.TABLET
-        _sessionState.update {
-            AppSessionReducer.reduce(it, event, homeUi, guideTwoColumns = guideTwoColumns)
-        }
-    }
+    fun dispatchSession(event: AppSessionEvent, homeUi: HomeUiModel? = null) =
+        sessionController.dispatchSession(event, homeUi)
 
     /** 统一返回：安全须知 / 确认页 / T-02 搜索页先处理各自子状态，再退回会话路由。 */
-    fun handleBack(homeUi: HomeUiModel? = null) {
-        if (_myDevicesDialog.value != null) {
-            _myDevicesDialog.value = null
-            return
-        }
-        if (_safetyNotice.value.visible) {
-            onSafetyCancel()
-            return
-        }
-        if (_sessionState.value.route == AppRoute.CONTROL) {
-            if (controlController.controlWorkspaceDialog.value != null) {
-                onControlWorkspaceDialogCancel()
-            } else {
-                onControlWorkspaceReturnHome()
-            }
-            return
-        }
-        if (_sessionState.value.route == AppRoute.CONFIRM) {
-            onConfirmBack()
-            return
-        }
-        if (pairingPage.value.isFlowVisible && _sessionState.value.route != AppRoute.DISCOVER) {
-            if (handlePairingBack()) return
-        }
-        if (_sessionState.value.route == AppRoute.DISCOVER) {
-            if (handlePairingBack()) return
-            if (handleDiscoveryBack()) return
-        }
-        dispatchSession(AppSessionEvent.Back, homeUi)
-    }
+    fun handleBack(homeUi: HomeUiModel? = null) = sessionController.handleBack(homeUi)
 
-    fun onConfirmBack() {
-        val route = if (_confirmState.value.mode == ConfirmPageMode.CURRENT_DEVICE) {
-            AppRoute.CONTROL
-        } else {
-            AppRoute.HOME
-        }
-        dispatchSession(AppSessionEvent.OpenRoute(route))
-    }
+    fun onConfirmBack() = sessionController.onConfirmBack()
 
-    fun onConfirmPrimary() {
-        val state = _confirmState.value
-        when (state.mode) {
-            ConfirmPageMode.FIRST_CONFIRM, ConfirmPageMode.SESSION_ENDED -> {
-                if (!state.canStartControl) return
-                _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.StartControl) }
-                enterControlSession(cinematic = false)
-            }
-            ConfirmPageMode.CURRENT_DEVICE -> {
-                enterControlSession(cinematic = false)
-            }
-            ConfirmPageMode.VALIDATION_ERROR -> Unit
-        }
-    }
+    fun onConfirmPrimary() = sessionController.onConfirmPrimary()
 
-    // ==================== 首次控制安全须知 ====================
+    fun onSafetyToggle(index: Int) = sessionController.onSafetyToggle(index)
 
-    private fun currentRobotIdForSafety(): String {
-        val summary = currentDeviceSummary()
-        val ui = _uiState.value
-        return listOf(
-            summary.serial,
-            summary.softwareSn,
-            summary.machineId,
-            _robotBinding.value?.serial.orEmpty(),
-            "${ui.serverHost}:${ui.serverPort}"
-        ).firstOrNull { it.isNotBlank() } ?: "robot"
-    }
+    fun onSafetyMoveFocus(direction: SessionDirection) =
+        sessionController.onSafetyMoveFocus(direction)
 
-    private fun currentRobotNameForSafety(): String {
-        val name = currentDeviceSummary().name
-        if (name.isNotBlank() && name != DeviceSummaryFactory.UNREPORTED) return name
-        return _uiState.value.serverHost.ifBlank { "机器人" }
-    }
+    fun onSafetyActivateFocused() = sessionController.onSafetyActivateFocused()
 
-    /** 进入控制会话统一入口：首次未确认安全须知时先弹 T-01；确认后按需播放转场。 */
-    private fun enterControlSession(cinematic: Boolean): Boolean {
-        val ui = _uiState.value
-        if (ui.connectionStatus != ConnectionStatus.CONNECTED) {
-            showUiToast("当前设备不可进入控制")
-            return false
-        }
-        val flow = _confirmState.value
-        if (flow.failure != null) {
-            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
-            return false
-        }
-        if (!flow.canStartControl) {
-            showUiToast("当前设备不可进入控制")
-            return false
-        }
-        if (!flow.inSession) {
-            _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.StartControl) }
-        }
-        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONTROL))
-        val robotId = currentRobotIdForSafety()
-        if (!safetyAcknowledgements.hasAcknowledged(robotId, SAFETY_NOTICE_VERSION)) {
-            _safetyNotice.value = SafetyNoticeReducer.reduce(
-                SafetyNoticeState(),
-                SafetyNoticeEvent.Open(robotId, currentRobotNameForSafety())
-            )
-        } else if (cinematic) {
-            _controlIntroToken.value = _controlIntroToken.value + 1
-        }
-        return true
-    }
-
-    fun onSafetyToggle(index: Int) {
-        _safetyNotice.update {
-            SafetyNoticeReducer.reduce(it, SafetyNoticeEvent.Toggle(index))
-        }
-    }
-
-    fun onSafetyMoveFocus(direction: SessionDirection) {
-        _safetyNotice.update {
-            SafetyNoticeReducer.reduce(it, SafetyNoticeEvent.MoveFocus(direction))
-        }
-    }
-
-    fun onSafetyActivateFocused() {
-        val state = _safetyNotice.value
-        if (!state.visible) return
-        when (val action = state.focusedAction) {
-            is com.gamepad.controller.domain.model.SafetyFocusAction.Item -> onSafetyToggle(action.index)
-            com.gamepad.controller.domain.model.SafetyFocusAction.Cancel -> onSafetyCancel()
-            com.gamepad.controller.domain.model.SafetyFocusAction.Confirm -> {
-                if (state.canConfirm) {
-                    onSafetyConfirm()
-                } else {
-                    showUiToast(SafetyNoticeCopy.CONFIRM_DISABLED_TOAST, warn = true)
-                }
-            }
-        }
-    }
-
-    fun onSafetyConfirm() {
-        val state = _safetyNotice.value
-        if (!state.canConfirm) return
-        safetyAcknowledgements.acknowledge(state.robotId, SAFETY_NOTICE_VERSION)
-        _safetyNotice.value = SafetyNoticeReducer.reduce(state, SafetyNoticeEvent.Confirm)
-        // 安全须知确认后进入控制并播放首页→控制转场（HTML pendingHomeCinematic 路径）。
-        _controlIntroToken.value = _controlIntroToken.value + 1
-        showUiToast(SafetyNoticeCopy.CONFIRMED_TOAST)
-    }
+    fun onSafetyConfirm() = sessionController.onSafetyConfirm()
 
     private fun currentSafetyCancelInput(): SafetyCancelInput =
         _uiState.value.toSafetyCancelInput(currentBodyStatus().state)
 
-    fun onSafetyCancel() {
-        val state = _safetyNotice.value
-        if (!state.visible) return
-        val decision = SafetyNoticePolicy.cancelDecision(currentSafetyCancelInput())
-        if (decision != SafetyCancelDecision.AllowReturnConfirm) {
-            showUiToast(SafetyNoticePolicy.cancelMessage(decision), warn = true)
-            return
-        }
-        _safetyNotice.value = SafetyNoticeReducer.reduce(
-            state,
-            SafetyNoticeEvent.Cancel(decision)
-        )
-        _confirmState.update {
-            ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.CancelSafety)
-        }
-        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
-        showUiToast(SafetyNoticeCopy.CANCEL_ALLOWED_TOAST)
-    }
+    fun onSafetyCancel() = sessionController.onSafetyCancel()
 
     // ==================== 控制工作台状态请求与输入 ====================
 
     private fun isControlWorkspaceRoute(): Boolean =
-        _sessionState.value.route == AppRoute.CONTROL
+        sessionState.value.route == AppRoute.CONTROL
 
     private fun controlDriveAllowedNow(): Boolean =
         !isControlWorkspaceRoute() || ControlWorkspacePolicy.canDrive(controlController.workspaceInputNow())
@@ -1050,61 +703,14 @@ class RobotControlViewModel(
     fun onAppBlockedInteraction() = controlController.notifyAppBlocked()
 
     private fun showUiToast(message: String, warn: Boolean = false) {
-        if (warn) triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
-        uiToastJob?.cancel()
-        _uiToastWarning.value = warn
-        _uiToast.value = message
-        uiToastJob = viewModelScope.launch {
-            delay(if (warn) 2800L else 2200L)
-            if (_uiToast.value == message) _uiToast.value = null
-        }
+        sessionController.showToast(message, warn)
     }
 
-    fun onConfirmRetry() = retryConnectionValidation()
+    fun onConfirmRetry() = sessionController.onConfirmRetry()
 
-    fun onConfirmDisconnect() {
-        disconnectRobot()
-    }
+    fun onConfirmDisconnect() = sessionController.onConfirmDisconnect()
 
-    fun openConfirmCurrentDevice(): Boolean {
-        val connected = _uiState.value.connectionStatus == ConnectionStatus.CONNECTED
-        val state = _confirmState.value
-        if (!connected && state.failure == null) return false
-        if (connected && !state.validated && state.failure == null) {
-            runConnectionValidation(connected = true, navigate = false)
-        }
-        _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.OpenCurrentDevice) }
-        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
-        return true
-    }
-
-    private fun retryConnectionValidation() {
-        val state = _confirmState.value
-        if (state.mode != ConfirmPageMode.VALIDATION_ERROR ||
-            state.failure?.recoverable != true ||
-            state.retrying
-        ) {
-            return
-        }
-        _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.RetryStarted) }
-        confirmRetryJob?.cancel()
-        confirmRetryJob = viewModelScope.launch {
-            delay(320L)
-            val connected = _uiState.value.connectionStatus == ConnectionStatus.CONNECTED
-            val (failure, speed) = evaluateConnectionGate(ConfirmGateOverrides())
-            _confirmState.update { current ->
-                ConfirmFlowReducer.reduce(
-                    current,
-                    ConfirmFlowEvent.ValidationCompleted(
-                        connected = connected,
-                        failure = failure,
-                        speedSync = speed
-                    )
-                )
-            }
-            if (failure != null) triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
-        }
-    }
+    fun openConfirmCurrentDevice(): Boolean = sessionController.openConfirmCurrentDevice()
 
     fun endControlSession(): Boolean = controlController.endControlSession()
 
@@ -1113,655 +719,122 @@ class RobotControlViewModel(
         return ui.protectFailed || ProtectionStatePolicy.blocksMotion(ui.protectionState)
     }
 
-    private fun evaluateConnectionGate(
-        overrides: ConfirmGateOverrides
-    ): Pair<ConfirmGateFailure?, SpeedSyncState> {
-        val ui = _uiState.value
-        val binding = bindingStore.bindingFor(ui.serverHost, ui.serverPort) ?: bindingStore.load()
-        val identity = controlChannel.identity.value
-        val negotiated = controlChannel.negotiatedProtocolVersion.value
-        val features = controlChannel.features.value + identity?.features.orEmpty()
-        val speedSync = if (overrides.speedFault) {
-            SpeedSyncState.Failed("受控检查：速度同步失败", recoverable = true)
-        } else {
-            SpeedSyncState.Unavailable
-        }
-        val input = ConfirmGateInput(
-            bindingPresent = binding != null,
-            bindingTlsPin = binding?.tlsSpkiSha256,
-            bindingDeviceSpki = binding?.spkiSha256,
-            identity = identity,
-            protocolVersion = negotiated ?: identity?.protocolVersion,
-            features = features,
-            minProtocolVersion = overrides.minProtocolVersion ?: CONFIRM_MIN_PROTOCOL_VERSION,
-            requiredFeatures = CONFIRM_REQUIRED_CONTROL_FEATURES + overrides.additionalFeatures,
-            speedSync = speedSync
-        )
-        return RobotValidationGate.validate(input) to speedSync
-    }
-
-    private fun runConnectionValidation(
-        connected: Boolean,
-        overrides: ConfirmGateOverrides = ConfirmGateOverrides(),
-        navigate: Boolean = true
-    ): ConfirmGateFailure? {
-        val (failure, speed) = evaluateConnectionGate(overrides)
-        _confirmState.update { current ->
-            ConfirmFlowReducer.reduce(
-                current,
-                ConfirmFlowEvent.ValidationCompleted(
-                    connected = connected,
-                    failure = failure,
-                    speedSync = speed
-                )
-            )
-        }
-        if (failure != null && !reconnecting.get()) triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
-        if (navigate) {
-            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
-        }
-        return failure
-    }
-
-    private fun onConnectionEstablished() {
-        val ui = _uiState.value
-        val identity = controlChannel.identity.value
-        val marked = bindingStore.markUsedForConnection(
-            host = ui.serverHost,
-            port = ui.serverPort,
-            serial = identity?.serial.orEmpty()
-        )
-        _bindings.value = loadVisibleBindings()
-        _robotBinding.value = marked ?: bindingStore.bindingFor(ui.serverHost, ui.serverPort)
-        val route = _sessionState.value.route
-        val failure = runConnectionValidation(connected = true, navigate = false)
-        if (failure == null) triggerHaptic(HapticsEvent.CONNECT_SUCCESS)
-        val shouldRoute = ConfirmSessionFlowPolicy.shouldRouteToConfirmAfterValidation(
-            route = route,
-            failure = failure,
-            state = _confirmState.value
-        )
-        if (shouldRoute) {
-            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
-        }
-        refreshAbout()
-    }
-
     private fun currentBodyStatus(): RobotBodyStatusUi =
         RobotBodyStateMapper.map(controlChannel.skillState.value)
 
-    private fun currentDeviceSummary(): DeviceSummary {
-        val ui = _uiState.value
-        val about = _aboutState.value
-        return DeviceSummaryFactory.from(
-            DeviceInfoInput(
-                fullAbout = about.fullAbout,
-                publicAbout = about.publicAbout,
-                identity = controlChannel.identity.value,
-                binding = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
-                    ?: loadVisibleActiveBinding(),
-                host = ui.serverHost,
-                port = ui.serverPort,
-                connectionMode = about.connectionMode,
-                connected = ui.connectionStatus == ConnectionStatus.CONNECTED,
-                appVersion = about.appVersion.ifBlank { currentAppVersion() },
-                body = currentBodyStatus(),
-                batterySocPercent = _telemetry.value.batteryData?.soc
-            )
-        )
-    }
+    private fun currentDeviceSummary(): DeviceSummary =
+        sessionController.deriveModels().deviceSummary
+
+    private fun currentRobotIdForSafety(): String = sessionController.currentRobotIdForSafety()
+
+    private fun currentRobotNameForSafety(): String = sessionController.currentRobotNameForSafety()
 
     // ==================== 我的设备 / 历史设备 / 信任设备 ====================
 
     /** 从本机绑定存储重新读取列表（配对/命令/连接后同步 UI）。 */
-    fun refreshBindings() {
-        _bindings.value = loadVisibleBindings()
-        val ui = _uiState.value
-        _robotBinding.value = _bindings.value.firstOrNull {
-            it.host == ui.serverHost && it.port == ui.serverPort
-        } ?: loadVisibleActiveBinding()
-        recomputeDeveloperUiState()
-    }
+    fun refreshBindings() = sessionController.refreshBindings()
 
-    private fun currentBindingKey(): String? {
-        val ui = _uiState.value
-        val binding = bindingStore.bindingFor(ui.serverHost, ui.serverPort)
-            ?: if (ui.isConnected) bindingStore.load() else null
-        return binding?.let { RobotBindingStore.bindingKey(it) }
-    }
+    fun onMyDevicesPrimaryAction(action: MyDevicesPrimaryAction) =
+        sessionController.onMyDevicesPrimaryAction(action)
 
-    private fun findBindingByKey(key: String): RobotBindingStore.Binding? {
-        val trimmed = key.trim()
-        if (trimmed.isEmpty()) return null
-        val visible = loadVisibleBindings()
-        return visible.firstOrNull { RobotBindingStore.bindingKey(it) == trimmed }
-            ?: visible.firstOrNull {
-                it.serial == trimmed || it.host == trimmed || "${it.host}:${it.port}" == trimmed
-            }
-    }
+    fun onMyDevicesRequestDisconnect() = sessionController.onMyDevicesRequestDisconnect()
 
-    private fun currentDeviceSafetySnapshot(): DeviceSafetySnapshot {
-        val ui = _uiState.value
-        val connected = ui.connectionStatus == ConnectionStatus.CONNECTED
-        val body = currentBodyStatus()
-        val stop = controlController.stopFeedback.value
-        return DeviceSafetySnapshot(
-            connected = connected,
-            disconnectedInSession = _confirmState.value.inSession && !connected,
-            stateUnknown = ui.stateUnknown,
-            requestPending = controlController.controlWorkspacePending.value != null,
-            stopPending = StopSafetyPolicy.isPending(stop),
-            stopUnconfirmed = StopSafetyPolicy.isUnconfirmed(stop),
-            bodyState = body.state,
-            bodyLabel = body.label
-        )
-    }
+    fun onMyDevicesConnectBinding(ref: String) =
+        sessionController.onMyDevicesConnectBinding(ref)
 
-    fun onMyDevicesPrimaryAction(action: MyDevicesPrimaryAction) {
-        when (action) {
-            MyDevicesPrimaryAction.OPEN_VALIDATION_ERROR,
-            MyDevicesPrimaryAction.OPEN_CONFIRM -> {
-                openConfirmCurrentDevice()
-            }
-            MyDevicesPrimaryAction.ENTER_CONTROL -> {
-                enterControlSession(cinematic = true)
-            }
-            MyDevicesPrimaryAction.RETURN_CONTROL -> {
-                val ui = _uiState.value
-                val state = _confirmState.value
-                if (!ui.isConnected && state.inSession) {
-                    // 连接中断但会话仍存在：直接回控制页查看安全遮罩/退出入口，不伪造重连或清除会话。
-                    dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONTROL))
-                } else {
-                    enterControlSession(cinematic = false)
-                }
-            }
-        }
-    }
+    fun onMyDevicesDialogPrimary() = sessionController.onMyDevicesDialogPrimary()
 
-    fun onMyDevicesRequestDisconnect() {
-        val snapshot = currentDeviceSafetySnapshot()
-        val decision = MyDevicesPolicy.disconnectDecision(snapshot)
-        MyDevicesHapticPolicy.eventFor(decision)?.let { triggerHaptic(it) }
-        _myDevicesDialog.value = MyDevicesPolicy.dialogForDisconnect(decision, snapshot.bodyLabel)
-    }
+    fun onMyDevicesDialogSecondary() = sessionController.onMyDevicesDialogSecondary()
 
-    fun onMyDevicesConnectBinding(ref: String) {
-        val binding = findBindingByKey(ref)
-        if (binding == null) {
-            refreshBindings()
-            showUiToast("未找到已配对机器人记录", warn = true)
-            return
-        }
-        val ui = _uiState.value
-        val connected = ui.connectionStatus == ConnectionStatus.CONNECTED
-        val bindingKey = RobotBindingStore.bindingKey(binding)
-        if (connected && currentBindingKey() == bindingKey) {
-            openConfirmCurrentDevice()
-            return
-        }
-        val snapshot = currentDeviceSafetySnapshot()
-        val decision = MyDevicesPolicy.switchDecision(snapshot)
-        if (decision == DeviceSwitchDecision.CONNECT) {
-            connectBindingNow(binding)
-            return
-        }
-        MyDevicesHapticPolicy.eventFor(decision)?.let { triggerHaptic(it) }
-        val targetName = MyDevicesPolicy.recordFromBinding(binding).displayName
-        val currentName = if (connected) {
-            MyDevicesPolicy.currentRecord(
-                summary = currentDeviceSummary(),
-                binding = _robotBinding.value,
-                connected = true
-            ).displayName
-        } else {
-            "当前机器人"
-        }
-        _myDevicesDialog.value = MyDevicesPolicy.dialogForSwitch(
-            decision = decision,
-            targetName = targetName,
-            currentName = currentName,
-            targetKey = bindingKey,
-            bodyLabel = snapshot.bodyLabel
-        )
-    }
-
-    fun onMyDevicesDialogPrimary() {
-        val dialog = _myDevicesDialog.value ?: return
-        _myDevicesDialog.value = null
-        when (dialog.primaryAction) {
-            MyDevicesDialogAction.DISMISS -> Unit
-            MyDevicesDialogAction.CONFIRM_SWITCH -> confirmSwitchToBinding(dialog.targetKey)
-            MyDevicesDialogAction.CONFIRM_DISCONNECT -> {
-                disconnectRobot()
-                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
-            }
-            MyDevicesDialogAction.OPEN_CONTROL -> openControlAfterDeviceGuard()
-            MyDevicesDialogAction.PROMPT_EXIT_CONTROL -> {
-                _myDevicesDialog.value = MyDevicesPolicy.exitControlConfirmDialog()
-            }
-            MyDevicesDialogAction.CONFIRM_EXIT_CONTROL -> {
-                // 复用票 09 的安全退出控制页流程：仅退出本地页面，不宣称已停止/失能/释放控制权。
-                onControlWorkspaceExitAfterDisconnect()
-            }
-        }
-    }
-
-    fun onMyDevicesDialogSecondary() {
-        val dialog = _myDevicesDialog.value ?: return
-        _myDevicesDialog.value = null
-        if (dialog.secondaryAction == MyDevicesDialogAction.OPEN_CONTROL) {
-            openControlAfterDeviceGuard()
-        }
-    }
-
-    fun dismissMyDevicesDialog() {
-        _myDevicesDialog.value = null
-    }
-
-    private fun openControlAfterDeviceGuard() {
-        val connected = _uiState.value.connectionStatus == ConnectionStatus.CONNECTED
-        if (!connected) return
-        if (_confirmState.value.inSession) {
-            enterControlSession(cinematic = false)
-        } else if (!openConfirmCurrentDevice()) {
-            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
-        }
-    }
-
-    private fun confirmSwitchToBinding(targetKey: String?) {
-        val binding = targetKey?.let { findBindingByKey(it) } ?: run {
-            showUiToast("未找到已配对机器人记录", warn = true)
-            return
-        }
-        // 先断开当前连接并释放控制权（disconnectRobot 会把真实断开协程排在 connect 之前）。
-        disconnectRobot()
-        connectBindingNow(binding)
-    }
-
-    private fun connectBindingNow(binding: RobotBindingStore.Binding) {
-        val key = RobotBindingStore.bindingKey(binding)
-        val selected = pairingUseCase.selectBinding(key) ?: run {
-            showUiToast("未找到已配对机器人记录", warn = true)
-            return
-        }
-        _aboutState.value = AboutState(appVersion = currentAppVersion())
-        _uiState.update {
-            it.copy(
-                serverHost = selected.host,
-                serverPort = selected.port,
-                connectionError = null
-            )
-        }
-        refreshBindings()
-        _robotBinding.value = selected
-        // 已知绑定的历史设备直接走真实 WSS 连接 + 确认校验门禁（成功/失败都进入 CONFIRM 族）。
-        if (_sessionState.value.route != AppRoute.HOME) {
-            _sessionState.update { AppSessionReducer.reduce(it, AppSessionEvent.OpenRoute(AppRoute.HOME), null) }
-        }
-        connectRobot()
-    }
+    fun dismissMyDevicesDialog() = sessionController.dismissMyDevicesDialog()
 
     /** 读取某台（默认当前/最近）机器人上的真实信任设备列表。 */
-    fun refreshTrustDevices(targetKey: String? = null) {
-        if (_myDevicesTrust.value.busyAppKeyId != null) return
-        val key = targetKey?.takeIf { it.isNotBlank() }
-            ?: myDevicesTrustTargetKey
-            ?: currentBindingKey()
-            ?: _bindings.value.firstOrNull()?.let { RobotBindingStore.bindingKey(it) }
-        if (key == null) {
-            _myDevicesTrust.value = TrustedDevicesState()
-            return
-        }
-        val binding = findBindingByKey(key)
-        if (binding == null) {
-            _myDevicesTrust.value = TrustedDevicesState(targetKey = key)
-            return
-        }
-        myDevicesTrustTargetKey = key
-        val targetName = MyDevicesPolicy.recordFromBinding(binding).displayName
-        trustLoadJob?.cancel()
-        _myDevicesTrust.value = TrustedDevicesState(
-            targetKey = key,
-            targetName = targetName,
-            loading = true,
-            loaded = false,
-            items = if (_myDevicesTrust.value.targetKey == key) _myDevicesTrust.value.items else emptyList(),
-            message = "正在读取已配对设备...",
-            error = null
-        )
-        trustLoadJob = viewModelScope.launch {
-            try {
-                val apps = pairingUseCase.listPairedDevices(binding)
-                if (myDevicesTrustTargetKey != key) return@launch
-                _myDevicesTrust.value = MyDevicesPolicy.trustFromApps(
-                    apps = apps,
-                    ownAppKeyId = pairingUseCase.appKeyId(),
-                    targetKey = key,
-                    targetName = targetName
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (myDevicesTrustTargetKey != key) return@launch
-                _myDevicesTrust.value = _myDevicesTrust.value.copy(
-                    loading = false,
-                    loaded = false,
-                    message = null,
-                    error = "读取已配对设备失败: ${e.message ?: "未知错误"}"
-                )
-            }
-        }
-    }
+    fun refreshTrustDevices(targetKey: String? = null) =
+        sessionController.refreshTrustDevices(targetKey)
 
     /** 真实吊销机器人上的一条信任记录并刷新列表；不伪造成功。 */
-    fun revokeTrustedDevice(appKeyId: String, targetKey: String? = null) {
-        if (appKeyId.isBlank() || _myDevicesTrust.value.busyAppKeyId != null) return
-        val key = targetKey?.takeIf { it.isNotBlank() } ?: myDevicesTrustTargetKey ?: return
-        val binding = findBindingByKey(key) ?: return
-        val before = _myDevicesTrust.value
-        val targetName = before.targetName ?: MyDevicesPolicy.recordFromBinding(binding).displayName
-        myDevicesTrustTargetKey = key
-        _myDevicesTrust.value = before.copy(
-            targetKey = key,
-            targetName = targetName,
-            busyAppKeyId = appKeyId,
-            error = null,
-            items = before.items.map { it.copy(canDelete = false) }
-        )
-        trustRevokeJob?.cancel()
-        trustRevokeJob = viewModelScope.launch {
-            val ownKey = pairingUseCase.appKeyId()
-            try {
-                pairingUseCase.revokePairedDevice(appKeyId, binding)
-                showUiToast(
-                    if (appKeyId == ownKey) {
-                        "已删除/吊销当前设备密钥 $appKeyId；后续认证将被拒绝"
-                    } else {
-                        "已删除/吊销设备 $appKeyId"
-                    }
-                )
-                val apps = pairingUseCase.listPairedDevices(binding)
-                if (myDevicesTrustTargetKey == key) {
-                    _myDevicesTrust.value = MyDevicesPolicy.trustFromApps(
-                        apps = apps,
-                        ownAppKeyId = ownKey,
-                        targetKey = key,
-                        targetName = targetName
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val message = "删除设备失败: ${e.message ?: "未知错误"}"
-                showUiToast(message, warn = true)
-                val apps = runCatching { pairingUseCase.listPairedDevices(binding) }.getOrNull()
-                if (myDevicesTrustTargetKey == key) {
-                    _myDevicesTrust.value = if (apps != null) {
-                        MyDevicesPolicy.trustFromApps(
-                            apps = apps,
-                            ownAppKeyId = ownKey,
-                            targetKey = key,
-                            targetName = targetName
-                        ).copy(error = message)
-                    } else {
-                        before.copy(
-                            busyAppKeyId = null,
-                            error = message,
-                            items = before.items.map { it.copy(canDelete = !it.revoked) }
-                        )
-                    }
-                }
-            }
-        }
-    }
+    fun revokeTrustedDevice(appKeyId: String, targetKey: String? = null) =
+        sessionController.revokeTrustedDevice(appKeyId, targetKey)
 
     // ==================== T-02 设备搜索 / T-03a AP 密码 / T-03c 配对 / T-04 占用 ====================
 
-    private val _discoveryState = MutableStateFlow(DiscoveryUiState())
-    val discoveryState: StateFlow<DiscoveryUiState> = _discoveryState.asStateFlow()
+    val discoveryState: StateFlow<DiscoveryUiState> get() = sessionController.discoveryState
 
-    val pairingPageController = PairingPageController(
-        backend = UseCasePairingBackend(pairingUseCase),
-        coordinator = pairingSessionCoordinator,
-        scope = viewModelScope,
-        clock = { clock.nowMs() },
-        onError = { errorCode ->
-            if (errorCode != null && !PairingEntryPolicy.fallbackToCode(errorCode)) {
-                triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
-            }
-        },
-        onConnectRequested = { target, _ -> completePairingConnect(target) },
-        onReturned = { target, wasActive, message ->
-            handlePairingReturned(target, wasActive, message)
-        }
-    )
-    val pairingPage: StateFlow<PairingPageState> = pairingPageController.page
-    private val _pairingNotice = MutableStateFlow<String?>(null)
-    val pairingNotice: StateFlow<String?> = _pairingNotice.asStateFlow()
-    private var pairingEntryJob: Job? = null
-    private var pairingNoticeJob: Job? = null
-    private var lastConnectedSsid: String = ""
-    private var lastDiscoverySnapshot: DiscoveryUiState? = null
-    private val trustedConnectBusyGate = TrustedConnectBusyGate()
+    val pairingPageController get() = sessionController.pairingPageController
+    val pairingPage: StateFlow<PairingPageState> get() = sessionController.pairingPage
+    val pairingNotice: StateFlow<String?> get() = sessionController.pairingNotice
 
     /** 进入 T-02 页时重置一次搜索状态；Wi-Fi 能力按真实设备声明。 */
-    fun prepareDiscovery() {
-        discoveryScanJob?.cancel()
-        discoveryScanJob = null
-        lastDiscoverySnapshot = null
-        val wifiSupported = appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)
-        applyDiscovery(
-            DiscoveryEvent.Reset(
-                apSupported = wifiSupported,
-                virtualRobots = currentVirtualCandidates()
-            )
-        )
-    }
+    fun prepareDiscovery() = sessionController.prepareDiscovery()
 
     /** 离开 T-02/T-03a/T-03c/T-04 路由时停止扫描并清掉本次流程内存状态。 */
-    fun leaveDiscovery() {
-        discoveryScanJob?.cancel()
-        discoveryScanJob = null
-        apConnectJob?.cancel()
-        apConnectJob = null
-        pairingEntryJob?.cancel()
-        pairingEntryJob = null
-        cancelPairingOnLeave()
-        val supported = _discoveryState.value.apSupported
-        _discoveryState.value = DiscoveryUiState(apSupported = supported)
-    }
+    fun leaveDiscovery() = sessionController.leaveDiscovery()
 
-    private fun cancelPairingOnLeave() {
-        pairingPageController.leaveAndReset()
-        pairingNoticeJob?.cancel()
-        pairingNoticeJob = null
-        _pairingNotice.value = null
-    }
+    fun applyDiscovery(event: DiscoveryEvent) = sessionController.applyDiscovery(event)
 
-    fun startDiscoveryScan() {
-        val current = _discoveryState.value
-        if (!current.apSupported || current.screen != DiscoveryScreen.LIST || current.busyConnecting) {
-            applyDiscovery(DiscoveryEvent.StartScan)
-            return
-        }
-        applyDiscovery(DiscoveryEvent.StartScan)
-        if (!_discoveryState.value.apSupported ||
-            _discoveryState.value.scanPhase != DiscoveryScanPhase.SCANNING
-        ) {
-            return
-        }
-        discoveryScanJob?.cancel()
-        discoveryScanJob = viewModelScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                wifiConnector.scan(DISCOVERY_SCAN_TIMEOUT_SECONDS)
-            }
-            if (!isActive) return@launch
-            val event = when (outcome) {
-                is WifiScanOutcome.Scanned -> DiscoveryEvent.ScanFinished(
-                    networks = outcome.networks,
-                    savedSsids = savedApPasswords.savedSsids()
-                )
-                is WifiScanOutcome.Failed -> {
-                    triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
-                    DiscoveryEvent.ScanFailed(outcome.reason, outcome.detail)
-                }
-            }
-            applyDiscovery(event)
-        }
-    }
+    fun startDiscoveryScan() = sessionController.startDiscoveryScan()
 
-    fun onDiscoveryPermissionDenied() {
-        discoveryScanJob?.cancel()
-        discoveryScanJob = null
-        triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
-        applyDiscovery(
-            DiscoveryEvent.ScanFailed(
-                WifiFailureReason.PERMISSION_DENIED,
-                "未获得 Wi-Fi 扫描/连接所需权限"
-            )
-        )
-    }
+    fun onDiscoveryPermissionDenied() = sessionController.onDiscoveryPermissionDenied()
 
-    fun onDiscoverCardClick(ssid: String) {
-        applyDiscovery(DiscoveryEvent.CardClick(ssid))
-    }
+    fun onDiscoverCardClick(ssid: String) = sessionController.onDiscoverCardClick(ssid)
 
-    fun onDiscoverLinkSelect(link: DiscoveryLink) {
-        applyDiscovery(DiscoveryEvent.SelectLink(link))
-    }
+    fun onDiscoverLinkSelect(link: DiscoveryLink) = sessionController.onDiscoverLinkSelect(link)
 
-    fun onDiscoverConnect(ssid: String) {
-        val saved = savedApPasswords.passwordFor(ssid)
-        applyDiscovery(
-            DiscoveryEvent.ConnectClick(
-                ssid = ssid,
-                savedPassword = saved,
-                robotConnected = _uiState.value.isConnected
-            )
-        )
-    }
+    fun onDiscoverConnect(ssid: String) = sessionController.onDiscoverConnect(ssid)
 
-    fun onDiscoverRetry() {
-        val ssid = _discoveryState.value.connectErrorSsid ?: _discoveryState.value.expandedSsid ?: return
-        val saved = savedApPasswords.passwordFor(ssid)
-        applyDiscovery(
-            DiscoveryEvent.RetryConnect(
-                savedPassword = saved,
-                robotConnected = _uiState.value.isConnected
-            )
-        )
-    }
+    fun onDiscoverRetry() = sessionController.onDiscoverRetry()
 
-    fun onApPasswordChanged(value: String) {
-        applyDiscovery(DiscoveryEvent.PasswordChanged(value))
-    }
+    fun onApPasswordChanged(value: String) = sessionController.onApPasswordChanged(value)
 
-    fun onApPasswordVisibilityToggle() {
-        applyDiscovery(DiscoveryEvent.TogglePasswordVisibility)
-    }
+    fun onApPasswordVisibilityToggle() = sessionController.onApPasswordVisibilityToggle()
 
-    fun onApRememberChanged(checked: Boolean) {
-        applyDiscovery(DiscoveryEvent.RememberPasswordChanged(checked))
-    }
+    fun onApRememberChanged(checked: Boolean) = sessionController.onApRememberChanged(checked)
 
-    fun onApPasswordSubmit() {
-        applyDiscovery(DiscoveryEvent.SubmitPassword)
-    }
+    fun onApPasswordSubmit() = sessionController.onApPasswordSubmit()
 
-    fun onApPasswordCancel() {
-        applyDiscovery(DiscoveryEvent.CancelPassword)
-    }
+    fun onApPasswordCancel() = sessionController.onApPasswordCancel()
 
     /** T-02/T-03a 返回：AP 密码页回列表，连接中拦截；列表页返回 false 交给会话路由回首页。 */
-    fun handleDiscoveryBack(): Boolean {
-        val current = _discoveryState.value
-        return when {
-            current.screen == DiscoveryScreen.AP_PASSWORD -> {
-                if (current.passwordConnecting) true
-                else {
-                    applyDiscovery(DiscoveryEvent.CancelPassword)
-                    true
-                }
-            }
-            current.connectingSsid != null -> true
-            else -> false
-        }
-    }
+    fun handleDiscoveryBack(): Boolean = sessionController.handleDiscoveryBack()
 
-    private fun applyDiscovery(event: DiscoveryEvent) {
-        val transition = DeviceDiscoveryReducer.reduce(_discoveryState.value, event)
-        _discoveryState.value = transition.state
-        transition.effects.forEach { handleDiscoveryEffect(it) }
-    }
+    fun pairingNowMs(): Long = sessionController.pairingNowMs()
 
-    private fun handleDiscoveryEffect(effect: DiscoveryEffect) {
-        when (effect) {
-            is DiscoveryEffect.LaunchApConnect -> startApConnect(effect)
-            is DiscoveryEffect.PersistPassword -> savedApPasswords.remember(effect.ssid, effect.password)
-            is DiscoveryEffect.ForgetPassword -> savedApPasswords.forget(effect.ssid)
-            is DiscoveryEffect.LaunchVirtualPairing -> startVirtualPairingFromDiscovery(effect.robotId)
-            is DiscoveryEffect.LaunchVirtualConnect -> startVirtualConnectFromDiscovery(effect.robotId)
-            DiscoveryEffect.FocusPassword -> Unit // UI 通过 passwordFocusRequest 触发聚焦并全选
-            DiscoveryEffect.ProceedAfterLinkEstablished -> startLinkEstablishedFlow()
-        }
-    }
+    fun onPairingColorClick(color: String) = sessionController.onPairingColorClick(color)
 
-    private fun startApConnect(effect: DiscoveryEffect.LaunchApConnect) {
-        lastConnectedSsid = effect.ssid
-        apConnectJob?.cancel()
-        apConnectJob = viewModelScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                wifiConnector.connect(
-                    WifiConnectRequest(
-                        ssid = effect.ssid,
-                        password = effect.password.ifBlank { null },
-                        timeoutSeconds = AP_CONNECT_TIMEOUT_SECONDS
-                    )
-                )
-            }
-            val before = _discoveryState.value
-            if (outcome is com.gamepad.controller.data.network.WifiConnectOutcome.Connected) {
-                lastDiscoverySnapshot = before.copy(
-                    screen = DiscoveryScreen.LIST,
-                    scanPhase = if (before.devices.none { !it.isVirtual }) before.scanPhase
-                    else DiscoveryScanPhase.DONE,
-                    connectingSsid = null,
-                    connectErrorSsid = null,
-                    connectError = null,
-                    passwordTargetSsid = null,
-                    password = "",
-                    passwordVisible = false,
-                    rememberPassword = true,
-                    passwordError = null,
-                    passwordFocusRequest = 0,
-                    passwordConnecting = false
-                )
-            }
-            val transition = DeviceDiscoveryReducer.reduce(
-                _discoveryState.value,
-                DiscoveryEvent.ApConnectResult(effect.ssid, outcome)
-            )
-            _discoveryState.value = transition.state
-            if (outcome !is com.gamepad.controller.data.network.WifiConnectOutcome.Connected &&
-                (transition.state.passwordError != null || transition.state.connectError != null)
-            ) {
-                triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
-            }
-            transition.effects.forEach { handleDiscoveryEffect(it) }
-        }
-    }
+    fun onPairingUndo() = sessionController.onPairingUndo()
+
+    fun onPairingClear() = sessionController.onPairingClear()
+
+    fun onPairingReflash() = sessionController.onPairingReflash()
+
+    fun onPairingCodeChanged(raw: String) = sessionController.onPairingCodeChanged(raw)
+
+    fun onPairingSubmit() = sessionController.onPairingSubmit()
+
+    fun onPairingSwitchMethod(method: PairingMethod) =
+        sessionController.onPairingSwitchMethod(method)
+
+    fun onPairingTimeoutCheck() = sessionController.onPairingTimeoutCheck()
+
+    fun onPairingCompleteAndConnect() = sessionController.onPairingCompleteAndConnect()
+
+    fun onPairingReturnToList() = sessionController.onPairingReturnToList()
+
+    fun onPairingModalAction(action: PairingModalAction) =
+        sessionController.onPairingModalAction(action)
+
+    fun dismissPairingNotice() = sessionController.dismissPairingNotice()
 
     /** AP 关联成功后：先判断本机是否已信任该机器人，未信任则进入 T-03c/6 位码配对。 */
-    private fun startLinkEstablishedFlow() {
+    private fun startLinkEstablishedFlow(ssid: String) {
         pairingEntryJob?.cancel()
         trustedConnectBusyGate.clear()
         val port = endpoints.serverPort
-        val display = lastConnectedSsid.takeIf { it.isNotBlank() }
+        val display = ssid.takeIf { it.isNotBlank() }
             ?: endpoints.serverHost.takeIf { it.isNotBlank() }
             ?: "机器人"
-        _pairingNotice.value = null
-        pairingPageController.showChecking(PairingTarget(display, endpoints.serverHost, port))
+        sessionController.clearPairingNoticeFromPlatform()
+        sessionController.showPairingChecking(PairingTarget(display, endpoints.serverHost, port))
         pairingEntryJob = viewModelScope.launch {
             // AP 关联成功后 ConnectivityManager 绑定进程网络需要一点时间；
             // 立刻探测会撞上 ENONET，先等待再检查目标。
@@ -1784,186 +857,47 @@ class RobotControlViewModel(
                     Log.d(TAG, "pairing target probe failed at $candidate:$port: ${e.message}")
                 }
             }
-            if (pairingPage.value.mode != PairingPageMode.CHECKING) return@launch
+            if (sessionController.pairingPage.value.mode != PairingPageMode.CHECKING) return@launch
             if (reachableHost == null || publicAbout == null) {
                 // 与既有流程一致：回首页发起控制连接并展示真实错误。
-                pairingPageController.clearPage()
-                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
+                sessionController.clearPairingPage()
+                sessionController.navigateRoute(AppRoute.HOME)
                 _uiState.update {
                     it.copy(connectionStatus = ConnectionStatus.CONNECTING, connectionError = null)
                 }
                 connectRobot()
                 return@launch
             }
-            val targetName = lastConnectedSsid.takeIf { it.isNotBlank() }
+            val targetName = ssid.takeIf { it.isNotBlank() }
                 ?: publicAbout.model.takeIf { it.isNotBlank() }
                 ?: reachableHost
             val target = PairingTarget(targetName, reachableHost, port)
             val trusted = pairingUseCase.probeTrustedBinding(reachableHost, port)
             if (trusted != null) {
                 pairingUseCase.activateBinding(trusted, reachableHost, port)
-                _bindings.value = loadVisibleBindings()
-                _robotBinding.value = bindingStore.bindingFor(reachableHost, port) ?: trusted
-                endpoints.setServerHost(reachableHost)
-                endpoints.setServerPort(port)
+                sessionController.refreshBindingsFromPlatform()
+                sessionController.applyEndpointFromPlatform(reachableHost, port, clearError = true)
                 _uiState.update {
-                    it.copy(
-                        serverHost = reachableHost,
-                        serverPort = port,
-                        connectionStatus = ConnectionStatus.CONNECTING,
-                        connectionError = null
-                    )
+                    it.copy(connectionStatus = ConnectionStatus.CONNECTING, connectionError = null)
                 }
-                pairingPageController.clearPage()
-                dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
+                sessionController.clearPairingPage()
+                sessionController.navigateRoute(AppRoute.HOME)
                 trustedConnectBusyGate.arm(target)
                 connectRobot()
                 return@launch
             }
             val colorSupported = PairingEntryPolicy.colorSupported(publicAbout.features)
-            endpoints.setServerHost(reachableHost)
-            endpoints.setServerPort(port)
-            _uiState.update { it.copy(serverHost = reachableHost, serverPort = port) }
-            val notice = if (colorSupported) {
-                null
-            } else {
-                "机器人未检测到灯板或未声明灯色配对能力，已切换到 6 位配对码。"
-            }
-            pairingPageController.launchInitial(target, colorSupported, notice = notice)
-        }
-    }
-
-    fun pairingNowMs(): Long = pairingPageController.nowMs()
-
-    fun onPairingColorClick(color: String) = pairingPageController.onColorClick(color)
-
-    fun onPairingUndo() = pairingPageController.onUndo()
-
-    fun onPairingClear() = pairingPageController.onClear()
-
-    fun onPairingReflash() = pairingPageController.onReflash()
-
-    fun onPairingCodeChanged(raw: String) = pairingPageController.onCodeChanged(raw)
-
-    fun onPairingSubmit() = pairingPageController.onSubmit()
-
-    fun onPairingSwitchMethod(method: PairingMethod) = pairingPageController.onSwitchMethod(method)
-
-    fun onPairingTimeoutCheck() = pairingPageController.onTimeoutCheck()
-
-    fun onPairingCompleteAndConnect() = pairingPageController.completePairingSuccess()
-
-    private fun completePairingConnect(target: PairingTarget) {
-        virtualPairingActive = false
-        virtualPairingFromDiscovery = false
-        virtualPairingReturnHost = null
-        virtualPairingReturnPort = null
-        endpoints.setServerHost(target.host)
-        endpoints.setServerPort(target.port)
-        _bindings.value = loadVisibleBindings()
-        _robotBinding.value = bindingStore.bindingFor(target.host, target.port)
-            ?: loadVisibleActiveBinding()
-        _uiState.update {
-            it.copy(
-                serverHost = target.host,
-                serverPort = target.port,
-                connectionStatus = ConnectionStatus.CONNECTING,
-                connectionError = null
-            )
-        }
-        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
-        trustedConnectBusyGate.arm(target)
-        connectRobot()
-    }
-
-    fun onPairingReturnToList() = pairingPageController.returnToList()
-
-    private fun handlePairingReturned(
-        target: PairingTarget?,
-        wasActive: Boolean,
-        message: String
-    ) {
-        val virtualTarget = target?.virtual == true || virtualPairingActive
-        pairingEntryJob?.cancel()
-        pairingEntryJob = null
-        if (virtualTarget) {
-            if (virtualPairingFromDiscovery) {
-                finishVirtualPairingReturnToDiscovery()
-            } else {
-                finishVirtualPairingReturn()
-            }
-        } else {
-            restoreDiscoveryList()
-        }
-        if (!virtualTarget && wasActive && message.isNotBlank()) {
-            showPairingNotice(message)
-        }
-    }
-
-    private fun restoreDiscoveryList() {
-        if (_discoveryState.value.screen != DiscoveryScreen.LIST) {
-            _discoveryState.value = _discoveryState.value.copy(
-                screen = DiscoveryScreen.LIST,
-                connectErrorSsid = null,
-                connectError = null
-            )
-        }
-        val snapshot = lastDiscoverySnapshot
-        if (snapshot != null) {
-            _discoveryState.value = snapshot.copy(
-                screen = DiscoveryScreen.LIST,
-                scanPhase = if (snapshot.devices.none { !it.isVirtual }) snapshot.scanPhase
-                else DiscoveryScanPhase.DONE
-            )
-        } else if (_discoveryState.value.devices.isEmpty()) {
-            startDiscoveryScan()
-        }
-    }
-
-    fun onPairingModalAction(action: PairingModalAction) =
-        pairingPageController.onModalAction(action)
-
-    private fun handlePairingBack(): Boolean {
-        val page = pairingPage.value
-        return when (page.mode) {
-            PairingPageMode.IDLE -> false
-            PairingPageMode.CHECKING -> {
-                pairingEntryJob?.cancel()
-                pairingEntryJob = null
-                pairingPageController.clearPage()
-                restoreDiscoveryList()
-                true
-            }
-            PairingPageMode.OCCUPIED -> {
-                pairingPageController.clearPage()
-                restoreDiscoveryList()
-                true
-            }
-            PairingPageMode.COLOR, PairingPageMode.CODE -> {
-                if (page.activeSuccessOutcome != null) {
-                    pairingPageController.completePairingSuccess()
+            sessionController.applyEndpointFromPlatform(reachableHost, port, clearError = false)
+            sessionController.launchInitialPairing(
+                target,
+                colorSupported,
+                notice = if (colorSupported) {
+                    null
                 } else {
-                    pairingPageController.returnToList()
+                    "机器人未检测到灯板或未声明灯色配对能力，已切换到 6 位配对码。"
                 }
-                true
-            }
+            )
         }
-    }
-
-    private fun showPairingNotice(message: String) {
-        if (message.isBlank()) return
-        pairingNoticeJob?.cancel()
-        _pairingNotice.value = message
-        pairingNoticeJob = viewModelScope.launch {
-            delay(4_000L)
-            if (_pairingNotice.value == message) _pairingNotice.value = null
-        }
-    }
-
-    fun dismissPairingNotice() {
-        pairingNoticeJob?.cancel()
-        pairingNoticeJob = null
-        _pairingNotice.value = null
     }
 
     private fun UiState.withScreenTimeout(): UiState = copy(
@@ -2007,8 +941,7 @@ class RobotControlViewModel(
                 serverHost = endpoints.serverHost,
                 serverPort = endpoints.serverPort
             ).withScreenTimeout()
-            refreshBindings()
-            recomputeDeveloperUiState()
+            sessionController.refreshBindings()
         }
 
         override fun connect(host: String?, port: Int?): CommandReply {
@@ -2040,7 +973,7 @@ class RobotControlViewModel(
             return CommandReply.ok("disconnecting")
         }
 
-        override fun hapticsSnapshot(): Boolean = _hapticsEnabled.value
+        override fun hapticsSnapshot(): Boolean = hapticsEnabled.value
 
         override fun setHapticsEnabled(enabled: Boolean) {
             this@RobotControlViewModel.setHapticsEnabled(enabled)
@@ -2060,10 +993,10 @@ class RobotControlViewModel(
             _debugBatterySoc.value = null
         }
 
-        override fun discoverState(): DiscoveryUiState = _discoveryState.value
+        override fun discoverState(): DiscoveryUiState = discoveryState.value
 
         override fun discoverScan(): CommandReply {
-            val current = _discoveryState.value
+            val current = discoveryState.value
             if (current.busyConnecting) {
                 return CommandReply.busy("discovery connect in progress; poll: discover status")
             }
@@ -2075,7 +1008,7 @@ class RobotControlViewModel(
             }
             prepareDiscovery()
             startDiscoveryScan()
-            val next = _discoveryState.value
+            val next = discoveryState.value
             return when {
                 next.apSupported && next.scanPhase == DiscoveryScanPhase.SCANNING ->
                     CommandReply.ok("scanning; poll: discover status")
@@ -2086,7 +1019,7 @@ class RobotControlViewModel(
         }
 
         override fun discoverSelect(ssid: String): CommandReply {
-            val current = _discoveryState.value
+            val current = discoveryState.value
             if (current.busyConnecting) {
                 return CommandReply.busy("discovery connect in progress; poll: discover status")
             }
@@ -2097,7 +1030,7 @@ class RobotControlViewModel(
                 return CommandReply.badArgs("候选机器人不存在: $ssid；先 discover scan")
             }
             onDiscoverCardClick(ssid)
-            val next = _discoveryState.value
+            val next = discoveryState.value
             return CommandReply.ok(
                 "expanded=${WifiStatusFormatter.quote(next.selectedDevice?.ssid ?: next.expandedSsid.orEmpty())}"
             )
@@ -2108,7 +1041,7 @@ class RobotControlViewModel(
             password: String?,
             remember: Boolean?
         ): CommandReply {
-            val current = _discoveryState.value
+            val current = discoveryState.value
             if (current.busyConnecting) {
                 return CommandReply.busy("discovery connect in progress; poll: discover status")
             }
@@ -2154,7 +1087,7 @@ class RobotControlViewModel(
                         robotConnected = false
                     )
                 )
-                val opened = _discoveryState.value
+                val opened = discoveryState.value
                 if (opened.screen != DiscoveryScreen.AP_PASSWORD) {
                     return CommandReply.failed(
                         "failed to open AP password step: ${opened.connectError ?: "unknown"}"
@@ -2163,7 +1096,7 @@ class RobotControlViewModel(
                 onApPasswordChanged(password)
                 if (remember != null) onApRememberChanged(remember)
                 onApPasswordSubmit()
-                val next = _discoveryState.value
+                val next = discoveryState.value
                 return if (next.passwordError != null) {
                     CommandReply.failed("password rejected: ${next.passwordError}")
                 } else {
@@ -2174,7 +1107,7 @@ class RobotControlViewModel(
             }
             onDiscoverCardClick(ssid)
             onDiscoverConnect(ssid)
-            val next = _discoveryState.value
+            val next = discoveryState.value
             return when {
                 next.screen == DiscoveryScreen.AP_PASSWORD -> CommandReply.ok(
                     "screen=ap_password target=${WifiStatusFormatter.quote(ssid)}; next: discover password --password <pw>"
@@ -2189,7 +1122,7 @@ class RobotControlViewModel(
         }
 
         override fun discoverPassword(password: String, remember: Boolean?): CommandReply {
-            val current = _discoveryState.value
+            val current = discoveryState.value
             if (current.passwordConnecting || current.connectingSsid != null) {
                 return CommandReply.busy("connect in progress; poll: discover status")
             }
@@ -2199,7 +1132,7 @@ class RobotControlViewModel(
             onApPasswordChanged(password)
             if (remember != null) onApRememberChanged(remember)
             onApPasswordSubmit()
-            val next = _discoveryState.value
+            val next = discoveryState.value
             return if (next.passwordError != null) {
                 CommandReply.failed("password rejected: ${next.passwordError}")
             } else {
@@ -2211,7 +1144,7 @@ class RobotControlViewModel(
         }
 
         override fun discoverCancelPassword(): CommandReply {
-            val current = _discoveryState.value
+            val current = discoveryState.value
             if (current.busyConnecting) {
                 return CommandReply.busy("connect in progress; poll: discover status")
             }
@@ -2223,7 +1156,7 @@ class RobotControlViewModel(
         }
 
         override fun confirmSnapshot(): ConfirmCommandSnapshot? {
-            val flow = _confirmState.value
+            val flow = confirmState.value
             val body = currentBodyStatus()
             return ConfirmCommandSnapshot(
                 flow = flow,
@@ -2236,7 +1169,7 @@ class RobotControlViewModel(
         }
 
         override fun confirmStart(): CommandReply {
-            val state = _confirmState.value
+            val state = confirmState.value
             if (!state.canStartControl) {
                 return CommandReply.notReady(
                     "当前不可开始控制" +
@@ -2246,22 +1179,21 @@ class RobotControlViewModel(
             if (state.inSession) {
                 return CommandReply.ok("already in control session; poll: confirm status")
             }
-            _confirmState.update { ConfirmFlowReducer.reduce(it, ConfirmFlowEvent.StartControl) }
-            enterControlSession(cinematic = false)
-            val modal = if (_safetyNotice.value.visible) 1 else 0
+            onConfirmPrimary()
+            val modal = if (safetyNotice.value.visible) 1 else 0
             return CommandReply.ok(
                 "control session started safety_modal=$modal; poll: confirm/safety status"
             )
         }
 
         override fun confirmRetry(): CommandReply {
-            val state = _confirmState.value
+            val state = confirmState.value
             if (state.mode != ConfirmPageMode.VALIDATION_ERROR ||
                 state.failure?.recoverable != true
             ) {
                 return CommandReply.notReady("当前没有可恢复的校验异常")
             }
-            retryConnectionValidation()
+            onConfirmRetry()
             return CommandReply.ok("retrying validation; poll: confirm status")
         }
 
@@ -2269,11 +1201,11 @@ class RobotControlViewModel(
             if (!openConfirmCurrentDevice()) {
                 return CommandReply.notReady("当前未连接机器人，无法打开确认页")
             }
-            return CommandReply.ok("screen=confirm mode=${_confirmState.value.mode.name.lowercase()}")
+            return CommandReply.ok("screen=confirm mode=${confirmState.value.mode.name.lowercase()}")
         }
 
         override fun confirmEnd(): CommandReply {
-            val before = _confirmState.value
+            val before = confirmState.value
             val body = currentBodyStatus()
             val ui = _uiState.value
             if (ui.connectionStatus != ConnectionStatus.CONNECTED) {
@@ -2310,7 +1242,7 @@ class RobotControlViewModel(
             if (state.step == EndControlStep.BLOCKED) {
                 return CommandReply.notReady(state.blockReason ?: "无法结束控制")
             }
-            if (state.step == EndControlStep.COMPLETED || _confirmState.value.sessionEnded) {
+            if (state.step == EndControlStep.COMPLETED || confirmState.value.sessionEnded) {
                 return CommandReply.ok("session ended; poll: confirm status")
             }
             return CommandReply.ok(
@@ -2380,7 +1312,7 @@ class RobotControlViewModel(
         }
 
         override fun stopEnd(): CommandReply {
-            val before = _confirmState.value
+            val before = confirmState.value
             val body = currentBodyStatus()
             val ui = _uiState.value
             if (ui.connectionStatus != ConnectionStatus.CONNECTED) {
@@ -2416,7 +1348,7 @@ class RobotControlViewModel(
             val state = controlController.endControlState.value
             return if (state.step == EndControlStep.BLOCKED) {
                 CommandReply.notReady(state.blockReason ?: "end control blocked")
-            } else if (state.step == EndControlStep.COMPLETED || _confirmState.value.sessionEnded) {
+            } else if (state.step == EndControlStep.COMPLETED || confirmState.value.sessionEnded) {
                 CommandReply.ok("session ended; poll: confirm status")
             } else {
                 CommandReply.ok("end control step=${state.step.name.lowercase()}; poll: stop status")
@@ -2501,7 +1433,7 @@ class RobotControlViewModel(
 
         override fun safetySnapshot(): SafetyCommandSnapshot {
             val ui = _uiState.value
-            val modal = _safetyNotice.value
+            val modal = safetyNotice.value
             val cancelInput = currentSafetyCancelInput()
             return SafetyCommandSnapshot(
                 version = SAFETY_NOTICE_VERSION,
@@ -2525,7 +1457,7 @@ class RobotControlViewModel(
         override fun safetyReset(): CommandReply {
             safetyAcknowledgements.clearAll()
             return CommandReply.ok(
-                "safety acknowledgements cleared; modal_visible=${if (_safetyNotice.value.visible) 1 else 0}"
+                "safety acknowledgements cleared; modal_visible=${if (safetyNotice.value.visible) 1 else 0}"
             )
         }
 
@@ -2537,25 +1469,23 @@ class RobotControlViewModel(
             if (_uiState.value.connectionStatus != ConnectionStatus.CONNECTED) {
                 return CommandReply.notReady("not connected; run: connect")
             }
-            val failure = runConnectionValidation(
+            val failure = sessionController.runConnectionValidation(
                 connected = true,
-                overrides = ConfirmGateOverrides(
+                request = ConfirmValidationRequest(
                     minProtocolVersion = minProtocolVersion,
                     additionalFeatures = listOfNotNull(additionalRequiredFeature).toSet(),
                     speedFault = speedFault
                 ),
-                navigate = true
+                navigate = true,
+                forConnection = false,
+                haptic = true
             )
-            val state = _confirmState.value
+            val state = confirmState.value
             return CommandReply.ok(
                 buildString {
                     append("checked mode=").append(state.mode.name.lowercase())
-                    append(" failure=").append(
-                        failure?.kind?.name?.lowercase() ?: "none"
-                    )
-                    append(" recoverable=").append(
-                        if (failure?.recoverable == true) 1 else 0
-                    )
+                    append(" failure=").append(failure?.kind?.name?.lowercase() ?: "none")
+                    append(" recoverable=").append(if (failure?.recoverable == true) 1 else 0)
                 }
             )
         }
@@ -2639,16 +1569,10 @@ class RobotControlViewModel(
         }
 
         override fun uiSnapshot(): UiNavigationSnapshot? =
-            _sessionState.value.let { UiNavigationSnapshot(it.route, it.settingsTab) }
+            sessionState.value.let { UiNavigationSnapshot(it.route, it.settingsTab) }
 
-        override fun navigateUi(route: AppRoute, settingsTab: String?): UiNavigationSnapshot? {
-            dispatchSession(AppSessionEvent.OpenRoute(route))
-            if (route == AppRoute.SETTINGS && settingsTab != null) {
-                dispatchSession(AppSessionEvent.SettingsTabChanged(settingsTab))
-            }
-            val state = _sessionState.value
-            return UiNavigationSnapshot(state.route, state.settingsTab)
-        }
+        override fun navigateUi(route: AppRoute, settingsTab: String?): UiNavigationSnapshot? =
+            sessionController.navigateUi(route, settingsTab)
 
         override fun uiNodes(prefix: String?): List<UiActionNode> = uiActionRegistry.nodes(prefix)
 
@@ -2664,21 +1588,9 @@ class RobotControlViewModel(
         commandBus.register(liveSession)
     }
 
-    /**
-     * 控制线程：组包、JSON 编码、WSS 发送离开主线程（共享控制器复用）。
-     */
-    private val controlDispatcher = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "robot-control").apply { priority = Thread.NORM_PRIORITY + 1 }
-    }.asCoroutineDispatcher()
-
-    private val controlScope = CoroutineScope(SupervisorJob() + controlDispatcher)
-
-    private val reconnecting = AtomicBoolean(false)
     private var reconnectJob: Job? = null
     private var connectJob: Job? = null
     private var imuExpiry: Job? = null
-    private var discoveryScanJob: Job? = null
-    private var apConnectJob: Job? = null
     private var reconnectAttempt = 0
     private var connectedSinceElapsed = 0L
 
@@ -2893,7 +1805,6 @@ class RobotControlViewModel(
             }
             val token = controlChannel.token.value
             val binding = bindingStore.bindingFor(host, port)
-            _robotBinding.value = binding ?: loadVisibleActiveBinding()
             val pin = binding?.tlsSpkiSha256.orEmpty()
             var full: FullAbout? = null
             var publicInfo: PublicAbout? = null
@@ -2944,8 +1855,7 @@ class RobotControlViewModel(
                     model = full.identity.model.takeIf { it.isNotBlank() } ?: publicInfo?.model,
                     firmwareVersion = full.firmwareVersion
                 )
-                _bindings.value = loadVisibleBindings()
-                _robotBinding.value = bindingStore.bindingFor(host, port) ?: loadVisibleActiveBinding()
+                sessionController.refreshBindings()
             }
         }
     }
@@ -3020,7 +1930,6 @@ class RobotControlViewModel(
         observeTokenValidity()
         observeSkillState()
         observeSkillEvents()
-        observeDeveloperState()
         setupChannelCallbacks()
         setupVirtualTelemetry()
     }
@@ -3114,10 +2023,7 @@ class RobotControlViewModel(
                     }
                 )
                 if (status == ConnectionStatus.CONNECTED) {
-                    val ui = _uiState.value
-                    _robotBinding.value = _bindings.value.firstOrNull {
-                        it.host == ui.serverHost && it.port == ui.serverPort
-                    } ?: loadVisibleActiveBinding()
+                    sessionController.refreshBindings()
                     refreshAbout()
                     handleTrustedConnectBusyState()
                 }
@@ -3180,14 +2086,7 @@ class RobotControlViewModel(
     private fun routeTrustedConnectOccupied(target: PairingTarget) {
         Log.w(TAG, "trusted connect occupied at ${target.host}:${target.port}; showing T-04")
         disconnectRobot()
-        _pairingNotice.value = null
-        pairingPageController.showOccupied(
-            target = target,
-            colorSupported = true,
-            occupied = PairingEntryPolicy.occupiedInfo("CONTROL_BUSY", target.displayName)
-                ?: PairingOccupiedInfo(target.displayName, PairingEntryPolicy.OCCUPIED_CONTROLLING)
-        )
-        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.DISCOVER))
+        sessionController.onTrustedConnectOccupied(target)
     }
 
     private fun observeSkillState() {
@@ -3360,11 +2259,7 @@ class RobotControlViewModel(
         val configuredHost = endpoints.serverHost
         val port = endpoints.serverPort
         if (!preserveSession) {
-            confirmRetryJob?.cancel()
-            confirmRetryJob = null
-            _confirmState.value = ConfirmFlowState()
-            _safetyNotice.value = SafetyNoticeState()
-            controlController.resetForNewConnection()
+            sessionController.resetForNewConnection()
         }
         // 先置 CONNECTING：探测可能挂起，期间不能再放第二个 connect 进来。
         _uiState.value = _uiState.value.copy(
@@ -3398,7 +2293,7 @@ class RobotControlViewModel(
                 _uiState.value = _uiState.value.copy(serverHost = host)
             }
             Log.i(TAG, "Connected to robot at $host:$port")
-            onConnectionEstablished()
+            sessionController.notifyConnectionEstablished()
         } catch (e: CancellationException) {
             // 只有仍是当前连接时才收尾：旧任务不能把新连接断掉。
             if (connectJob === thisJob) {
@@ -3414,15 +2309,7 @@ class RobotControlViewModel(
                 connectionStatus = ConnectionStatus.FAILED,
                 connectionError = "${e.failure.title}: ${e.failure.description}"
             )
-            _confirmState.value = ConfirmFlowReducer.reduce(
-                ConfirmFlowState(),
-                ConfirmFlowEvent.ValidationCompleted(
-                    connected = false,
-                    failure = e.failure,
-                    speedSync = SpeedSyncState.Unavailable
-                )
-            )
-            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
+            sessionController.notifyConnectionGateFailure(e.failure)
         } catch (e: Exception) {
             trustedConnectBusyGate.clear()
             if (!preserveSession) triggerHaptic(HapticsEvent.FAIL_OR_BLOCK)
@@ -3446,27 +2333,7 @@ class RobotControlViewModel(
         _uiState.value = _uiState.value.copy(pendingPairing = null)
     }
 
-    fun disconnectRobot() {
-        trustedConnectBusyGate.clear()
-        controlController.onManualDisconnect()
-        reconnectJob?.cancel()
-        reconnectJob = null
-        connectJob?.cancel()
-        connectJob = null
-        confirmRetryJob?.cancel()
-        confirmRetryJob = null
-        _confirmState.value = ConfirmFlowReducer.reduce(
-            _confirmState.value,
-            ConfirmFlowEvent.ConnectionBoundary
-        )
-        _safetyNotice.value = SafetyNoticeState()
-        if (_sessionState.value.route == AppRoute.CONFIRM || _sessionState.value.route == AppRoute.CONTROL) {
-            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.HOME))
-        }
-        viewModelScope.launch {
-            controlChannel.disconnect()
-        }
-    }
+    fun disconnectRobot() = sessionController.disconnectCurrent()
 
     // ==================== 生命周期 ====================
 
@@ -3484,8 +2351,7 @@ class RobotControlViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        confirmRetryJob?.cancel()
-        uiToastJob?.cancel()
+        pairingEntryJob?.cancel()
         commandBus.unregister(liveSession)
         controlController.close()
         controlScope.cancel()

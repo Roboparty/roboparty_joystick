@@ -91,15 +91,16 @@ fun MainScreen(
     stageFactory: () -> AndroidRobotStage = { NativeRobotStage() }
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val session by viewModel.sessionState.collectAsState()
     val telemetry by viewModel.telemetry.collectAsState()
     val skillState by viewModel.skillState.collectAsState()
-    val aboutState by viewModel.aboutState.collectAsState()
-    val loadTestState by loadTest.state.collectAsState()
-    val confirmState by viewModel.confirmState.collectAsState()
     val robotIdentity by viewModel.robotIdentity.collectAsState()
     val robotBinding by viewModel.robotBinding.collectAsState()
     val bindings by viewModel.bindings.collectAsState()
+    val debugBatterySoc by viewModel.debugBatterySoc.collectAsState()
+    val session by viewModel.sessionState.collectAsState()
+    val aboutState by viewModel.aboutState.collectAsState()
+    val loadTestState by loadTest.state.collectAsState()
+    val confirmState by viewModel.confirmState.collectAsState()
     val myDevicesTrust by viewModel.myDevicesTrust.collectAsState()
     val myDevicesDialog by viewModel.myDevicesDialog.collectAsState()
     val safetyNotice by viewModel.safetyNotice.collectAsState()
@@ -108,7 +109,6 @@ fun MainScreen(
     val uiToastWarning by viewModel.uiToastWarning.collectAsState()
     val stopFeedback by viewModel.stopFeedback.collectAsState()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsState()
-    val debugBatterySoc by viewModel.debugBatterySoc.collectAsState()
     val developerUiState by viewModel.developerUiStateFlow.collectAsState()
     val pairingPage by viewModel.pairingPage.collectAsState()
     val skillUiState by viewModel.skillUiState.collectAsState()
@@ -162,168 +162,20 @@ fun MainScreen(
         )
     }
 
-    val fullAbout = aboutState.fullAbout
-    val publicAbout = aboutState.publicAbout
-    val robotName = fullAbout?.identity?.hostname?.takeIf { it.isNotBlank() }
-        ?: fullAbout?.identity?.model?.takeIf { it.isNotBlank() }
-        ?: publicAbout?.model?.takeIf { it.isNotBlank() }
-    val firmwareVersion = fullAbout?.firmwareVersion?.takeIf { it.isNotBlank() }
-    val connectionMode = if (uiState.isConnected) {
-        aboutState.connectionMode.takeIf { it.isNotBlank() }
-    } else {
-        null
-    }
-    val batterySoc = debugBatterySoc
-        ?: telemetry.batteryData?.soc?.takeIf { it.isFinite() && it >= 0f }
+    val derivedModels = viewModel.derivedModels()
     val appVersion = aboutState.appVersion.ifBlank { BuildConfig.VERSION_NAME }
-    val bodyStatus = remember(skillState) { RobotBodyStateMapper.map(skillState) }
-    val homeConfirmStatus = if (uiState.isConnected) {
-        when {
-            confirmState.failure != null ||
-                confirmState.mode == ConfirmPageMode.VALIDATION_ERROR ->
-                HomeConfirmStatus.VALIDATION_ERROR
-            confirmState.inSession || confirmState.confirmedInCurrentConnection ->
-                HomeConfirmStatus.CONFIRMED
-            else -> HomeConfirmStatus.NOT_CONFIRMED
-        }
-    } else {
-        null
-    }
-
-    val deviceSummary = remember(
-        aboutState.fullAbout,
-        aboutState.publicAbout,
-        aboutState.connectionMode,
-        aboutState.appVersion,
-        robotIdentity,
-        robotBinding,
-        uiState.serverHost,
-        uiState.serverPort,
-        uiState.connectionStatus,
-        bodyStatus,
-        batterySoc,
-        appVersion
-    ) {
-        DeviceSummaryFactory.from(
-            DeviceInfoInput(
-                fullAbout = aboutState.fullAbout,
-                publicAbout = aboutState.publicAbout,
-                identity = robotIdentity,
-                binding = robotBinding,
-                host = uiState.serverHost,
-                port = uiState.serverPort,
-                connectionMode = if (uiState.isConnected) aboutState.connectionMode else "",
-                connected = uiState.isConnected,
-                appVersion = appVersion,
-                body = bodyStatus,
-                batterySocPercent = batterySoc
-            )
-        )
-    }
-    val deviceDetailModel = remember(deviceSummary) {
-        DeviceDetailModelFactory.from(deviceSummary)
-    }
-
+    val deviceSummary = derivedModels.deviceSummary
+    val deviceDetailModel = derivedModels.deviceDetailModel
+    val myDevicesState = derivedModels.myDevicesState
+    val globalStatus = derivedModels.globalStatus
+    val myDevicesPrimary = derivedModels.myDevicesPrimary
+    val homeUi = derivedModels.homeUi
+    val speedAvailability = derivedModels.speedAvailability
+    val showRobotInfoEntry = derivedModels.showRobotInfoEntry
+    val bodyStatus = derivedModels.bodyStatus
+    val batterySoc = derivedModels.batterySocPercent
     val validationError = confirmState.failure != null ||
         confirmState.mode == ConfirmPageMode.VALIDATION_ERROR
-    val disconnectedInSession = confirmState.inSession && !uiState.isConnected
-    val speedAvailability = SpeedUiAvailability(
-        connected = uiState.isConnected,
-        disconnectedInSession = disconnectedInSession,
-        validationError = validationError
-    )
-    val homeSpeedLimitLabel = SettingsCenterPolicy.formatSpeed(SettingsCenterPolicy.SPEED_DEFAULT_TENTHS) +
-        "（${SettingsCenterPolicy.EFFECTIVE_UNSYNCED}）"
-    val myDevicesState = remember(
-        uiState.isConnected,
-        deviceSummary,
-        robotBinding,
-        bindings,
-        disconnectedInSession
-    ) {
-        MyDevicesPolicy.buildState(
-            connected = uiState.isConnected,
-            currentSummary = deviceSummary,
-            currentBinding = robotBinding,
-            bindings = bindings,
-            disconnectedInSession = disconnectedInSession
-        )
-    }
-    val globalStatus = remember(
-        uiState,
-        stopFeedback,
-        skillState,
-        confirmState,
-        validationError,
-        batterySoc,
-        session.route
-    ) {
-        GlobalStatusPolicy.derive(
-            GlobalStatusInputFactory.from(
-                connected = uiState.isConnected,
-                inSession = confirmState.inSession,
-                uiState = uiState,
-                stopFeedback = stopFeedback,
-                skillState = skillState,
-                validationError = validationError,
-                batterySocPercent = batterySoc,
-                onControl = session.route == AppRoute.CONTROL
-            )
-        )
-    }
-    val myDevicesPrimary = MyDevicesPolicy.currentPrimary(
-        connected = uiState.isConnected,
-        validationError = validationError,
-        inSession = confirmState.inSession,
-        confirmedInCurrentConnection = confirmState.confirmedInCurrentConnection,
-        disconnectedInSession = disconnectedInSession
-    )
-
-    val homeUi = remember(
-        uiState.connectionStatus,
-        uiState.serverHost,
-        uiState.serverPort,
-        uiState.connectionError,
-        robotName,
-        firmwareVersion,
-        connectionMode,
-        homeSpeedLimitLabel,
-        effectiveHasGamepad,
-        batterySoc,
-        bodyStatus,
-        uiState.leaseState,
-        uiState.appBlocked,
-        appVersion,
-        terminal,
-        session.detailMode,
-        homeConfirmStatus,
-        confirmState.inSession,
-        myDevicesState.history
-    ) {
-        HomeUiModelFactory.derive(
-            HomeInput(
-                connectionStatus = uiState.connectionStatus,
-                serverHost = uiState.serverHost,
-                serverPort = uiState.serverPort,
-                connectionError = uiState.connectionError,
-                robotName = robotName,
-                firmwareVersion = firmwareVersion,
-                connectionMode = connectionMode,
-                speedLimitLabel = if (uiState.isConnected) homeSpeedLimitLabel else null,
-                batterySoc = batterySoc,
-                bodyStatus = bodyStatus,
-                leaseState = uiState.leaseState,
-                appBlocked = uiState.appBlocked,
-                appVersion = appVersion,
-                terminalType = terminal,
-                hasGamepad = effectiveHasGamepad,
-                detailMode = session.detailMode,
-                confirmStatus = homeConfirmStatus,
-                confirmInSession = confirmState.inSession,
-                historyDevices = myDevicesState.history
-            )
-        )
-    }
 
     val controlInferenceTerminated =
         com.gamepad.controller.domain.model.InferenceProcessPolicy.isTerminated(uiState.inference) &&
@@ -420,11 +272,7 @@ fun MainScreen(
                 confirmState = confirmState,
                 bodyStatus = bodyStatus,
                 appVersion = appVersion,
-                showRobotInfoEntry = SettingsCenterPolicy.hasRobotInfo(
-                    connected = uiState.isConnected,
-                    hasPublicAbout = aboutState.publicAbout != null,
-                    hasFullAbout = aboutState.fullAbout != null
-                ),
+                showRobotInfoEntry = showRobotInfoEntry,
                 speedAvailability = speedAvailability,
                 hapticsEnabled = hapticsEnabled,
                 developerUiState = developerUiState,
