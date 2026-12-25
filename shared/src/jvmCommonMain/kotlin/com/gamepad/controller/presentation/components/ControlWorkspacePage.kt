@@ -84,7 +84,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import com.gamepad.controller.data.model.DeviceProfile
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.ControlCameraView
 import com.gamepad.controller.domain.model.ControlConfirmKind
@@ -99,7 +98,6 @@ import com.gamepad.controller.domain.model.ControlWorkspacePolicy
 import com.gamepad.controller.domain.model.ControlWorkspaceUi
 import com.gamepad.controller.domain.model.EndControlState
 import com.gamepad.controller.domain.model.EndControlStep
-import com.gamepad.controller.domain.model.GlobalStatusInputFactory
 import com.gamepad.controller.domain.model.GlobalStatusPolicy
 import com.gamepad.controller.domain.model.GlobalStatusTone
 import com.gamepad.controller.domain.model.GlobalStatusUi
@@ -116,15 +114,15 @@ import com.gamepad.controller.domain.model.StopFeedbackUi
 import com.gamepad.controller.domain.model.StopFeedbackUiFactory
 import com.gamepad.controller.domain.model.StopSafetyPolicy
 import com.gamepad.controller.domain.model.StopStepStatus
-import com.gamepad.controller.domain.model.UiIntent
-import com.gamepad.controller.presentation.RobotControlViewModel
+import com.gamepad.controller.presentation.RobotControlController
+import com.gamepad.controller.domain.model.ControlGlobalStatusFactory
+import com.gamepad.controller.domain.model.ControlLeaseAction
+import com.gamepad.controller.domain.model.ControlLeaseUiPolicy
+import com.gamepad.controller.domain.model.LeaseState
+import com.gamepad.controller.presentation.platform.LocalAppClock
 import com.gamepad.controller.presentation.components.rp.RpKeycap
 import com.gamepad.controller.presentation.components.rp.RpPrimaryButton
 import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
-import com.gamepad.controller.presentation.stage.ControlRobotStage
-import com.gamepad.controller.presentation.stage.RobotStage
-import com.gamepad.controller.presentation.stage.StageDrive
-import com.gamepad.controller.presentation.stage.toStageSceneState
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 import kotlin.math.min
@@ -138,78 +136,82 @@ import kotlin.math.min
  */
 @Composable
 fun ControlWorkspaceRoute(
-    viewModel: RobotControlViewModel,
+    controller: RobotControlController,
     home: HomeUiModel,
     metrics: RpLayoutMetrics,
-    stage: RobotStage,
     safetyNotice: SafetyNoticeState,
     onSafetyToggle: (Int) -> Unit,
     onSafetyConfirm: () -> Unit,
     onSafetyCancel: () -> Unit,
+    inSession: Boolean,
+    validationError: Boolean,
+    batteryPercent: Float?,
+    skillBusy: Boolean = false,
+    stageContent: @Composable (
+        wsUi: ControlWorkspaceUi,
+        driveX: Float,
+        driveY: Float,
+        driveYaw: Float,
+        modifier: Modifier
+    ) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-    val skillState by viewModel.skillState.collectAsState()
-    val confirmState by viewModel.confirmState.collectAsState()
-    val skillUiState by viewModel.skillUiState.collectAsState()
-    val pending by viewModel.controlWorkspacePending.collectAsState()
-    val dialog by viewModel.controlWorkspaceDialog.collectAsState()
-    val cameraView by viewModel.controlWorkspaceView.collectAsState()
-    val moving by viewModel.controlMoving.collectAsState()
-    val stopFeedback by viewModel.stopFeedback.collectAsState()
-    val endControl by viewModel.endControlState.collectAsState()
-    val connected = uiState.isConnected
+    val controlState by controller.state.collectAsState()
+    val confirmInSession = inSession
+    val pending by controller.controlWorkspacePending.collectAsState()
+    val dialog by controller.controlWorkspaceDialog.collectAsState()
+    val cameraView by controller.controlWorkspaceView.collectAsState()
+    val moving by controller.controlMoving.collectAsState()
+    val stopFeedback by controller.stopFeedback.collectAsState()
+    val endControl by controller.endControlState.collectAsState()
+    val abHoldFlow = controller.abComboHold
+    val sticks = controller.sticks
+    val connected = controlState.connected
 
     val input = ControlWorkspacePolicy.workspaceInput(
         connected = connected,
-        skillState = skillState,
-        inference = uiState.inference,
-        leaseState = uiState.leaseState,
+        skillState = controlState.skillState,
+        inference = controlState.inference,
+        leaseState = controlState.leaseState,
         stopFeedback = stopFeedback,
-        controlStopLatched = uiState.controlStopLatched,
-        appBlocked = uiState.appBlocked,
+        controlStopLatched = controlState.controlStopLatched,
+        appBlocked = controlState.appBlocked,
         safetyModalVisible = safetyNotice.visible,
-        inSession = confirmState.inSession,
+        inSession = confirmInSession,
         requestPendingLabel = pending?.label,
-        protectFailed = uiState.protectFailed,
-        protectionState = uiState.protectionState,
-        stateUnknown = uiState.stateUnknown,
-        staleSyncError = uiState.stateSyncError,
-        skillLocked = SkillExecutionPolicy.isLocked(skillState),
-        skillBusy = skillUiState.busy,
+        protectFailed = controlState.protectFailed,
+        protectionState = controlState.protectionState,
+        stateUnknown = controlState.stateUnknown,
+        staleSyncError = controlState.stateSyncError,
+        skillLocked = SkillExecutionPolicy.isLocked(controlState.skillState),
+        skillBusy = skillBusy,
         movingInput = moving,
         view = cameraView
     )
     val wsUi = remember(input) { ControlWorkspacePolicy.derive(input) }
-    val sceneState = remember(wsUi) { wsUi.toStageSceneState() }
     val stopUi = remember(stopFeedback, connected) {
         StopFeedbackUiFactory.derive(stopFeedback, connected)
     }
     val stopButtonLabel = StopSafetyPolicy.stopButtonLabel(connected, stopFeedback)
-    val validationError = confirmState.failure != null ||
-        confirmState.mode == ConfirmPageMode.VALIDATION_ERROR
     val globalStatus = remember(
-        uiState,
+        controlState,
         stopFeedback,
-        skillState,
-        confirmState,
+        confirmInSession,
         validationError,
-        home.batteryPercent
+        batteryPercent
     ) {
         GlobalStatusPolicy.derive(
-            GlobalStatusInputFactory.from(
-                connected = connected,
-                inSession = confirmState.inSession,
-                uiState = uiState,
+            ControlGlobalStatusFactory.from(
+                state = controlState,
                 stopFeedback = stopFeedback,
-                skillState = skillState,
+                inSession = confirmInSession,
                 validationError = validationError,
-                batterySocPercent = home.batteryPercent?.toFloat(),
+                batterySocPercent = batteryPercent,
                 onControl = true
             )
         )
     }
-    var dismissedProtection by remember(uiState.protectionState) { mutableStateOf(false) }
+    var dismissedProtection by remember(controlState.protectionState) { mutableStateOf(false) }
     val protectionVisible = wsUi.protection != null && !dismissedProtection
     val stateUnknownUi = if (wsUi.stateErrorVisible) {
         val terminated = wsUi.inferenceTerminated
@@ -246,14 +248,14 @@ fun ControlWorkspaceRoute(
 
     LaunchedEffect(wsUi.canDrive) {
         if (!wsUi.canDrive) {
-            viewModel.onJoystickTouchRelease()
-            viewModel.onTurnLeftTouch(false)
-            viewModel.onTurnRightTouch(false)
-            viewModel.onYawStickRelease()
+            controller.onJoystickTouchRelease()
+            controller.onTurnLeftTouch(false)
+            controller.onTurnRightTouch(false)
+            controller.onYawStickRelease()
         }
     }
     DisposableEffect(Unit) {
-        onDispose { viewModel.onControlWorkspaceLeft() }
+        onDispose { controller.onControlWorkspaceLeft() }
     }
 
     BoxWithConstraints(
@@ -274,25 +276,11 @@ fun ControlWorkspaceRoute(
         val joystickPad = (maxHeight.value * 0.18f).dp
         val alertMaxWidth = maxWidth * 0.6f
 
-        // ---- 3D 控制舞台（全屏背景） ----
-        ControlRobotStage(
-            stage = stage,
-            sceneState = sceneState,
-            metrics = metrics,
-            modifier = Modifier.fillMaxSize(),
-            drive = {
-                if (wsUi.canDrive) {
-                    val sticks = viewModel.sticks
-                    StageDrive(
-                        x = sticks.leftX,
-                        y = -sticks.leftY,
-                        yaw = sticks.rightTrigger - sticks.leftTrigger
-                    )
-                } else {
-                    StageDrive.ZERO
-                }
-            }
-        )
+        // ---- 3D 控制舞台（全屏背景；Android 原生/桌面占位由调用方注入） ----
+        val driveX = if (wsUi.canDrive) sticks.leftX else 0f
+        val driveY = if (wsUi.canDrive) -sticks.leftY else 0f
+        val driveYaw = if (wsUi.canDrive) sticks.rightTrigger - sticks.leftTrigger else 0f
+        stageContent(wsUi, driveX, driveY, driveYaw, Modifier.fillMaxSize())
         // 顶部/底部渐变压暗，保证深色 HUD 可读。
         Box(
             modifier = Modifier
@@ -320,14 +308,14 @@ fun ControlWorkspaceRoute(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 JoystickDisc(
-                    stickX = { viewModel.sticks.leftX },
-                    stickY = { viewModel.sticks.leftY },
-                    onMove = { x, y -> viewModel.onJoystickTouchMove(x, y) },
-                    onRelease = { viewModel.onJoystickTouchRelease() },
+                    stickX = { sticks.leftX },
+                    stickY = { sticks.leftY },
+                    onMove = { x, y -> controller.onJoystickTouchMove(x, y) },
+                    onRelease = { controller.onJoystickTouchRelease() },
                     modifier = Modifier.size(stickSize),
                     label = "control_move",
                     enabled = wsUi.canDrive,
-                    onBlockedInteraction = { viewModel.onControlJoystickBlocked() },
+                    onBlockedInteraction = { controller.onControlJoystickBlocked() },
                     darkTheme = true
                 )
             }
@@ -335,11 +323,11 @@ fun ControlWorkspaceRoute(
             // 右侧转向控件：平板/掌机统一为扁平方形触控区（连续转向量）
             SteerPad(
                 enabled = wsUi.canDrive,
-                onYaw = { viewModel.onYawStickTouch(it) },
-                onRelease = { viewModel.onYawStickRelease() },
-                leftTrigger = { viewModel.sticks.leftTrigger },
-                rightTrigger = { viewModel.sticks.rightTrigger },
-                onBlockedInteraction = { viewModel.onControlJoystickBlocked() },
+                onYaw = { controller.onYawStickTouch(it) },
+                onRelease = { controller.onYawStickRelease() },
+                leftTrigger = { sticks.leftTrigger },
+                rightTrigger = { sticks.rightTrigger },
+                onBlockedInteraction = { controller.onControlJoystickBlocked() },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = horizontalPad, bottom = joystickPad)
@@ -381,7 +369,7 @@ fun ControlWorkspaceRoute(
             ModeBar(
                 mode = wsUi.mode,
                 metrics = metrics,
-                onOptionClick = viewModel::onControlWorkspaceModeClick,
+                onOptionClick = controller::onControlWorkspaceModeClick,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = bottomPad)
@@ -391,6 +379,10 @@ fun ControlWorkspaceRoute(
             // 右上角状态示意与运动标签
             ViewStatus(
                 wsUi = wsUi,
+                leaseState = controlState.leaseState,
+                connected = connected,
+                onReleaseControl = controller::releaseControl,
+                onRequestControl = controller::requestControl,
                 metrics = metrics,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -432,14 +424,14 @@ fun ControlWorkspaceRoute(
             stopLabel = stopButtonLabel,
             stopUnreachable = (!connected || stopUi.unreachable) &&
                 stopUi.mode != StopFeedbackMode.CONFIRMED,
-            stopInProgress = stopUi.activePending || uiState.isEstopping,
-            abHoldFlow = viewModel.abComboHold,
+            stopInProgress = stopUi.activePending || controlState.isEstopping,
+            abHoldFlow = abHoldFlow,
             showComboProgress = metrics.hasGamepad,
             metrics = metrics,
             opHeight = opHeight,
-            onBackHome = viewModel::onControlWorkspaceReturnHome,
-            onStepClick = viewModel::onControlWorkspaceStateClick,
-            onStop = viewModel::onControlWorkspaceStopMotion,
+            onBackHome = controller::onControlWorkspaceReturnHome,
+            onStepClick = controller::onControlWorkspaceStateClick,
+            onStop = controller::onControlWorkspaceStopMotion,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -508,13 +500,13 @@ fun ControlWorkspaceRoute(
                 stoppedLocked = wsUi.input.stoppedLocked,
                 stopRequested = stopFeedback.stage != com.gamepad.controller.domain.model.StopStage.IDLE,
                 metrics = metrics,
-                onRetryStop = viewModel::onControlWorkspaceStopMotion,
-                onResync = viewModel::onControlWorkspaceResync,
-                onRestartInference = { viewModel.sendIntent(UiIntent.RestartInference) },
-                restartInferencePending = uiState.inferenceRestartState == InferenceRestartState.REQUESTED,
-                onUnlockStop = viewModel::onControlWorkspaceUnlockStop,
-                onEndControl = viewModel::onControlWorkspaceEndControl,
-                onExitAfterDisconnect = viewModel::onControlWorkspaceExitAfterDisconnect,
+                onRetryStop = controller::onControlWorkspaceStopMotion,
+                onResync = controller::onControlWorkspaceResync,
+                onRestartInference = { controller.restartInference() },
+                restartInferencePending = controlState.inferenceRestartState == InferenceRestartState.REQUESTED,
+                onUnlockStop = controller::onControlWorkspaceUnlockStop,
+                onEndControl = controller::onControlWorkspaceEndControl,
+                onExitAfterDisconnect = controller::onControlWorkspaceExitAfterDisconnect,
                 onDismissProtection = { dismissedProtection = true },
                 modifier = Modifier
                     .fillMaxSize()
@@ -527,8 +519,8 @@ fun ControlWorkspaceRoute(
         if (endControl.awaitingHoistConfirm && !safetyNotice.visible && dialog == null) {
             EndControlHoistOverlay(
                 metrics = metrics,
-                onConfirm = viewModel::onEndControlHoistConfirm,
-                onCancel = viewModel::onEndControlCancel,
+                onConfirm = controller::onEndControlHoistConfirm,
+                onCancel = controller::onEndControlCancel,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = opHeight)
@@ -541,8 +533,8 @@ fun ControlWorkspaceRoute(
             ControlConfirmOverlay(
                 request = request,
                 metrics = metrics,
-                onConfirm = viewModel::onControlWorkspaceDialogConfirm,
-                onCancel = viewModel::onControlWorkspaceDialogCancel,
+                onConfirm = controller::onControlWorkspaceDialogConfirm,
+                onCancel = controller::onControlWorkspaceDialogCancel,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = opHeight)
@@ -949,6 +941,7 @@ private fun StopMotionButton(
     val ringGapDp = 4f
     val ringColor = Color(0xFFFF453A)
     val abHold by abHoldFlow.collectAsState()
+    val appClock = LocalAppClock.current
     val progress = remember { Animatable(0f) }
     LaunchedEffect(showComboProgress, abHold.active, abHold.triggered, abHold.bothSinceMs) {
         if (!showComboProgress || !abHold.active) {
@@ -956,7 +949,7 @@ private fun StopMotionButton(
         } else if (abHold.triggered) {
             progress.snapTo(1f)
         } else {
-            val now = android.os.SystemClock.uptimeMillis()
+            val now = appClock.uptimeMs()
             val elapsed = (now - abHold.bothSinceMs).coerceAtLeast(0L)
             val holdMs = abHold.holdMs.coerceAtLeast(1L)
             val fraction = (elapsed.toFloat() / holdMs.toFloat()).coerceIn(0f, 1f)
@@ -1056,6 +1049,10 @@ private fun StopMotionButton(
 @Composable
 private fun ViewStatus(
     wsUi: ControlWorkspaceUi,
+    leaseState: LeaseState,
+    connected: Boolean,
+    onReleaseControl: () -> Unit,
+    onRequestControl: () -> Unit,
     metrics: RpLayoutMetrics,
     modifier: Modifier = Modifier
 ) {
@@ -1101,6 +1098,28 @@ private fun ViewStatus(
                     .clip(RoundedCornerShape(50))
                     .background(Color(0xDB2563EB))
                     .border(1.dp, Color(0x5C93C5FD), RoundedCornerShape(50))
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
+            )
+        }
+        if (connected) {
+            val leaseAction = ControlLeaseUiPolicy.action(leaseState, connected)
+            val leaseShape = RoundedCornerShape(50)
+            Text(
+                text = leaseAction.label,
+                color = if (leaseAction.enabled) RpColors.TextPrimary else RpColors.TextMuted,
+                fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(leaseShape)
+                    .background(Color(0xD914171D))
+                    .border(1.dp, RpColors.Edge.copy(alpha = 0.6f), leaseShape)
+                    .clickable(enabled = leaseAction.enabled) {
+                        when (leaseAction.action) {
+                            ControlLeaseAction.RELEASE -> onReleaseControl()
+                            ControlLeaseAction.REQUEST -> onRequestControl()
+                        }
+                    }
                     .padding(horizontal = 9.dp, vertical = 3.dp)
             )
         }
@@ -1362,14 +1381,14 @@ private fun HorizontalYawStick(
                 detectDragGestures(
                     onDragStart = { offset ->
                         val raw = ((offset.x - cx) / halfSpan).coerceIn(-1f, 1f)
-                        val (shaped, _) = StickMath.shape(raw, 0f, DeviceProfile.DEFAULT_DEADZONE)
+                        val (shaped, _) = StickMath.shape(raw, 0f, StickMath.DEFAULT_DEADZONE)
                         dragX = shaped
                         onYaw(dragX)
                     },
                     onDrag = { change, _ ->
                         change.consume()
                         val raw = ((change.position.x - cx) / halfSpan).coerceIn(-1f, 1f)
-                        val (shaped, _) = StickMath.shape(raw, 0f, DeviceProfile.DEFAULT_DEADZONE)
+                        val (shaped, _) = StickMath.shape(raw, 0f, StickMath.DEFAULT_DEADZONE)
                         dragX = shaped
                         onYaw(dragX)
                     },

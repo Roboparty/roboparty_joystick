@@ -71,12 +71,13 @@ class HapticsController(
         terminal: TerminalType
     ): HapticsTriggerOutcome {
         val outcome = engine.trigger(event, enabled, terminal)
+        val suppressed = outcome.suppressedReason
         Log.i(
             TAG,
             "event=${event.wire} terminal=${terminal.name.lowercase()} enabled=${if (enabled) 1 else 0} " +
                 "accepted=${if (outcome.accepted) 1 else 0} " +
                 "result=${when {
-                    outcome.suppressedReason != null -> "suppressed_${outcome.suppressedReason.name.lowercase()}"
+                    suppressed != null -> "suppressed_${suppressed.name.lowercase()}"
                     outcome.vibrateSucceeded == true -> "vibrated"
                     else -> "vibrate_failed_degraded"
                 }} pattern=${event.timingsMs.joinToString(",")}"

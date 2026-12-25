@@ -7,6 +7,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import com.gamepad.controller.domain.model.RawInput
+import com.gamepad.controller.data.model.enums.GamepadButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -39,9 +49,11 @@ import com.gamepad.controller.data.settings.SafetyAcknowledgementStore
 import com.gamepad.controller.data.settings.SettingsStore
 import com.gamepad.controller.data.virtual.VirtualRobotDebugState
 import com.gamepad.controller.data.virtual.VirtualRobotManager
+import com.gamepad.controller.data.service.VirtualControlChannel
 import com.gamepad.controller.data.virtual.VirtualRobotProfile
 import com.gamepad.controller.data.virtual.VirtualTargets
 import com.gamepad.controller.domain.model.DeviceDiscoveryReducer
+import com.gamepad.controller.domain.model.AppRoute
 import com.gamepad.controller.domain.model.DeveloperModeController
 import com.gamepad.controller.domain.model.DiscoveryEffect
 import com.gamepad.controller.domain.model.DiscoveryEvent
@@ -58,7 +70,7 @@ import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayout
 import com.gamepad.controller.presentation.components.AppShell
 import com.gamepad.controller.presentation.components.AppShellState
-import com.gamepad.controller.presentation.components.ControlWorkspaceShell
+import com.gamepad.controller.presentation.components.ControlWorkspaceRoute
 import com.gamepad.controller.presentation.components.DeviceDiscoveryPage
 import com.gamepad.controller.presentation.components.PairingFlowPage
 import com.gamepad.controller.presentation.components.RobotStagePlaceholder
@@ -162,6 +174,7 @@ class DesktopWindowSession(
     val developerStore = DeveloperModeStore(storage)
     val developerController = DeveloperModeController(developerStore, clock)
     val virtualRobots = VirtualRobotManager(storage, clock)
+    val virtualChannel = VirtualControlChannel(virtualRobots)
     val bindingStore = RobotBindingStore(
         KeyValueRobotBindingStorage(storage.open(RobotBindingStore.PREFS_NAME))
     )
@@ -487,11 +500,41 @@ private fun DesktopWindow(
         }
     }
 
+    val keyFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(controller.sessionState.route) {
+        runCatching { keyFocusRequester.requestFocus() }
+    }
+    val controlKeyModifier = Modifier
+        .focusRequester(keyFocusRequester)
+        .focusable()
+        .onPreviewKeyEvent { event ->
+            if (controller.sessionState.route != AppRoute.CONTROL) return@onPreviewKeyEvent false
+            val button = when (event.key) {
+                Key.A -> GamepadButton.A
+                Key.B -> GamepadButton.B
+                else -> return@onPreviewKeyEvent false
+            }
+            val down = when (event.type) {
+                KeyEventType.KeyDown -> true
+                KeyEventType.KeyUp -> false
+                else -> return@onPreviewKeyEvent false
+            }
+            controller.controlController.handleRawInput(
+                RawInput(
+                    deviceId = DESKTOP_KEYBOARD_DEVICE_ID,
+                    button = button,
+                    isActionDown = down,
+                    eventTime = session.clock.uptimeMs()
+                )
+            )
+            true
+        }
     CompositionLocalProvider(
         LocalDensity provides Density(viewportScale, LocalDensity.current.fontScale),
         LocalAppClock provides session.clock,
         LocalRobotFrontPainter provides null
     ) {
+        Box(modifier = Modifier.fillMaxSize().then(controlKeyModifier)) {
         AppShell(
             terminal = profile.terminal,
             metrics = metrics,
@@ -519,7 +562,7 @@ private fun DesktopWindow(
                 toastMessage = controller.toastMessage,
                 toastWarning = controller.toastWarning,
                 navWidthDp = profile.configWidthDp * metrics.navWidthFraction,
-                controlHandlesSafety = false
+                controlHandlesSafety = true
             ),
             actions = controller,
             stageContent = { detailMode, stageMetrics, _, _, _, _, modifier ->
@@ -533,15 +576,23 @@ private fun DesktopWindow(
                 DesktopDiscoveryContent(controller = controller, metrics = metrics)
             },
             controlContent = {
-                ControlWorkspaceShell(
-                    device = controller.deviceSummary,
+                ControlWorkspaceRoute(
+                    controller = controller.controlController,
+                    home = controller.homeUi,
                     metrics = metrics,
-                    onBackHome = controller::routeBackHome,
-                    background = {
+                    safetyNotice = controller.safetyNotice,
+                    onSafetyToggle = controller::onSafetyToggle,
+                    onSafetyConfirm = controller::onSafetyConfirm,
+                    onSafetyCancel = controller::onSafetyCancel,
+                    inSession = controller.confirmState.inSession,
+                    validationError = controller.confirmState.failure != null ||
+                        controller.confirmState.mode == com.gamepad.controller.domain.model.ConfirmPageMode.VALIDATION_ERROR,
+                    batteryPercent = null,
+                    stageContent = { _, _, _, _, stageModifier ->
                         RobotStagePlaceholder(
                             detailMode = false,
                             metrics = metrics,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = stageModifier
                         )
                     },
                     modifier = Modifier.fillMaxSize()
@@ -564,5 +615,8 @@ private fun DesktopWindow(
             },
             modifier = Modifier.fillMaxSize()
         )
+        }
     }
 }
+
+private const val DESKTOP_KEYBOARD_DEVICE_ID = 90001

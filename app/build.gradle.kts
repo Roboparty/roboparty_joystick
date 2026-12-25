@@ -7,7 +7,6 @@ plugins {
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.compose.multiplatform)
     alias(libs.plugins.kotlin.serialization)
-    alias(libs.plugins.protobuf)
 }
 
 val localProperties = Properties().apply {
@@ -112,22 +111,9 @@ kotlin {
     }
 }
 
-protobuf {
-    protoc {
-        // Keep in sync with `protobuf-runtime` in gradle/libs.versions.toml.
-        artifact = "com.google.protobuf:protoc:3.25.5"
-    }
-    generateProtoTasks {
-        all().forEach { task ->
-            task.builtins {
-                create("java") { option("lite") }
-            }
-        }
-    }
-}
-
 dependencies {
     implementation(project(":shared"))
+    implementation(project(":protocol"))
 
     // --- AndroidX Core ---
     implementation(libs.core.ktx)
@@ -160,8 +146,6 @@ dependencies {
     // --- WSS/JSON app gateway ---
     implementation(libs.okhttp)
 
-    // --- Protocol Buffers (rp_server /ws binary frames) ---
-    implementation(libs.protobuf.javalite)
 
     // --- Testing ---
     testImplementation(libs.junit)

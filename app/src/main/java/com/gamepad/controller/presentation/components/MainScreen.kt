@@ -69,7 +69,10 @@ import com.gamepad.controller.presentation.loadtest.LoadTestScreen
 import com.gamepad.controller.presentation.platform.LocalAppClock
 import com.gamepad.controller.presentation.platform.LocalRobotFrontPainter
 import com.gamepad.controller.presentation.stage.HomeRobotStage
+import com.gamepad.controller.presentation.stage.ControlRobotStage
 import com.gamepad.controller.presentation.stage.NativeRobotStage
+import com.gamepad.controller.presentation.stage.StageDrive
+import com.gamepad.controller.presentation.stage.toStageSceneState
 import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayout
@@ -106,6 +109,7 @@ fun MainScreen(
     val debugBatterySoc by viewModel.debugBatterySoc.collectAsState()
     val developerUiState by viewModel.developerUiStateFlow.collectAsState()
     val pairingPage by viewModel.pairingPage.collectAsState()
+    val skillUiState by viewModel.skillUiState.collectAsState()
 
     // 隐藏负载测试页：默认不展示，广播 loadtest start 后才覆盖正常壳层。
     if (loadTestState.visible) {
@@ -450,14 +454,28 @@ fun MainScreen(
             },
             controlContent = {
                 ControlWorkspaceRoute(
-                    viewModel = viewModel,
+                    controller = viewModel.controlController,
                     home = homeUi,
                     metrics = metrics,
-                    stage = robotStage,
                     safetyNotice = safetyNotice,
                     onSafetyToggle = viewModel::onSafetyToggle,
                     onSafetyConfirm = viewModel::onSafetyConfirm,
                     onSafetyCancel = viewModel::onSafetyCancel,
+                    inSession = confirmState.inSession,
+                    validationError = validationError,
+                    batteryPercent = batterySoc,
+                    skillBusy = skillUiState.busy,
+                    stageContent = { wsUi, driveX, driveY, driveYaw, stageModifier ->
+                        ControlRobotStage(
+                            stage = robotStage,
+                            sceneState = remember(wsUi) { wsUi.toStageSceneState() },
+                            metrics = metrics,
+                            modifier = stageModifier,
+                            drive = {
+                                StageDrive(x = driveX, y = driveY, yaw = driveYaw)
+                            }
+                        )
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             },

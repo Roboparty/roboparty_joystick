@@ -24,6 +24,9 @@ kotlin {
         // Android 与桌面都是 JVM：仅用于 JVM/Android 共用的网络/加密实现，不进入 commonMain。
         val jvmCommonMain by creating {
             dependsOn(commonMain)
+            dependencies {
+                api(project(":protocol"))
+            }
         }
         val androidMain by getting {
             dependsOn(jvmCommonMain)

@@ -14,6 +14,8 @@ import kotlin.math.hypot
  */
 object StickMath {
 
+    const val DEFAULT_DEADZONE = 0.05f
+
     private const val MIN_MAGNITUDE = 1e-4f
 
     /**

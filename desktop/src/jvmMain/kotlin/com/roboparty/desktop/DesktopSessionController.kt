@@ -70,6 +70,12 @@ import com.gamepad.controller.domain.model.SettingsGroup
 import com.gamepad.controller.domain.model.SpeedSyncState
 import com.gamepad.controller.domain.model.SpeedUiAvailability
 import com.gamepad.controller.domain.model.TerminalType
+import com.gamepad.controller.domain.model.ControlGlobalStatusFactory
+import com.gamepad.controller.domain.model.ControlWorkspacePolicy
+import com.gamepad.controller.domain.model.RobotBodyStateMapper
+import com.gamepad.controller.domain.model.RobotControlState
+import com.gamepad.controller.domain.model.StopFeedbackState
+import com.gamepad.controller.presentation.RobotControlController
 import com.gamepad.controller.domain.model.TrustedDevicesState
 import com.gamepad.controller.domain.model.VirtualRobotPresentation
 import com.gamepad.controller.presentation.components.AppShellActions
@@ -131,6 +137,31 @@ class DesktopSessionController(
         private set
     var toastWarning by mutableStateOf(false)
         private set
+    var controlState by mutableStateOf(RobotControlState())
+        private set
+    var stopFeedbackState by mutableStateOf(StopFeedbackState())
+        private set
+
+    val controlController: RobotControlController by lazy {
+        RobotControlController(
+            channel = session.virtualChannel,
+            scope = scope,
+            clock = session.clock,
+            confirmState = { confirmState },
+            updateConfirmState = { confirmState = it },
+            onOpenRoute = { route -> navigateRoute(route) },
+            isControlRoute = { sessionState.route == AppRoute.CONTROL },
+            safetyModalVisible = { safetyNotice.visible },
+            inSession = { confirmState.inSession },
+            skillBusy = { false },
+            onToast = { message, warn -> showToast(message, warn) },
+            onHaptic = { },
+            onStateChanged = { state ->
+                controlState = state
+                connectionStatus = state.connectionStatus
+            }
+        )
+    }
 
     private var toastJob: Job? = null
     private var discoveryScanJob: Job? = null
@@ -163,11 +194,14 @@ class DesktopSessionController(
         scope.launch {
             pairingPageController.page.collect { pairingPage = it }
         }
+        scope.launch {
+            controlController.stopFeedback.collect { stopFeedbackState = it }
+        }
     }
 
     // ==================== 派生状态 ====================
 
-    val connected: Boolean get() = connectionStatus == ConnectionStatus.CONNECTED
+    val connected: Boolean get() = session.virtualChannel.isConnected.value
 
     private fun visibleBindings(): List<RobotBindingStore.Binding> {
         val revision = bindingRevision
@@ -216,31 +250,7 @@ class DesktopSessionController(
                     description = "尚未收到机器人本体状态"
                 )
             }
-            val profile = connectedProfile()
-            val raw = profile?.let { debugStates[it.id]?.bodyState }?.lowercase().orEmpty()
-            val state = when (raw) {
-                "enabled" -> RobotBodyState.ENABLED
-                "enabled_resetting" -> RobotBodyState.RESETTING
-                "reset" -> RobotBodyState.RESET
-                "inference" -> RobotBodyState.INFERENCE
-                "stale" -> RobotBodyState.STALE
-                "unknown", "-" -> RobotBodyState.DISABLED
-                else -> RobotBodyState.DISABLED
-            }
-            val label = when (state) {
-                RobotBodyState.DISABLED -> "失能"
-                RobotBodyState.ENABLED -> "已使能"
-                RobotBodyState.RESETTING -> "复位中"
-                RobotBodyState.RESET -> "已复位（待开始推理）"
-                RobotBodyState.INFERENCE -> "推理中"
-                RobotBodyState.STALE -> "状态过期"
-                RobotBodyState.UNKNOWN -> "状态未知"
-            }
-            return RobotBodyStatusUi(
-                state = state,
-                label = label,
-                description = if (state == RobotBodyState.DISABLED) "机器人已失能，电机未使能" else label
-            )
+            return RobotBodyStateMapper.map(session.virtualChannel.skillState.value)
         }
 
     val deviceSummary: DeviceSummary
@@ -342,8 +352,8 @@ class DesktopSessionController(
                     speedLimitLabel = if (connected) hostPortLabel else null,
                     batterySoc = null,
                     bodyStatus = bodyStatus,
-                    leaseState = if (connected) LeaseState.HELD else LeaseState.IDLE,
-                    appBlocked = false,
+                    leaseState = if (connected) controlState.leaseState else LeaseState.IDLE,
+                    appBlocked = if (connected) controlState.appBlocked else false,
                     appVersion = session.appInfo.versionName,
                     terminalType = profile.terminal,
                     hasGamepad = profile.hasGamepad,
@@ -356,14 +366,26 @@ class DesktopSessionController(
         }
 
     val globalStatus: GlobalStatusUi
-        get() = GlobalStatusPolicy.derive(
-            GlobalStatusInput(
-                connected = connected,
-                validationError = confirmState.failure != null ||
-                    confirmState.mode == ConfirmPageMode.VALIDATION_ERROR,
-                onControl = sessionState.route == AppRoute.CONTROL
+        get() {
+            val validationError = confirmState.failure != null ||
+                confirmState.mode == ConfirmPageMode.VALIDATION_ERROR
+            val baseState = controlState
+            val state = if (connected) {
+                baseState.copy(connectionStatus = ConnectionStatus.CONNECTED)
+            } else {
+                baseState.copy(connectionStatus = ConnectionStatus.DISCONNECTED)
+            }
+            return GlobalStatusPolicy.derive(
+                ControlGlobalStatusFactory.from(
+                    state = state,
+                    stopFeedback = stopFeedbackState,
+                    inSession = confirmState.inSession,
+                    validationError = validationError,
+                    batterySocPercent = null,
+                    onControl = sessionState.route == AppRoute.CONTROL
+                )
             )
-        )
+        }
 
     val developerUiState get() = VirtualRobotPresentation.developerState(
         developerModeEnabled = developerEnabled,
@@ -492,14 +514,16 @@ class DesktopSessionController(
         dispatchSession(AppSessionEvent.Back, home)
     }
 
-    private fun routeHome() {
+    private fun navigateRoute(route: AppRoute) {
         sessionState = AppSessionReducer.reduce(
             sessionState,
-            AppSessionEvent.OpenRoute(AppRoute.HOME),
+            AppSessionEvent.OpenRoute(route),
             homeUi,
             guideTwoColumns = profile.terminal == TerminalType.TABLET
         )
     }
+
+    private fun routeHome() = navigateRoute(AppRoute.HOME)
 
     fun routeBackHome() = routeHome()
 
@@ -656,12 +680,25 @@ class DesktopSessionController(
 
     // ==================== 虚拟连接/配对 ====================
 
+    private fun syncControlState() {
+        controlState = controlController.state.value
+        stopFeedbackState = controlController.stopFeedback.value
+        connectionStatus = if (session.virtualChannel.isConnected.value) {
+            ConnectionStatus.CONNECTED
+        } else {
+            controlController.state.value.connectionStatus
+        }
+    }
+
     private fun markConnected(host: String, bodyState: String = "DISABLED") {
-        val id = VirtualTargets.idFromHost(host)
-        if (id != null) {
-            session.virtualRobots.updateDebug(id) {
-                it.copy(connected = true, bodyState = bodyState, lease = "HELD")
-            }
+        if (!VirtualTargets.isVirtualHost(host)) {
+            connectionStatus = ConnectionStatus.FAILED
+            showToast("桌面预览仅支持虚拟机器人连接", true)
+            return
+        }
+        controlController.resetForNewConnection()
+        kotlinx.coroutines.runBlocking {
+            session.virtualChannel.connect(host, VirtualTargets.DEFAULT_PORT)
         }
         connectedHost = host
         connectionStatus = ConnectionStatus.CONNECTED
@@ -675,17 +712,18 @@ class DesktopSessionController(
         )
         safetyNotice = SafetyNoticeState()
         bindingRevision += 1
+        syncControlState()
     }
 
     private fun clearConnectionInternal() {
         val host = connectedHost ?: return
-        VirtualTargets.idFromHost(host)?.let { id ->
-            session.virtualRobots.updateDebug(id) { it.copy(connected = false, lease = "IDLE") }
-        }
+        controlController.onManualDisconnect()
+        session.virtualChannel.disconnect()
         connectedHost = null
         connectionStatus = ConnectionStatus.DISCONNECTED
         confirmState = ConfirmFlowReducer.reduce(confirmState, ConfirmFlowEvent.ConnectionBoundary)
         safetyNotice = SafetyNoticeState()
+        syncControlState()
     }
 
     private fun disconnectCurrent() {
@@ -1098,7 +1136,7 @@ class DesktopSessionController(
             MyDevicesDialogAction.PROMPT_EXIT_CONTROL -> {
                 myDevicesDialog = MyDevicesPolicy.exitControlConfirmDialog()
             }
-            MyDevicesDialogAction.CONFIRM_EXIT_CONTROL -> routeHome()
+            MyDevicesDialogAction.CONFIRM_EXIT_CONTROL -> controlController.onControlWorkspaceExitAfterDisconnect()
         }
     }
 
@@ -1269,7 +1307,12 @@ class DesktopSessionController(
 
     override val settingsInputEvents: SharedFlow<RawInput>? get() = null
 
-    override fun onEstop() = Unit
+    override fun onEstop() {
+        controlController.triggerEstop()
+    }
+
+    fun releaseControl() = controlController.releaseControl()
+    fun requestControl() = controlController.requestControl()
 
     companion object {
         private const val VIRTUAL_APP_KEY_ID = "virtual-app-key"

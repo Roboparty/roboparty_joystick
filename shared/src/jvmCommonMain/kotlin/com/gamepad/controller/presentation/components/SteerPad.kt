@@ -3,13 +3,13 @@
 
 package com.gamepad.controller.presentation.components
 
-import android.graphics.Paint as AndroidPaint
-import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
@@ -19,10 +19,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.pointer.pointerInput
-import com.gamepad.controller.data.model.DeviceProfile
 import com.gamepad.controller.domain.model.StickMath
 
 /**
@@ -45,12 +46,7 @@ fun SteerPad(
     val arrowIdle = Color(0xFF7A889E)
     val arrowActive = Color(0xFF60A5FA)
     val brandActive = Color(0xFF3567F6)
-    val keycapPaint = remember {
-        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-            textAlign = AndroidPaint.Align.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-        }
-    }
+    val textMeasurer = rememberTextMeasurer()
 
     Canvas(
         modifier = modifier
@@ -64,7 +60,7 @@ fun SteerPad(
                 val travel = size.width * (88f / 320f)
                 fun emit(x: Float) {
                     val raw = ((x - cx) / travel).coerceIn(-1f, 1f)
-                    val (shaped, _) = StickMath.shape(raw, 0f, DeviceProfile.DEFAULT_DEADZONE)
+                    val (shaped, _) = StickMath.shape(raw, 0f, StickMath.DEFAULT_DEADZONE)
                     onYaw(shaped)
                 }
                 detectDragGestures(
@@ -252,8 +248,7 @@ fun SteerPad(
         )
 
         // 左右箭头正下方的 LT/RT 键帽（绘制在旋钮之上，满偏也不遮挡指示）。
-        val nativeCanvas = drawContext.canvas.nativeCanvas
-        fun drawTriggerKeycap(label: String, centerDesignX: Float, value: Float) {
+        fun DrawScope.drawTriggerKeycap(label: String, centerDesignX: Float, value: Float) {
             val kw = 48f * sx
             val kh = 24f * sy
             val kx = centerDesignX * sx - kw / 2f
@@ -277,11 +272,22 @@ fun SteerPad(
                 cornerRadius = corner,
                 style = Stroke(width = 1.2f * unit)
             )
-            keycapPaint.textSize = 14f * unit
-            keycapPaint.color = if (pressed) android.graphics.Color.WHITE else 0xFF7A889E.toInt()
-            val fm = keycapPaint.fontMetrics
-            val baseline = ky + kh / 2f - (fm.ascent + fm.descent) / 2f
-            nativeCanvas.drawText(label, centerDesignX * sx, baseline, keycapPaint)
+            val textColor = if (pressed) Color.White else Color(0xFF7A889E)
+            val layout = textMeasurer.measure(
+                text = label,
+                style = TextStyle(
+                    color = textColor,
+                    fontSize = (14f * unit / density).sp,
+                    fontWeight = FontWeight.Bold
+                )
+            )
+            drawText(
+                textLayoutResult = layout,
+                topLeft = Offset(
+                    centerDesignX * sx - layout.size.width / 2f,
+                    ky + kh / 2f - layout.size.height / 2f
+                )
+            )
             if (pressed) {
                 val bw = kw
                 val bh = 3f * unit

@@ -262,7 +262,7 @@ class VirtualControlChannel(
             .setTimestampMs(now)
             .setState(state)
             .setActivePolicy(policy)
-            .addAllAvailablePolicies(listOf("default"))
+            .addAllAvailablePolicies(listOf("default", "amp", "soft"))
             .setStale(false)
             .setMissing(false)
             .build()
