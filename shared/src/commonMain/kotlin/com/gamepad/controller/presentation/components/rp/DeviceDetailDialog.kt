@@ -44,6 +44,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.gamepad.controller.domain.model.DeviceDetailModel
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 
 /** 设备详情模态：只展示真实的 App/机器人/绑定信息，缺失字段不伪造。 */
 @Composable
@@ -53,6 +54,7 @@ fun DeviceDetailDialog(
     onClose: () -> Unit,
     focusedAction: RpDialogAction? = null
 ) {
+    UiTestAction(id = "device_detail.close", text = "关闭", onAction = onClose)
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false)

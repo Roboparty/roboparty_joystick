@@ -876,6 +876,13 @@ private fun TrustDevicesSection(
         HistoryEmptyRow(metrics = metrics)
         return
     }
+    UiTestAction(
+        id = "mydevices.trust.summary",
+        enabled = true,
+        text = "loaded=${if (state.loaded) 1 else 0} items=${state.items.size} " +
+            "active=${state.items.count { !it.revoked }}",
+        kind = "status"
+    )
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.05f).dp)
     Column(
         modifier = Modifier

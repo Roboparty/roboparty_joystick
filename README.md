@@ -89,18 +89,49 @@ Use the Obtainium badge above or open the latest GitHub Release. Tagged CI build
 - **Legacy entries hidden**: old floating ball/diagnostic card, input debug overlay and old settings subpages (network, auth, screen, voice, volume, OTA, etc.) no longer take UI space; BMS/IMU/motor/input diagnostics, OTA, voice config, volume, screen, network and auth/binding capabilities remain available through adb broadcast commands (see “Hidden legacy broadcast commands” below)
 - **Hidden load test**: `loadtest` broadcast commands open the hidden stress page, HUD, quality/fps overrides and simulated loads
 
+## Desktop Preview (Linux verified; Windows/macOS reserved)
+
+The repository is a **single KMP build**: `:shared` carries the shared Compose UI, state machines, ViewModel orchestration, virtual robot, command core and platform interfaces (`commonMain` + `jvmCommonMain`), `:protocol` carries the shared protobuf generated sources, `:app` is the Android application plus real platform adapters, and `:desktop` is the desktop preview host. Hilt/KSP were removed; both Android and desktop use plain constructor injection with explicit composition roots (`AppGraph` on Android, manual assembly on desktop).
+
+- **Run / hot reload**: `desktop/scripts/run-desktop.sh` finds or accepts JDK 21, builds the desktop native 3D library and starts `:desktop:hotRunJvm --autoReload` (Compose Hot Reload 1.3.0). Use `desktop/scripts/run-desktop.sh --help`, `desktop/scripts/build-native.sh --help`.
+- **Two independent windows**: `掌机` (808.4×454.7dp viewport, config 808×383dp, built-in gamepad shape) and `平板` (1280×800dp, config 1280×746dp, gamepad shape only when an external gamepad is connected). Window content equals the device viewport dp; there is no desktop-only top bar or page-switch strip. Each window has its own profile under the platform user data directory (`$XDG_DATA_HOME`/`~/.local/share/roboparty-joystick/profiles/{handheld,tablet}` on Linux, `%LOCALAPPDATA%` on Windows, `Application Support` on macOS), independent virtual robots, bindings, settings and route. The first launch is clean; developer mode is unlocked by tapping the app version 10 times on the About tab.
+- **Same flows**: discovery, color/6-digit pairing (with an independent lamp window driven by `ColorFlashSchedule`), confirm, safety notice, full control workspace (four states, joystick/steer, stop four-stage, A+B hold 1s, control lease, end control), settings 4 groups, developer/virtual robots, My Devices/trust list, guide and about/details run on the shared UI and business logic. The virtual robot simulator exposes deterministic debug state injection via the shared command core.
+- **Loopback HTTP + CLI control**: the desktop host listens on **127.0.0.1 only**, writes a `control-port` file under the user data directory and accepts the same command syntax/exit codes 0–6 as the Android adb broadcast core. Use `desktop/scripts/ctl --help`:
+
+```bash
+desktop/scripts/ctl windows
+desktop/scripts/ctl --window handheld status
+desktop/scripts/ctl --window tablet ui route settings --tab about
+desktop/scripts/ctl --window handheld dev on
+desktop/scripts/ctl --window handheld virtual add 客厅
+desktop/scripts/ctl --window handheld ui nodes
+desktop/scripts/ctl --window handheld ui click home.nav.settings
+```
+
+  HTTP: `GET /windows`, `GET /health`, `POST /command?window=<handheld|tablet>` (body is command text; response `ok ...` / `err code=N ...` with `X-Command-Code`). Commands execute on the target window's UI/main dispatch thread. Unsupported desktop commands return an explicit error (e.g. real Wi-Fi, volume, OTA, Android load test). `ROBOPARTY_DESKTOP_CONTROL_PORT=off` disables the loopback server; `--control-port` / `--control-port-file` or environment variables configure the port.
+- **Keyboard / gamepad / haptics**: keyboard input enters the same `GamepadInputService`/`RawInput`/`InputMerger`/`AbComboArbiter` chain (focus loss releases all inputs and requires recentering; text fields do not steal keys while focused):
+  - D-pad/arrows: `Up/Down/Left/Right`; left stick: `W/A/S/D`; right stick: `I/J/K/L`
+  - A/B/X/Y: `Z/X/C/V`; LB/RB: `Q/E`; LT/RT: `R/F`; START/SELECT: `Enter/Backspace`
+  - A+B hold 1s stop: hold `Z` + `X` for 1 second
+  - External gamepads use the cross-platform Jamepad/SDL2 adapter with hot-plug; haptics follows the shared `HapticsEngine` policy and maps vibration to left/right rumble, or silently degrades when no motor is available. Desktop input diagnostics: `input desktop keys|status|key|focus|fake-gamepad` (loopback control only).
+- **3D stage**: the desktop reuses the same `app/src/main/cpp/renderer.cpp` (`RP_DESKTOP` offscreen EGL pbuffer/GLES3 + `glReadPixels` RGBA readback), with one renderer per window; Linux verification uses Mesa/llvmpipe and software Skiko. Home, control, discovery, confirm and pairing pages use the real stage; `home.stage.*` semantic actions and desktop-only `stage status` support coordinate-free checks.
+- **Windows/macOS (reserved, not verified in this release)**: platform abstractions, native library name resolution, ANGLE preload hooks (`ROBOPARTY_ANGLE_LIB_DIR` / `ROBOPARTY_ANGLE_SDK`) and `desktop/scripts/build-native.sh` placeholders are present, but Windows/macOS were not actually built or run. Real external gamepad buttons/hot-plug/rumble, real Wi-Fi pairing, real robot WSS connection and real motion remain unverified on desktop.
+- Full details and platform capability boundaries: [`desktop/README.md`](desktop/README.md). Android and desktop share the same debug `ui route/nodes/click/input` semantic command set; desktop screenshots/automation must target a single window (no full-screen capture).
+
 ## Tech Stack
 
 | Category | Technology |
 |----------|------------|
-| Language | Kotlin |
-| UI framework | Jetpack Compose |
-| Architecture | MVI (Model-View-Intent) |
-| Dependency injection | Hilt |
-| Serialization | kotlinx.serialization |
+| Language | Kotlin 2.2.21 |
+| UI framework | Compose Multiplatform 1.10.3 (Android + Desktop) |
+| Architecture | KMP shared module (`:shared`) + MVI orchestration |
+| Dependency injection | Explicit composition root (no Hilt/KSP/DI framework) |
+| Serialization | kotlinx.serialization + protobuf-javalite (`:protocol`) |
 | Coroutines | Kotlin Coroutines + Flow |
+| Desktop runtime | JVM 21 + Compose Hot Reload 1.3.0 |
+| Build | Gradle 8.13, AGP 8.11.1 |
 | Min API | 28 (Android 9.0) |
-| Target API | 34 (Android 14) |
+| Target API | 35 (Android 15, compileSdk 35) |
 
 <!--
 ## Project Structure
@@ -473,33 +504,42 @@ Server → Client: { type: "auth_result", ok: true, token: "xxx" }
 
 ### Requirements
 
-- Android Studio Hedgehog or later
-- JDK 17 or later (JDK 21 works; offline builds read `JAVA_HOME`)
-- Android SDK 34
+- Android Studio Hedgehog or later (Android targets)
+- JDK 21 (required by the desktop/KMP build; Android compiles to Java 17 bytecode compatibility)
+- Android SDK platform 35 and build-tools 35.0.0 (compileSdk 35)
 - Android NDK `26.1.10909125` and CMake `3.22.1` (builds the native GLES 3.2
   `librpstage.so` renderer; C++17)
+- Desktop (Linux verified): system Mesa `libEGL.so.1` / `libGLESv2.so.2` and `g++`;
+  Windows/macOS are reserved placeholders (ANGLE load/build hooks, not verified)
 - `arm64-v8a` device/ABI (the app packages `lib/arm64-v8a/librpstage.so` and
   the native mesh/gait assets)
 
-### Build
+### Build, test and desktop run
 
 ```bash
-export JAVA_HOME=/path/to/jdk
+export JAVA_HOME=/path/to/jdk21
 export PATH="$JAVA_HOME/bin:$PATH"
+
+# full unit tests + Android debug/perf builds (single KMP build)
+./gradlew --offline :shared:jvmTest :desktop:jvmTest :app:testDebugUnitTest \
+  :app:assembleDebug :app:assemblePerf
+
+# Android only
 ./gradlew --offline assembleDebug
+./gradlew --offline installDebug
+
+# Desktop native library + desktop tests/build
+./gradlew --offline :desktop:buildDesktopNative :desktop:jvmTest
+desktop/scripts/run-desktop.sh --help
+desktop/scripts/run-desktop.sh   # hot reload preview; add --offline via Gradle args if needed
 ```
 
 `assembleDebug` is needed for adb broadcast commands; `assemblePerf` builds the
 non-debuggable same-package perf variant. Both build the `arm64-v8a` native library.
 **Only debug builds expose the broadcast command entry**: perf and release builds return
 `NOT_EXPOSED` (result code 4) for every command, including `loadtest` (the command table
-exists in code only for `help`/unit tests and debug builds).
-
-### Install
-
-```bash
-./gradlew installDebug
-```
+exists in code only for `help`/unit tests and debug builds). The shared KMP module is also
+covered by `:shared:jvmTest` and the desktop adapters by `:desktop:jvmTest`.
 
 ## Permissions
 

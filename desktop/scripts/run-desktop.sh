@@ -6,6 +6,33 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+usage() {
+    cat <<'USAGE'
+用法: desktop/scripts/run-desktop.sh [--help]
+
+说明:
+  - 启动桌面预览双窗口（掌机 / 平板）与 Compose Hot Reload 自动重载。
+  - 自动接受外部 JAVA_HOME 或查找 JDK 21（不写死机器路径）。
+  - 启动前先构建桌面原生 3D 库（:desktop:buildDesktopNative），再执行
+    ./gradlew :desktop:buildDesktopNative :desktop:hotRunJvm --autoReload。
+  - 用户数据目录/控制口可用 ROBOPARTY_DESKTOP_CONTROL_PORT、
+    ROBOPARTY_DESKTOP_CONTROL_PORT_FILE 配置；页面/窗口通过
+    desktop/scripts/ctl --help 查看控制口用法。
+  - 其余参数透传给 Gradle（如 --offline、-D...）。
+
+示例:
+  desktop/scripts/run-desktop.sh
+  desktop/scripts/run-desktop.sh --help
+USAGE
+}
+
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+esac
+
 java_major() {
     local java_bin="$1"
     [[ -x "$java_bin" ]] || return 1

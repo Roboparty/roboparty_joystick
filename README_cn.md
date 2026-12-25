@@ -89,18 +89,49 @@
 - **旧功能入口隐藏**：旧悬浮球/诊断卡、输入调试浮层与旧设置子页（网络、授权、屏幕、语音、音量、OTA 等）不再占界面；BMS/IMU/电机/输入调试、OTA、语音配置、音量、屏幕、网络与授权绑定能力保留在 adb 广播命令（见下方「旧功能隐藏广播命令」）
 - **隐藏负载测试**：`loadtest` 广播命令可调起渲染压力页、HUD、画质/帧率覆写与模拟负载
 
+## 桌面预览（Linux 已验证；Windows/macOS 预留未验证）
+
+仓库是**单一 KMP 构建**：`:shared` 承载同一套 Compose UI、状态机、ViewModel 编排、虚拟机器人、命令核心与平台接口（`commonMain` + `jvmCommonMain`），`:protocol` 承载共享 protobuf 生成代码，`:app` 是 Android 应用与真实平台适配，`:desktop` 是桌面预览宿主。已去掉 Hilt/KSP，Android 与桌面统一使用普通构造函数注入 + 显式组合根（Android `AppGraph`、桌面手工装配），共享层零 DI 框架依赖。
+
+- **运行 / 热重载**：`desktop/scripts/run-desktop.sh` 自动定位/接受 JDK 21，先构建桌面原生 3D 库，再执行 `:desktop:hotRunJvm --autoReload`（Compose Hot Reload 1.3.0）。用法见 `desktop/scripts/run-desktop.sh --help`、`desktop/scripts/build-native.sh --help`。
+- **双独立窗口**：`掌机`（视口 808.4×454.7dp、config 808×383dp、自带实体手柄形态）与 `平板`（1280×800dp、config 1280×746dp、仅接入外接手柄时显示键帽形态）。窗口内容区严格等于设备视口 dp，不提供桌面专用顶部切页条/按钮。两窗口各自独立 profile（Linux `$XDG_DATA_HOME`/`~/.local/share/roboparty-joystick/profiles/{handheld,tablet}`、Windows `%LOCALAPPDATA%`、macOS `Application Support`）、独立虚拟机器人/绑定/设置/路由；首次启动干净，需在关于应用页连点版本 10 次解锁开发者模式。
+- **同一套流程**：发现、灯色/6 位码配对（含独立亮灯窗口，由 `ColorFlashSchedule` 驱动）、确认、安全须知、完整控制工作台（四态、摇杆/转向、停止四阶段、A+B 按住 1s、控制权、结束控制）、设置 4 组、开发者/虚拟机器人、我的设备/信任列表、使用引导与关于/设备详情全部运行同一份共享 UI 与业务逻辑；虚拟机器人模拟器的异常/特殊状态只由共享命令核心显式注入。
+- **本机回环 HTTP + CLI 控制口**：桌面宿主只监听 **127.0.0.1**，在用户数据目录写 `control-port` 端口文件，命令语法、返回格式 `ok ...`/`err code=N ...` 与退出码 0–6 和 Android adb 广播共用同一命令核心。用法见 `desktop/scripts/ctl --help`：
+
+```bash
+desktop/scripts/ctl windows
+desktop/scripts/ctl --window handheld status
+desktop/scripts/ctl --window tablet ui route settings --tab about
+desktop/scripts/ctl --window handheld dev on
+desktop/scripts/ctl --window handheld virtual add 客厅
+desktop/scripts/ctl --window handheld ui nodes
+desktop/scripts/ctl --window handheld ui click home.nav.settings
+```
+
+  HTTP：`GET /windows`、`GET /health`、`POST /command?window=<handheld|tablet>`（请求体为命令文本，响应 `ok ...`/`err code=N ...` 且带 `X-Command-Code`）。命令在目标窗口的 UI/主调度线程执行；平台不支持命令明确报错（如真实 Wi-Fi、音量、OTA、Android 负载测试）。`ROBOPARTY_DESKTOP_CONTROL_PORT=off` 可关闭控制口；端口可用 `--control-port` / `--control-port-file` 或环境变量配置。
+- **键盘 / 外接手柄 / 振动**：键盘输入进入与 Android 相同的 `GamepadInputService`/`RawInput`/`InputMerger`/`AbComboArbiter` 链路（失焦释放全部输入并锁存回中；文本框聚焦时不抢键）：
+  - 十字键/方向：`Up/Down/Left/Right`；左摇杆：`W/A/S/D`；右摇杆：`I/J/K/L`
+  - A/B/X/Y：`Z/X/C/V`；LB/RB：`Q/E`；LT/RT：`R/F`；START/SELECT：`Enter/Backspace`
+  - A+B 按住 1s 停止：同时按住 `Z` + `X` 满 1 秒
+  - 外接手柄使用跨平台 Jamepad/SDL2 适配器并支持热插拔；振动沿用共享 `HapticsEngine` 策略并映射为左右马达 rumble，无马达时静默降级并记录日志。桌面输入诊断命令：`input desktop keys|status|key|focus|fake-gamepad`（仅本机控制口）。
+- **3D 舞台**：桌面复用同一份 `app/src/main/cpp/renderer.cpp` 的 `RP_DESKTOP` 分支（离屏 EGL pbuffer/GLES3 + `glReadPixels` RGBA 回读），每窗口独立 renderer；Linux 验证使用 Mesa/llvmpipe 与软件 Skiko。首页、控制页、发现页、确认页与配对背景均注入真实舞台；`home.stage.*` 语义动作与桌面只读 `stage status` 用于无坐标验证。
+- **Windows/macOS（预留，本次未验证）**：已保留平台抽象、原生库名解析、ANGLE 预加载入口（`ROBOPARTY_ANGLE_LIB_DIR` / `ROBOPARTY_ANGLE_SDK`）与 `desktop/scripts/build-native.sh` 构建占位，但本次未在 Windows/macOS 实际构建/运行。真实外接手柄按键/热插拔/rumble、真实 Wi-Fi 配对、真实机器人 WSS 连接与真实运动在桌面端仍未验证。
+- 完整说明与桌面平台能力边界见 [`desktop/README.md`](desktop/README.md)。Android 与桌面共用同一套 debug `ui route/nodes/click/input` 语义命令；桌面截图/自动化必须只截单窗口客户区，禁止全屏截图。
+
 ## 技术栈
 
 | 类别 | 技术 |
 |------|------|
-| 语言 | Kotlin |
-| UI 框架 | Jetpack Compose |
-| 架构 | MVI（Model-View-Intent） |
-| 依赖注入 | Hilt |
-| 序列化 | kotlinx.serialization |
+| 语言 | Kotlin 2.2.21 |
+| UI 框架 | Compose Multiplatform 1.10.3（Android + Desktop） |
+| 架构 | KMP 共享模块（`:shared`）+ MVI 编排 |
+| 依赖注入 | 显式组合根（无 Hilt/KSP/DI 框架） |
+| 序列化 | kotlinx.serialization + protobuf-javalite（`:protocol`） |
 | 协程 | Kotlin Coroutines + Flow |
+| 桌面运行时 | JVM 21 + Compose Hot Reload 1.3.0 |
+| 构建 | Gradle 8.13、AGP 8.11.1 |
 | 最低 API | 28（Android 9.0） |
-| 目标 API | 34（Android 14） |
+| 目标 API | 35（Android 15，compileSdk 35） |
 
 <!--
 ## 项目结构
@@ -426,24 +457,39 @@ unknown/protect 标志。
 
 ### 环境要求
 
-- Android Studio Hedgehog 或更高版本
-- JDK 17 或更高版本（JDK 21 可用；离线构建读取 `JAVA_HOME`）
-- Android SDK 34
+- Android Studio Hedgehog 或更高版本（Android 目标）
+- JDK 21（桌面/KMP 构建必需；Android 保持 Java 17 字节码兼容）
+- Android SDK platform 35 与 build-tools 35.0.0（compileSdk 35）
 - Android NDK `26.1.10909125` 与 CMake `3.22.1`（编译原生 GLES 3.2 `librpstage.so` 渲染器，C++17）
+- 桌面（Linux 已验证）：系统 Mesa `libEGL.so.1` / `libGLESv2.so.2` 与 `g++`；
+  Windows/macOS 为 ANGLE 加载/构建占位，本次未验证
 - `arm64-v8a` 设备/ABI（APK 打包 `lib/arm64-v8a/librpstage.so` 与原生 mesh/gait 资源）
 
-### 构建
+### 构建、测试与桌面运行
 
 ```bash
-export JAVA_HOME=/path/to/jdk
+export JAVA_HOME=/path/to/jdk21
 export PATH="$JAVA_HOME/bin:$PATH"
+
+# 单构建全量单测 + Android debug/perf 构建
+./gradlew --offline :shared:jvmTest :desktop:jvmTest :app:testDebugUnitTest \
+  :app:assembleDebug :app:assemblePerf
+
+# 仅 Android
 ./gradlew --offline assembleDebug
+./gradlew --offline installDebug
+
+# 桌面原生库 + 桌面单测/构建
+./gradlew --offline :desktop:buildDesktopNative :desktop:jvmTest
+desktop/scripts/run-desktop.sh --help
+desktop/scripts/run-desktop.sh   # 热重载预览；需要离线可把 --offline 作为 Gradle 参数透传
 ```
 
 `assembleDebug` 用于 adb 广播命令；`assemblePerf` 构建同包名不可调试性能版。
 两者都会编译 `arm64-v8a` 原生库。**仅 debug 构建开放广播命令入口**：perf 与 release
 构建收到广播命令时统一返回 `NOT_EXPOSED`（result code 4），`loadtest` 等其他命令
-同样不开放（命令表在代码中存在仅用于 `help`/单测与 debug 构建）。
+同样不开放（命令表在代码中存在仅用于 `help`/单测与 debug 构建）。共享 KMP 模块另由
+`:shared:jvmTest` 覆盖，桌面适配层由 `:desktop:jvmTest` 覆盖。
 
 ### 安装
 
