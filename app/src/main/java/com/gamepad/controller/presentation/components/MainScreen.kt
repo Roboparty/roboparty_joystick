@@ -73,11 +73,11 @@ import com.gamepad.controller.presentation.stage.ControlRobotStage
 import com.gamepad.controller.presentation.stage.NativeRobotStage
 import com.gamepad.controller.presentation.stage.StageDrive
 import com.gamepad.controller.presentation.stage.toStageSceneState
-import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayout
 import com.gamepad.controller.presentation.ui.LocalUiActionRegistry
 import kotlinx.coroutines.flow.SharedFlow
+import com.gamepad.controller.presentation.stage.AndroidRobotStage
 
 /**
  * Android 宿主薄壳：收集 ViewModel 状态、注入 Android 舞台/资源/时钟后交给共享 [AppShell]。
@@ -87,7 +87,7 @@ import kotlinx.coroutines.flow.SharedFlow
 fun MainScreen(
     viewModel: RobotControlViewModel,
     loadTest: LoadTestController,
-    stageFactory: () -> RobotStage = { NativeRobotStage() }
+    stageFactory: () -> AndroidRobotStage = { NativeRobotStage() }
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val session by viewModel.sessionState.collectAsState()

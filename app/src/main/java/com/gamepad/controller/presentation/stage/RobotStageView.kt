@@ -14,9 +14,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 import java.util.Locale
 
 /**
@@ -25,7 +32,7 @@ import java.util.Locale
  */
 @Composable
 fun HomeRobotStage(
-    stage: RobotStage,
+    stage: AndroidRobotStage,
     detailMode: Boolean,
     metrics: RpLayoutMetrics,
     modifier: Modifier = Modifier,
@@ -34,11 +41,24 @@ fun HomeRobotStage(
     rightStickX: Float = 0f,
     rightStickY: Float = 0f
 ) {
+    val density = LocalDensity.current.density
+    var viewSummary by remember(stage) { mutableStateOf(StageView()) }
+    val latestOnViewChanged by rememberUpdatedState(onViewChanged)
+    val controller = remember(stage, density) {
+        HomeStageController(stage, density) { view ->
+            viewSummary = view
+            latestOnViewChanged(view)
+        }
+    }
+    fun nowMs(): Long = SystemClock.uptimeMillis()
+    fun formatView(view: StageView): String =
+        String.format(Locale.US, "yaw=%.3f pitch=%.3f zoom=%.3f", view.yaw, view.pitch, view.zoom)
+
     // 模型首帧就绪前不叠加静态占位图（避免回到首页时闪白）；未加载时只保留深色背景。
     Box(modifier = modifier) {
         AndroidView(
             factory = { context ->
-                StageSurfaceHostView(context, stage, onViewChanged).also {
+                StageSurfaceHostView(context, stage, controller).also {
                     it.setDetailMode(detailMode)
                     it.syncCenterRequest(centerRequest)
                 }
@@ -52,6 +72,58 @@ fun HomeRobotStage(
         )
     }
 
+    // 无坐标语义动作：与桌面共享同一 HomeStageController 方法，供 UI 自动化验证视角交互/回正。
+    UiTestAction(
+        id = "home.stage.view",
+        text = formatView(viewSummary),
+        onAction = {}
+    )
+    UiTestAction(
+        id = "home.stage.rotate.left",
+        enabled = !detailMode,
+        text = "旋转视角左",
+        onAction = { controller.nudge(-0.35, 0.0, nowMs()) }
+    )
+    UiTestAction(
+        id = "home.stage.rotate.right",
+        enabled = !detailMode,
+        text = "旋转视角右",
+        onAction = { controller.nudge(0.35, 0.0, nowMs()) }
+    )
+    UiTestAction(
+        id = "home.stage.rotate.up",
+        enabled = !detailMode,
+        text = "旋转视角上",
+        onAction = { controller.nudge(0.0, -0.10, nowMs()) }
+    )
+    UiTestAction(
+        id = "home.stage.rotate.down",
+        enabled = !detailMode,
+        text = "旋转视角下",
+        onAction = { controller.nudge(0.0, 0.10, nowMs()) }
+    )
+    UiTestAction(
+        id = "home.stage.zoom.in",
+        enabled = !detailMode,
+        text = "放大视角",
+        onAction = { controller.zoomBy(1.15, nowMs()) }
+    )
+    UiTestAction(
+        id = "home.stage.zoom.out",
+        enabled = !detailMode,
+        text = "缩小视角",
+        onAction = { controller.zoomBy(1.0 / 1.15, nowMs()) }
+    )
+    UiTestAction(
+        id = "home.stage.reset",
+        text = "回正视角",
+        onAction = {
+            val t = nowMs()
+            controller.centerView(t)
+            controller.advanceReset(t + HomeStageController.RESET_DURATION_MS + 10L)
+        }
+    )
+
     DisposableEffect(stage) {
         onDispose { stage.detach() }
     }
@@ -59,10 +131,9 @@ fun HomeRobotStage(
 
 private class StageSurfaceHostView(
     context: Context,
-    private val stage: RobotStage,
-    onViewChanged: (StageView) -> Unit
+    private val stage: AndroidRobotStage,
+    private val controller: HomeStageController
 ) : SurfaceView(context), SurfaceHolder.Callback {
-    private val controller = HomeStageController(stage, resources.displayMetrics.density, onViewChanged)
     private var attached = false
     private var resetAnimating = false
     private var lastCenterRequest = 0

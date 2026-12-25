@@ -18,6 +18,7 @@ import com.gamepad.controller.command.OtaCommandBackend
 import com.gamepad.controller.command.PairingCommandBackend
 import com.gamepad.controller.command.ScreenCommandBackend
 import com.gamepad.controller.command.ScreenCommandSnapshot
+import com.gamepad.controller.command.StageCommandBackend
 import com.gamepad.controller.command.VolumeCommandBackend
 import com.gamepad.controller.command.VolumeSnapshot
 import com.gamepad.controller.command.VirtualRobotRow
@@ -513,7 +514,10 @@ fun createDesktopCommandCore(
         appScope = scope,
         notRunningHint = "桌面窗口未就绪；先打开桌面预览窗口",
         clock = { session.clock.nowMs() },
-        logger = commandLogger
+        logger = commandLogger,
+        stageBackend = object : StageCommandBackend {
+            override fun snapshot() = session.stageTracker.snapshot()
+        }
     )
 }
 

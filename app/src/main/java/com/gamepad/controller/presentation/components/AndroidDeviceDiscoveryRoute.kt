@@ -103,6 +103,7 @@ import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 import kotlinx.coroutines.delay
 import android.os.SystemClock
+import com.gamepad.controller.presentation.stage.AndroidRobotStage
 
 /**
  * T-02 设备搜索 + T-03a AP WiFi 密码流程的真实页面入口。
@@ -114,7 +115,7 @@ import android.os.SystemClock
 fun DeviceDiscoveryRoute(
     viewModel: RobotControlViewModel,
     metrics: RpLayoutMetrics,
-    stage: RobotStage,
+    stage: AndroidRobotStage,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.discoveryState.collectAsState()

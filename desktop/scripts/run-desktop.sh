@@ -67,4 +67,4 @@ export JAVA_HOME="$FOUND_JAVA_HOME"
 export PATH="$JAVA_HOME/bin:$PATH"
 
 cd "$REPO_ROOT"
-exec ./gradlew :desktop:hotRunJvm --autoReload "$@"
+exec ./gradlew :desktop:buildDesktopNative :desktop:hotRunJvm --autoReload "$@"

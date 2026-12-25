@@ -1,4 +1,11 @@
 #include <jni.h>
+#ifdef RP_DESKTOP
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+#include <memory>
+#include <unordered_map>
+#else
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
@@ -7,6 +14,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -43,8 +51,40 @@ typedef void (GL_APIENTRY *PFN_glEndQueryEXT)(GLenum);
 typedef void (GL_APIENTRY *PFN_glGetQueryObjectuivEXT)(GLuint, GLenum, GLuint*);
 
 #define TAG "Native3D"
+#ifdef RP_DESKTOP
+#define LOGI(...) do { fprintf(stderr, "[%s] ", TAG); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); fflush(stderr); } while (0)
+#define LOGE(...) do { fprintf(stderr, "[%s] ERROR: ", TAG); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); fflush(stderr); } while (0)
+#else
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+#endif
+
+#ifdef RP_DESKTOP
+// 多窗口共享同一 EGL display（引用计数），每个 Renderer 独立 pbuffer/context，
+// 避免某个窗口销毁时 eglTerminate 影响仍在渲染的其他窗口。
+static std::recursive_mutex gDesktopEglMu;
+static EGLDisplay gDesktopEglDisplay = EGL_NO_DISPLAY;
+static int gDesktopEglRefs = 0;
+static EGLDisplay acquireDesktopEglDisplay() {
+    std::lock_guard<std::recursive_mutex> lk(gDesktopEglMu);
+    if (gDesktopEglRefs == 0) {
+        EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        if (d == EGL_NO_DISPLAY) return EGL_NO_DISPLAY;
+        if (!eglInitialize(d, nullptr, nullptr)) return EGL_NO_DISPLAY;
+        gDesktopEglDisplay = d;
+    }
+    gDesktopEglRefs++;
+    return gDesktopEglDisplay;
+}
+static void releaseDesktopEglDisplay() {
+    std::lock_guard<std::recursive_mutex> lk(gDesktopEglMu);
+    if (gDesktopEglRefs > 0) gDesktopEglRefs--;
+    if (gDesktopEglRefs == 0 && gDesktopEglDisplay != EGL_NO_DISPLAY) {
+        eglTerminate(gDesktopEglDisplay);
+        gDesktopEglDisplay = EGL_NO_DISPLAY;
+    }
+}
+#endif
 
 static int64_t nowNs() {
     struct timespec ts;
@@ -795,6 +835,22 @@ struct Mesh {
     }
 };
 
+#ifdef RP_DESKTOP
+static std::vector<uint8_t> readAssetDesktop(const std::string& dir, const std::string& name) {
+    std::string path = dir + "/" + name;
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) { LOGE("asset open failed: %s", path.c_str()); return {}; }
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (len <= 0) { fclose(f); LOGE("asset empty: %s", path.c_str()); return {}; }
+    std::vector<uint8_t> buf((size_t)len);
+    size_t r = fread(buf.data(), 1, (size_t)len, f);
+    fclose(f);
+    if ((long)r != len) { LOGE("asset read failed: %s", path.c_str()); return {}; }
+    return buf;
+}
+#else
 static std::vector<uint8_t> readAsset(AAssetManager* mgr, const std::string& name) {
     AAsset* a = AAssetManager_open(mgr, name.c_str(), AASSET_MODE_BUFFER);
     if (!a) { LOGE("asset open failed: %s", name.c_str()); return {}; }
@@ -805,6 +861,7 @@ static std::vector<uint8_t> readAsset(AAssetManager* mgr, const std::string& nam
     if (r != len) { LOGE("asset read failed: %s", name.c_str()); return {}; }
     return buf;
 }
+#endif
 
 // ---------------------------------------------------------------------------
 // Offscreen target helpers
@@ -1230,8 +1287,21 @@ static std::string stageError() {
 class Renderer {
 public:
     Config cfg;
+#ifdef RP_DESKTOP
+    std::string desktopAssetDir;
+    int desktopWidth = 0, desktopHeight = 0;
+    bool desktopDisplayAcquired = false;
+    std::atomic<int> desktopStatus{0};
+    std::mutex desktopErrorMu;
+    std::string desktopError;
+    std::mutex desktopFrameMu;
+    std::vector<uint8_t> desktopFramePixels;
+    std::atomic<uint64_t> desktopFrameSeq{0};
+    int desktopFrameW = 0, desktopFrameH = 0;
+#else
     AAssetManager* assetMgr = nullptr;
     ANativeWindow* window = nullptr;
+#endif
     Stats stats;
     ControlLoop ctrl;
     JointStream joint;
@@ -1313,8 +1383,38 @@ public:
     double lastFrameTime = 0;
     int lastPresentFrame = 0;
 
+#ifdef RP_DESKTOP
+    Renderer(int width, int height, const Config& c)
+        : cfg(c), desktopWidth(width), desktopHeight(height) {}
+#else
     Renderer(ANativeWindow* w, AAssetManager* am, const Config& c) : cfg(c), assetMgr(am), window(w) {}
+#endif
     ~Renderer() { stop(); }
+
+    void reportStatus(int status, const char* error) {
+#ifdef RP_DESKTOP
+        if (error && error[0]) {
+            std::lock_guard<std::mutex> g(desktopErrorMu);
+            desktopError = error;
+        }
+        if (status >= 0) desktopStatus.store(status, std::memory_order_release);
+#else
+        setStageStatus(status, error);
+#endif
+    }
+    int currentStatus() const {
+#ifdef RP_DESKTOP
+        return desktopStatus.load(std::memory_order_acquire);
+#else
+        return stageStatus();
+#endif
+    }
+#ifdef RP_DESKTOP
+    std::string currentError() {
+        std::lock_guard<std::mutex> g(desktopErrorMu);
+        return desktopError;
+    }
+#endif
 
     void start() {
         running = true;
@@ -1350,7 +1450,9 @@ public:
             ctrl.stopThread();
             joint.stop();
         }
+#ifndef RP_DESKTOP
         if (window) { ANativeWindow_release(window); window = nullptr; }
+#endif
     }
 
     void logSnapshot(bool keepActive) {
@@ -1418,12 +1520,24 @@ public:
 
     // ---------------- EGL ----------------
     bool initEGL() {
+#ifdef RP_DESKTOP
+        std::lock_guard<std::recursive_mutex> eglLock(gDesktopEglMu);
+        eglBindAPI(EGL_OPENGL_ES_API);
+        eglDisplay = acquireDesktopEglDisplay();
+        if (eglDisplay == EGL_NO_DISPLAY) { LOGE("no EGL display"); return false; }
+        desktopDisplayAcquired = true;
+#else
         eglDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
         if (eglDisplay == EGL_NO_DISPLAY) { LOGE("no EGL display"); return false; }
         if (!eglInitialize(eglDisplay, nullptr, nullptr)) { LOGE("eglInitialize failed"); return false; }
+#endif
         EGLint attrs[] = {
             EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+#ifdef RP_DESKTOP
+            EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+#else
             EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+#endif
             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 0,
             EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 0,
             EGL_SAMPLE_BUFFERS, 0, EGL_SAMPLES, 0,
@@ -1449,18 +1563,34 @@ public:
 
         EGLint ctxAttrs[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
         eglContext = eglCreateContext(eglDisplay, eglConfig, EGL_NO_CONTEXT, ctxAttrs);
-        if (eglContext == EGL_NO_CONTEXT) { LOGE("eglCreateContext failed"); return false; }
+        if (eglContext == EGL_NO_CONTEXT) { LOGE("eglCreateContext failed"); cleanupEGL(); return false; }
+#ifdef RP_DESKTOP
+        EGLint pbAttrs[] = {
+            EGL_WIDTH, desktopWidth > 0 ? desktopWidth : 640,
+            EGL_HEIGHT, desktopHeight > 0 ? desktopHeight : 360,
+            EGL_NONE
+        };
+        eglSurface = eglCreatePbufferSurface(eglDisplay, eglConfig, pbAttrs);
+        if (eglSurface == EGL_NO_SURFACE) { LOGE("eglCreatePbufferSurface failed 0x%x", eglGetError()); cleanupEGL(); return false; }
+#else
         eglSurface = eglCreateWindowSurface(eglDisplay, eglConfig, window, nullptr);
         if (eglSurface == EGL_NO_SURFACE) { LOGE("eglCreateWindowSurface failed"); return false; }
-        if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) { LOGE("eglMakeCurrent failed"); return false; }
+#endif
+        if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) { LOGE("eglMakeCurrent failed 0x%x", eglGetError()); cleanupEGL(); return false; }
         EGLint interval = (cfg.fps == 0) ? 0 : 1;
         eglSwapInterval(eglDisplay, interval);
+#ifdef RP_DESKTOP
+        screenW = desktopWidth > 0 ? desktopWidth : 640;
+        screenH = desktopHeight > 0 ? desktopHeight : 360;
+#else
         screenW = ANativeWindow_getWidth(window);
         screenH = ANativeWindow_getHeight(window);
+#endif
         LOGI("GLINFO vendor=%s renderer=%s version=%s", glGetString(GL_VENDOR), glGetString(GL_RENDERER), glGetString(GL_VERSION));
         LOGI("GLINFO sl=%s surface=%dx%d swapInterval=%d", glGetString(GL_SHADING_LANGUAGE_VERSION), screenW, screenH, interval);
         const char* ext = (const char*)glGetString(GL_EXTENSIONS);
         LOGI("GLEXT timerQuery=%d disjoint=%d", ext && strstr(ext, "timer_query") ? 1 : 0, ext && strstr(ext, "disjoint_timer") ? 1 : 0);
+#ifndef RP_DESKTOP
         const char* eglExt = eglQueryString(eglDisplay, EGL_EXTENSIONS);
         LOGI("EGLEXT %s", eglExt ? eglExt : "(null)");
         if (eglExt && strstr(eglExt, "EGL_ANDROID_get_frame_timestamps")) {
@@ -1470,10 +1600,24 @@ public:
             LOGI("FRAMETS procs=%d,%d enable=%d err=0x%x", pGetNextFrameId != nullptr, pGetFrameTimestamps != nullptr, ok, eglGetError());
             tsEnabled = (pGetNextFrameId && pGetFrameTimestamps);
         }
+#endif
         return true;
     }
 
     void cleanupEGL() {
+#ifdef RP_DESKTOP
+        std::lock_guard<std::recursive_mutex> eglLock(gDesktopEglMu);
+        if (eglDisplay != EGL_NO_DISPLAY) {
+            eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            if (eglSurface != EGL_NO_SURFACE) eglDestroySurface(eglDisplay, eglSurface);
+            if (eglContext != EGL_NO_CONTEXT) eglDestroyContext(eglDisplay, eglContext);
+            if (desktopDisplayAcquired) {
+                desktopDisplayAcquired = false;
+                releaseDesktopEglDisplay();
+            }
+        }
+        eglDisplay = EGL_NO_DISPLAY; eglContext = EGL_NO_CONTEXT; eglSurface = EGL_NO_SURFACE;
+#else
         if (eglDisplay != EGL_NO_DISPLAY) {
             eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
             if (eglSurface != EGL_NO_SURFACE) eglDestroySurface(eglDisplay, eglSurface);
@@ -1481,6 +1625,7 @@ public:
             eglTerminate(eglDisplay);
         }
         eglDisplay = EGL_NO_DISPLAY; eglContext = EGL_NO_CONTEXT; eglSurface = EGL_NO_SURFACE;
+#endif
     }
 
     void beginFrameTs() {
@@ -1596,11 +1741,19 @@ public:
         std::string meshName = cfg.mesh;
         if (meshName == "76k") meshName = "80k";
         std::string meshFile = "mesh_" + meshName + ".bin";
+#ifdef RP_DESKTOP
+        auto mb = readAssetDesktop(desktopAssetDir, meshFile);
+#else
         auto mb = readAsset(assetMgr, meshFile);
+#endif
         if (mb.empty() || !mesh.parse(mb)) { LOGE("mesh parse failed %s", meshFile.c_str()); return false; }
         mesh.upload();
 
+#ifdef RP_DESKTOP
+        auto gb = readAssetDesktop(desktopAssetDir, "gait.bin");
+#else
         auto gb = readAsset(assetMgr, "gait.bin");
+#endif
         if (gb.empty() || !gait.load(gb, mesh.amin, mesh.amax)) { LOGE("gait load failed"); return false; }
 
         makeNoiseTexture();
@@ -2255,11 +2408,39 @@ public:
         stats.recordPresent(nowNs());
     }
 
+#ifdef RP_DESKTOP
+    void captureDesktopFrame() {
+        if (screenW <= 0 || screenH <= 0) return;
+        std::vector<uint8_t> px((size_t)screenW * (size_t)screenH * 4);
+        glFinish();
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, screenW, screenH, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        GLenum err = glGetError();
+        if (err != GL_NO_ERROR) { LOGE("captureDesktopFrame glReadPixels err=0x%x", err); return; }
+        std::vector<uint8_t> flipped(px.size());
+        size_t row = (size_t)screenW * 4;
+        for (int y = 0; y < screenH; ++y) {
+            memcpy(flipped.data() + (size_t)y * row,
+                   px.data() + (size_t)(screenH - 1 - y) * row, row);
+        }
+        // EGL alpha=0 配置读回的 alpha 可能是 0，补成不透明避免 Compose Image 透明不可见。
+        for (size_t i = 3; i < flipped.size(); i += 4) flipped[i] = 255;
+        {
+            std::lock_guard<std::mutex> lk(desktopFrameMu);
+            desktopFramePixels.swap(flipped);
+            desktopFrameW = screenW;
+            desktopFrameH = screenH;
+        }
+        desktopFrameSeq.fetch_add(1, std::memory_order_release);
+    }
+#endif
+
     void threadMain() {
         setThreadNice("render3d", cfg.renderNice);
         setThreadAffinity("render3d", cfg.renderCpuMask);
-        if (!initEGL()) { setStageStatus(2, "initEGL failed"); LOGE("initEGL failed"); return; }
-        if (!initGL()) { setStageStatus(2, "initGL failed"); LOGE("initGL failed"); cleanupEGL(); return; }
+        if (!initEGL()) { reportStatus(2, "initEGL failed"); LOGE("initEGL failed"); cleanupEGL(); return; }
+        if (!initGL()) { reportStatus(2, "initGL failed"); LOGE("initGL failed"); cleanupEGL(); return; }
         if (cfg.scene == "t14") gait.rest(pose);
         lastFrameTime = nowMs();
         int64_t prevPresentNs = 0;
@@ -2333,15 +2514,19 @@ public:
                 int64_t renderDone = nowNs();
                 stats.recordCpu((renderDone - frameStart) / 1e6);
                 beginFrameTs();
+#ifdef RP_DESKTOP
+                captureDesktopFrame();
+#else
                 eglSwapBuffers(eglDisplay, eglSurface);
+#endif
                 int64_t present = nowNs();
                 if (prevPresentNs > 0) lastIntervalMs = (present - prevPresentNs) / 1e6;
                 prevPresentNs = present;
                 pollGpuQuery();
                 stats.recordPresent(present);
                 pollFrameTs();
-                if (stageStatus() != 1) {
-                    setStageStatus(1, "");
+                if (currentStatus() != 1) {
+                    reportStatus(1, "");
                     LOGI("STAGE_READY scene=%s %s frames=%u", cfg.scene.c_str(), cfg.describe().c_str(), stats.peekBurst().frames);
                 }
                 {
@@ -2384,15 +2569,19 @@ public:
                 int64_t renderDone = nowNs();
                 stats.recordCpu((renderDone - frameStart) / 1e6);
                 beginFrameTs();
+#ifdef RP_DESKTOP
+                captureDesktopFrame();
+#else
                 eglSwapBuffers(eglDisplay, eglSurface);
+#endif
                 int64_t present = nowNs();
                 if (prevPresentNs > 0) lastIntervalMs = (present - prevPresentNs) / 1e6;
                 prevPresentNs = present;
                 pollGpuQuery();
                 stats.recordPresent(present);
                 pollFrameTs();
-                if (stageStatus() != 1) {
-                    setStageStatus(1, "");
+                if (currentStatus() != 1) {
+                    reportStatus(1, "");
                     LOGI("STAGE_READY scene=%s %s", cfg.scene.c_str(), cfg.describe().c_str());
                 }
             }
@@ -2405,9 +2594,11 @@ public:
 // ---------------------------------------------------------------------------
 // JNI + global lifecycle
 // ---------------------------------------------------------------------------
+#ifndef RP_DESKTOP
 static std::mutex gMu;
 static Renderer* gRenderer = nullptr;
 static std::string gGpuInfo;
+#endif
 
 static std::string probeGpuInfoOffscreen() {
     EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
@@ -2468,6 +2659,7 @@ static std::string jsonEscape(const std::string& in) {
     return out;
 }
 
+#ifndef RP_DESKTOP
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_gamepad_controller_presentation_stage_NativeGlSceneHost_nativeStart(
         JNIEnv* env, jclass, jobject surface, jobject assetManager, jstring config) {
@@ -2618,3 +2810,132 @@ Java_com_gamepad_controller_presentation_stage_NativeGlSceneHost_nativeGetStatsJ
              gRenderer->cfg.bench ? 1 : 0, gRenderer->paused.load() ? 1 : 0);
     return env->NewStringUTF(buf);
 }
+
+#else
+static std::mutex gDeskMu;
+static std::unordered_map<jlong, std::shared_ptr<Renderer>> gDeskRenderers;
+static jlong gDeskNextHandle = 1;
+
+static std::shared_ptr<Renderer> deskLookup(jlong handle) {
+    std::lock_guard<std::mutex> lk(gDeskMu);
+    auto it = gDeskRenderers.find(handle);
+    return it == gDeskRenderers.end() ? std::shared_ptr<Renderer>() : it->second;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopCreate(
+        JNIEnv* env, jobject, jint width, jint height, jstring assetDir, jstring config) {
+    auto dir = jstr(env, assetDir);
+    Config cfg = Config::parse(jstr(env, config));
+    if (width <= 0 || height <= 0) {
+        LOGE("nativeDesktopCreate invalid size %dx%d", (int)width, (int)height);
+        return 0;
+    }
+    auto renderer = std::make_shared<Renderer>((int)width, (int)height, cfg);
+    renderer->desktopAssetDir = dir;
+    renderer->start();
+    std::lock_guard<std::mutex> lk(gDeskMu);
+    jlong handle = gDeskNextHandle++;
+    gDeskRenderers[handle] = renderer;
+    LOGI("DESKTOP_CREATE handle=%lld %dx%d %s", (long long)handle, (int)width, (int)height, cfg.describe().c_str());
+    return handle;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopDestroy(
+        JNIEnv*, jobject, jlong handle) {
+    std::shared_ptr<Renderer> renderer;
+    {
+        std::lock_guard<std::mutex> lk(gDeskMu);
+        auto it = gDeskRenderers.find(handle);
+        if (it != gDeskRenderers.end()) {
+            renderer = it->second;
+            gDeskRenderers.erase(it);
+        }
+    }
+    if (renderer) {
+        renderer->stop();
+        LOGI("DESKTOP_DESTROY handle=%lld", (long long)handle);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopSetSceneState(
+        JNIEnv*, jobject, jlong handle, jint state) {
+    if (auto r = deskLookup(handle)) r->setSceneState((int)state);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopSetControlDrive(
+        JNIEnv*, jobject, jlong handle, jfloat x, jfloat y, jfloat yaw) {
+    if (auto r = deskLookup(handle)) r->setControlDrive((float)x, (float)y, (float)yaw);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopHomeSetView(
+        JNIEnv*, jobject, jlong handle, jdouble yaw, jdouble pitch, jdouble zoom, jdouble pan, jlong eventTimeNs) {
+    if (auto r = deskLookup(handle)) r->homeSetView(yaw, pitch, zoom, pan, (int64_t)eventTimeNs);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopResetView(
+        JNIEnv*, jobject, jlong handle) {
+    if (auto r = deskLookup(handle)) r->resetHomeView();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopVsyncTick(
+        JNIEnv*, jobject, jlong handle) {
+    if (auto r = deskLookup(handle)) r->notifyVsync();
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopFrameSeq(
+        JNIEnv*, jobject, jlong handle) {
+    auto r = deskLookup(handle);
+    return r ? (jlong)r->desktopFrameSeq.load(std::memory_order_acquire) : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopCopyFrame(
+        JNIEnv* env, jobject, jlong handle, jbyteArray dst) {
+    auto r = deskLookup(handle);
+    if (!r || !dst) return 0;
+    std::lock_guard<std::mutex> lk(r->desktopFrameMu);
+    if (r->desktopFramePixels.empty()) return 0;
+    jsize len = env->GetArrayLength(dst);
+    jsize need = (jsize)r->desktopFramePixels.size();
+    if (len < need) return -1;
+    env->SetByteArrayRegion(dst, 0, need, (const jbyte*)r->desktopFramePixels.data());
+    return need;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopGetStatus(
+        JNIEnv*, jobject, jlong handle) {
+    auto r = deskLookup(handle);
+    return r ? (jint)r->currentStatus() : 3;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopGetError(
+        JNIEnv* env, jobject, jlong handle) {
+    auto r = deskLookup(handle);
+    if (!r) return env->NewStringUTF("renderer not found");
+    return env->NewStringUTF(r->currentError().c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopGetWidth(
+        JNIEnv*, jobject, jlong handle) {
+    auto r = deskLookup(handle);
+    return r ? (jint)r->desktopWidth : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_gamepad_controller_presentation_stage_DesktopNativeHost_nativeDesktopGetHeight(
+        JNIEnv*, jobject, jlong handle) {
+    auto r = deskLookup(handle);
+    return r ? (jint)r->desktopHeight : 0;
+}
+#endif

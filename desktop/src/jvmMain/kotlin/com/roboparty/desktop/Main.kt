@@ -79,7 +79,6 @@ import com.gamepad.controller.presentation.components.ControlWorkspaceRoute
 import com.gamepad.controller.presentation.components.DeviceDiscoveryPage
 import com.gamepad.controller.presentation.components.NoticeBanner
 import com.gamepad.controller.presentation.components.PairingFlowPage
-import com.gamepad.controller.presentation.components.RobotStagePlaceholder
 import com.gamepad.controller.presentation.components.TakeoverOutcomeBanner
 import com.gamepad.controller.presentation.components.TakeoverRequestBanner
 import com.gamepad.controller.presentation.components.VirtualPairingLampContent
@@ -88,6 +87,13 @@ import com.gamepad.controller.presentation.platform.LocalRobotFrontPainter
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 import com.gamepad.controller.presentation.ui.LocalUiActionRegistry
 import com.gamepad.controller.presentation.ui.UiActionRegistry
+import com.gamepad.controller.presentation.stage.ControlRobotStage
+import com.gamepad.controller.presentation.stage.DesktopNativePaths
+import com.gamepad.controller.presentation.stage.DesktopStageTracker
+import com.gamepad.controller.presentation.stage.HomeRobotStage
+import com.gamepad.controller.presentation.stage.LocalDesktopStageTracker
+import com.gamepad.controller.presentation.stage.StageDrive
+import com.gamepad.controller.presentation.stage.toStageSceneState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -208,6 +214,8 @@ class DesktopWindowSession(
     val trustStore = DesktopVirtualTrustStorage(storage.open("virtual_trust"))
     /** 本窗口独立的 UI 语义动作注册表（不绘制、不占布局）。 */
     val uiActionRegistry = UiActionRegistry()
+    /** 本窗口独立的 3D 舞台追踪器（切页释放/恢复与只读诊断）。 */
+    val stageTracker = DesktopStageTracker()
 
     fun isVirtualPaired(profile: VirtualRobotProfile): Boolean {
         val host = VirtualTargets.host(profile.id)
@@ -425,10 +433,12 @@ private fun lampWindowPosition(
 @Composable
 private fun DesktopDiscoveryContent(
     controller: DesktopSessionController,
-    metrics: RpLayoutMetrics
+    metrics: RpLayoutMetrics,
+    assetDir: String
 ) {
     val background: @Composable () -> Unit = {
-        RobotStagePlaceholder(
+        HomeRobotStage(
+            assetDir = assetDir,
             detailMode = false,
             metrics = metrics,
             modifier = Modifier.fillMaxSize()
@@ -491,6 +501,13 @@ private fun DesktopWindow(
         )
     }
     val viewportScale = rememberViewportScale(awtWindow, profile, initialPosition, session.logger)
+    val assetDir = remember {
+        val resolved = DesktopNativePaths.resolveAssetsDir()
+        if (resolved == null) {
+            session.logger.warn("DesktopStage", "找不到 3D 资源目录 app/src/main/assets；3D 舞台将回退占位")
+        }
+        resolved ?: ""
+    }
     val scope = rememberCoroutineScope()
     val controller = remember(session) {
         DesktopSessionController(session = session, profile = profile, scope = scope)
@@ -604,7 +621,8 @@ private fun DesktopWindow(
         LocalDensity provides Density(viewportScale, LocalDensity.current.fontScale),
         LocalAppClock provides session.clock,
         LocalRobotFrontPainter provides null,
-        LocalUiActionRegistry provides session.uiActionRegistry
+        LocalUiActionRegistry provides session.uiActionRegistry,
+        LocalDesktopStageTracker provides session.stageTracker
     ) {
         Box(modifier = Modifier.fillMaxSize().then(controlKeyModifier)) {
         AppShell(
@@ -637,15 +655,20 @@ private fun DesktopWindow(
                 controlHandlesSafety = true
             ),
             actions = controller,
-            stageContent = { detailMode, stageMetrics, _, _, _, _, modifier ->
-                RobotStagePlaceholder(
+            stageContent = { detailMode, stageMetrics, centerRequest, rightStickX, rightStickY, onViewChanged, modifier ->
+                HomeRobotStage(
+                    assetDir = assetDir,
                     detailMode = detailMode,
                     metrics = stageMetrics,
+                    centerRequest = centerRequest,
+                    onViewChanged = onViewChanged,
+                    rightStickX = rightStickX,
+                    rightStickY = rightStickY,
                     modifier = modifier
                 )
             },
             discoveryContent = {
-                DesktopDiscoveryContent(controller = controller, metrics = metrics)
+                DesktopDiscoveryContent(controller = controller, metrics = metrics, assetDir = assetDir)
             },
             controlContent = {
                 ControlWorkspaceRoute(
@@ -660,11 +683,13 @@ private fun DesktopWindow(
                     validationError = controller.confirmState.failure != null ||
                         controller.confirmState.mode == com.gamepad.controller.domain.model.ConfirmPageMode.VALIDATION_ERROR,
                     batteryPercent = controller.batterySocPercent,
-                    stageContent = { _, _, _, _, stageModifier ->
-                        RobotStagePlaceholder(
-                            detailMode = false,
+                    stageContent = { wsUi, driveX, driveY, driveYaw, stageModifier ->
+                        ControlRobotStage(
+                            assetDir = assetDir,
+                            sceneState = remember(wsUi) { wsUi.toStageSceneState() },
                             metrics = metrics,
-                            modifier = stageModifier
+                            modifier = stageModifier,
+                            drive = { StageDrive(x = driveX, y = driveY, yaw = driveYaw) }
                         )
                     },
                     modifier = Modifier.fillMaxSize()
@@ -676,7 +701,8 @@ private fun DesktopWindow(
                     controller = controller.pairingPageController,
                     metrics = metrics,
                     background = {
-                        RobotStagePlaceholder(
+                        HomeRobotStage(
+                            assetDir = assetDir,
                             detailMode = false,
                             metrics = metrics,
                             modifier = Modifier.fillMaxSize()

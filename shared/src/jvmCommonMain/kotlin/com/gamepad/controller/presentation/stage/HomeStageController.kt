@@ -270,6 +270,37 @@ class HomeStageController(
         return sign * ((abs - STICK_DEADZONE) / (1f - STICK_DEADZONE)).coerceIn(0f, 1f)
     }
 
+    /**
+     * 语义视角微调（桌面鼠标/无坐标测试与交互动作复用）：yaw/pitch 增量与手势公式一致，
+     * 受详情模式屏蔽与 pitch 限幅约束。
+     */
+    fun nudge(deltaYaw: Double, deltaPitch: Double, nowMs: Long = 0L): Boolean {
+        if (isDetailMode) return false
+        cancelReset()
+        view = view.copy(
+            yaw = wrapAngle(view.yaw + deltaYaw),
+            pitch = (view.pitch + deltaPitch).coerceIn(MIN_PITCH, MAX_PITCH),
+            pan = 0.0
+        )
+        clearGestureState()
+        pushView(nowMs)
+        return true
+    }
+
+    /**
+     * 滚轮/按钮缩放：按倍率缩放并夹在 0.65–2.3，详情模式屏蔽。
+     */
+    fun zoomBy(factor: Double, nowMs: Long = 0L): Boolean {
+        if (isDetailMode || factor <= 0.0) return false
+        cancelReset()
+        val zoom = (view.zoom * factor).coerceIn(MIN_ZOOM, MAX_ZOOM)
+        if (zoom == view.zoom) return false
+        view = view.copy(zoom = zoom, pan = 0.0)
+        clearGestureState()
+        pushView(nowMs)
+        return true
+    }
+
     fun syncView(timeMs: Long = 0L) {
         pushView(timeMs)
     }

@@ -12,6 +12,7 @@ import com.gamepad.controller.presentation.RobotControlViewModel
 import com.gamepad.controller.presentation.stage.HomeRobotStage
 import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.stage.AndroidRobotStage
 
 /**
  * Android 配对流程页路由：共享 [com.gamepad.controller.presentation.components.PairingFlowPage]
@@ -22,7 +23,7 @@ import com.gamepad.controller.presentation.theme.RpLayoutMetrics
 fun PairingFlowRoute(
     viewModel: RobotControlViewModel,
     metrics: RpLayoutMetrics,
-    stage: RobotStage,
+    stage: AndroidRobotStage,
     modifier: Modifier = Modifier
 ) {
     val page by viewModel.pairingPage.collectAsState()

@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 class NativeRobotStage(
     private val host: GLSceneHost = NativeGlSceneHost(),
     private val startupTimeoutMs: Long = 4000L
-) : RobotStage {
+) : AndroidRobotStage {
     private val _config = MutableStateFlow(StageConfig())
     override val config: StateFlow<StageConfig> = _config.asStateFlow()
 

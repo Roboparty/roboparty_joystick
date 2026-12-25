@@ -102,7 +102,12 @@ class DesktopCommandTest {
             assertTrue(help.body.contains("ui route"))
             assertTrue(help.body.contains("virtual add"))
             assertTrue(help.body.contains("stop status"))
+            assertTrue(help.body.contains("stage status"))
             assertEquals("desktop-ui-handheld", handheld.threadName.get())
+
+            val inactiveStage = registry.dispatch("handheld", "stage status")
+            assertEquals(CommandReply.OK, inactiveStage.code)
+            assertEquals("active=0", inactiveStage.body)
 
             val info = registry.dispatch("handheld", "app info")
             assertEquals(CommandReply.OK, info.code)

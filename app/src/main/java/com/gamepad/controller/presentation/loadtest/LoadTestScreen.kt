@@ -26,7 +26,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.gamepad.controller.presentation.stage.DeviceCapabilities
 import com.gamepad.controller.presentation.stage.NativeRobotStage
 import com.gamepad.controller.presentation.stage.QualityTier
-import com.gamepad.controller.presentation.stage.RobotStage
+import com.gamepad.controller.presentation.stage.AndroidRobotStage
 import com.gamepad.controller.presentation.stage.StageConfig
 import com.gamepad.controller.presentation.stage.StageFramePacer
 import com.gamepad.controller.presentation.stage.StageMotionMode
@@ -131,7 +131,7 @@ private fun readRefreshHz(context: Context): Double = runCatching {
 
 private class LoadTestStageSurface(
     context: Context,
-    private val stage: RobotStage
+    private val stage: AndroidRobotStage
 ) : SurfaceView(context), SurfaceHolder.Callback {
     private var config: StageConfig? = null
     private var revision: Int = -1

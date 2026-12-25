@@ -38,7 +38,8 @@ class CommandCore(
     private val appScope: CoroutineScope,
     private val notRunningHint: String,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private val logger: CommandLogger = CommandLogger.NONE
+    private val logger: CommandLogger = CommandLogger.NONE,
+    private val stageBackend: StageCommandBackend? = null
 ) {
 
     private val pairingCommands = PairingCommandHandler(
@@ -205,6 +206,8 @@ class CommandCore(
         }
     )
 
+    private val stageCommands = stageBackend?.let { StageCommandHandler(it) }
+
     private val router = CommandRouter(entry, specs(), logger)
 
     fun dispatch(line: String): CommandReply = router.dispatch(Argv.split(line))
@@ -223,7 +226,8 @@ class CommandCore(
             batteryCommands.specs() + safetyCommands.specs() + stopCommands.specs() +
             diagnosticCommands.specs() + otaCommands.specs() + voiceCommands.specs() +
             volumeCommands.specs() + screenCommands.specs() + authCommands.specs() +
-            navigationCommands.specs() + uiCommands.specs() + listOf(
+            navigationCommands.specs() + uiCommands.specs() +
+            (stageCommands?.specs() ?: emptyList()) + listOf(
             CommandSpec(listOf("app", "info"), "app info", "版本、进程、配对概况", acceptsArgs = false) { appInfo() },
             CommandSpec(listOf("status"), "status", "连接 / 租约 / 配对 / 熄屏", acceptsArgs = false) { status() },
             CommandSpec(listOf("about"), "about [refresh]", "机器人关于信息（about refresh 触发刷新）") { about(it) },

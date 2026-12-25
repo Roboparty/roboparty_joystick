@@ -288,7 +288,7 @@ private class FakeGlSceneHost(
 }
 
 /** 纯 JVM fake stage：验证 Compose 只依赖接口时也能驱动冻结/统计/视图。 */
-class FakeRobotStage : RobotStage {
+class FakeRobotStage : AndroidRobotStage {
     private val _config = MutableStateFlow(StageConfig())
     override val config: StateFlow<StageConfig> = _config.asStateFlow()
     private val _sceneState = MutableStateFlow(StageSceneState())

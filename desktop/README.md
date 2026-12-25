@@ -66,11 +66,32 @@ desktop/scripts/ctl --window tablet ui route discover
 - 支持：共享命令核心、配置/状态、开发者模式与虚拟机器人管理、虚拟配对/绑定、虚拟连接/控制工作台输入/停止闭环/控制权、安全须知、发现（虚拟候选）、确认页、`ui` 切页、语音设置项、授权概况等。
 - 平台不支持命令返回明确错误（不静默成功）：真实 Wi-Fi（`wifi ...` → `err code=6`，提示使用虚拟机器人）、系统音量（`volume ...` → `code=3`）、系统熄屏设置（`screen timeout ...` → `code=3`；`screen status` 报告桌面无常亮/超时控制）、OTA（`ota ...` → `code=3`）、Android 负载测试页（`loadtest ...` → `code=6`）、真实机器人 `about` 读取（`code=3`）。
 
+
+## 3D 舞台与原生库（Linux 已验证；Windows/macOS ANGLE 预留未验证）
+
+- 复用 Android 同一份 `app/src/main/cpp/renderer.cpp` 渲染主体（`#ifdef RP_DESKTOP` 分支）：桌面走离屏 EGL pbuffer + GLES3 + `glReadPixels` 回读 RGBA，再转为 Compose `ImageBitmap` 显示；Android `SurfaceView`/EGL/JNI 契约与场景配置、帧率/画质策略保持原样。
+- 首页、控制页、发现页、确认页与配对页背景都注入同一桌面舞台：首页支持鼠标拖拽旋转、滚轮缩放、双击回正（复用共享 `HomeStageController` / `StageView` / `StageDrive` / `StageQualityPolicy`）；控制页复用共享 `ControlStageDrive`（`ControlWorkspaceRoute` 的 driveX/driveY/driveYaw）驱动步态与路线。
+- 多窗口独立 renderer：每个 `DesktopRobotStage` 独立持有原生 handle，每个窗口独立 `DesktopStageTracker`；C++ 侧共享 EGL display 引用计数、每 renderer 独立 pbuffer/context，窗口关闭/切页只销毁自己的 handle，互不影响。
+- 构建原生库（Gradle task，不写死本机路径，自动取当前 JDK 的 `include/jni.h`）：
+
+```bash
+./gradlew :desktop:buildDesktopNative
+# 产物：desktop/build/native/librpstage.so（Linux Mesa 系统 libEGL.so.1 / libGLESv2.so.2）
+```
+
+`desktop/scripts/run-desktop.sh` 会先执行 `:desktop:buildDesktopNative` 再 `:desktop:hotRunJvm --autoReload`；也可直接使用 `desktop/scripts/build-native.sh --out <dir> --java-home <jdk>`。资源目录默认解析仓库 `app/src/main/assets`（`mesh_full.bin`、`gait.bin`、`mesh_meta.json`），Gradle 任务通过 `-Droboparty.native.dir` / `-Droboparty.assets.dir` 传入，可按需用环境变量 `ROBOPARTY_DESKTOP_NATIVE_DIR` / `ROBOPARTY_DESKTOP_ASSETS_DIR` 覆盖。
+- 桌面舞台参数可通过环境变量覆盖（默认沿用原型验证值：首页 480px 宽/512 homeRes/MSAA0，控制页 640px 宽/scale 0.75/MSAA0，目标帧率仍锁 60/30）：`ROBOPARTY_DESKTOP_STAGE_HOME_PX`、`..._CONTROL_PX`、`..._HOME_RES`、`..._HOME_MSAA`、`..._CONTROL_SCALE`、`..._CONTROL_MSAA`、`..._HOME_SHADOW`、`..._HOME_BG`、`..._CONTROL_SHADOW`、`..._CONTROL_BG`。
+- 无坐标调试/验证：首页注册语义动作 `home.stage.view`（只读视角摘要）、`home.stage.rotate.left/right/up/down`、`home.stage.zoom.in/out`、`home.stage.reset`；桌面 `stage status` 命令只读输出当前窗口原生舞台 `active/scene/lifecycle/frames/size/view_yaw/view_pitch/view_zoom/scene_state/drive_x/drive_y/drive_yaw/created/destroyed`，用于验证真实帧、驱动与切页释放/重建；与 Android 共享同一语义动作名。
+- Linux 下 Skiko UI 继续使用软件渲染（`skiko.renderApi=SOFTWARE`），与 Mesa llvmpipe EGL 离屏上下文隔离；控制页 30fps 时间分频复用共享 `StageQualityPolicy.nextPacingTick`。
+- **Windows/macOS 预留（本次未验证）**：`desktop/scripts/build-native.sh` 对非 Linux 平台输出 ANGLE 接入说明占位（不生成 Linux `.so`）；`DesktopNativeHost` 会按平台名解析 `rpstage.dll` / `librpstage.dylib`，并在设置了 `ROBOPARTY_ANGLE_LIB_DIR`（或 `ROBOPARTY_ANGLE_SDK` / `-Droboparty.angle.dir`）时先加载 ANGLE 的 `libEGL`/`libGLESv2`。本次未在 Windows/macOS 实际构建/运行，也未声称通过。
+
 ## 目录
 
 - `src/jvmMain/kotlin/com/roboparty/desktop/Main.kt`：双窗口与灯窗入口、控制口启动与窗口注册。
 - `DesktopControl.kt` / `DesktopLiveSession.kt`：桌面平台后端、HTTP 控制口、窗口命令注册表。
 - `DesktopSessionController.kt`、`DesktopPlatform.kt`、`DesktopStores.kt`、`DesktopPairing.kt`、`DesktopViewport.kt`：共享 UI 会话编排、文件存储与视口/多屏几何。
-- `scripts/run-desktop.sh`：启动桌面双窗口预览（热重载）。
+- `scripts/run-desktop.sh`：启动桌面双窗口预览（热重载；先构建桌面原生库）。
+- `scripts/build-native.sh`：桌面原生 `librpstage.so` 构建脚本（Linux Mesa；非 Linux 为 ANGLE 预留占位）。
+- `native/include/`：桌面原生编译所需 Khronos EGL/GLES3 与日志兼容头文件。
 - `scripts/ctl`：本机控制口 CLI 包装（`--help` 为唯一用法来源）。
 - `src/jvmTest/kotlin/com/roboparty/desktop/`：存储/几何/会话/控制/命令与 HTTP+CLI 语义测试。
