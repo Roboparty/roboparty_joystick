@@ -98,6 +98,7 @@ import com.gamepad.controller.presentation.platform.LocalAppClock
 import com.gamepad.controller.presentation.platform.PlatformBackHandler
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
@@ -483,6 +484,11 @@ private fun SettingsCenterHeader(
     showDiscardHint: Boolean,
     onBack: () -> Unit
 ) {
+    UiTestAction(
+        id = "settings.back",
+        text = "返回首页",
+        onAction = onBack
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -548,6 +554,12 @@ private fun SettingsTab(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.9f).dp)
+    UiTestAction(
+        id = "settings.tab.${group.storageKey}",
+        text = group.label,
+        selected = selected,
+        onAction = onClick
+    )
     val icon: ImageVector = when (group) {
         SettingsGroup.MOTION -> Icons.AutoMirrored.Filled.DirectionsWalk
         SettingsGroup.CONTROLLER -> Icons.Filled.SportsEsports
@@ -674,11 +686,18 @@ private fun MotionSettingsPane(
                 )
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val canDecrease = SettingsCenterPolicy.canDecrease(pending, availability)
+                UiTestAction(
+                    id = "settings.motion.decrease",
+                    enabled = canDecrease,
+                    text = "− 0.1",
+                    onAction = { onEvent(SettingsCenterEvent.DecreaseSpeed) }
+                )
                 RpSecondaryButton(
                     text = "− 0.1",
                     onClick = { onEvent(SettingsCenterEvent.DecreaseSpeed) },
                     metrics = metrics,
-                    enabled = SettingsCenterPolicy.canDecrease(pending, availability),
+                    enabled = canDecrease,
                     modifier = Modifier.width((metrics.baseSp * 4.5f).dp),
                     heightDp = metrics.buttonHeightDp * 0.9f
                 )
@@ -742,11 +761,18 @@ private fun MotionSettingsPane(
                 }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val canIncrease = SettingsCenterPolicy.canIncrease(pending, availability)
+                UiTestAction(
+                    id = "settings.motion.increase",
+                    enabled = canIncrease,
+                    text = "+ 0.1",
+                    onAction = { onEvent(SettingsCenterEvent.IncreaseSpeed) }
+                )
                 RpSecondaryButton(
                     text = "+ 0.1",
                     onClick = { onEvent(SettingsCenterEvent.IncreaseSpeed) },
                     metrics = metrics,
-                    enabled = SettingsCenterPolicy.canIncrease(pending, availability),
+                    enabled = canIncrease,
                     modifier = Modifier.width((metrics.baseSp * 4.5f).dp),
                     heightDp = metrics.buttonHeightDp * 0.9f
                 )
@@ -783,6 +809,18 @@ private fun MotionSettingsPane(
             val resetFocused = navController.pane == SettingsPane.CONTENT &&
                 navController.focusedContentId == ITEM_SPEED_RESET
             // enabled 变化时重建按钮节点：真机上观察到背景/描边颜色切换后未重绘，key 保证状态切换即时生效。
+            UiTestAction(
+                id = "settings.motion.reset",
+                enabled = canReset,
+                text = "恢复默认（0.8 m/s）",
+                onAction = { onEvent(SettingsCenterEvent.ResetDefault) }
+            )
+            UiTestAction(
+                id = "settings.motion.apply",
+                enabled = canApply,
+                text = "确认调整",
+                onAction = { onEvent(SettingsCenterEvent.ConfirmApply) }
+            )
             key(canReset, resetFocused) {
                 Box(
                     modifier = Modifier.settingsNavItem(
@@ -881,6 +919,12 @@ private fun ControllerSettingsPane(
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.35f).dp)
     val focused = navController.pane == SettingsPane.CONTENT &&
         navController.focusedContentId == ITEM_HAPTICS
+    UiTestAction(
+        id = "settings.controller.haptics",
+        text = "振动提示",
+        selected = hapticsEnabled,
+        onAction = onToggle
+    )
     SettingsCard(
         metrics = metrics,
         focused = focused,
@@ -995,6 +1039,16 @@ private fun HighSpeedWarningDialog(
                     val buttonShape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
                     val cancelFocused = navController.dialogFocusedId == "settings-highspeed-cancel"
                     val confirmFocused = navController.dialogFocusedId == "settings-highspeed-confirm"
+                    UiTestAction(
+                        id = "settings.highspeed.cancel",
+                        text = "取消",
+                        onAction = onCancel
+                    )
+                    UiTestAction(
+                        id = "settings.highspeed.confirm",
+                        text = "确认调整为 ${SettingsCenterPolicy.formatSpeed(targetTenths)}",
+                        onAction = onConfirm
+                    )
                     Box(
                         modifier = Modifier.settingsNavItem(
                             id = "settings-highspeed-cancel",

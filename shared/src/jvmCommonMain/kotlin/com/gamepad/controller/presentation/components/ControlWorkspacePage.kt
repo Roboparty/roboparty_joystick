@@ -125,6 +125,7 @@ import com.gamepad.controller.presentation.components.rp.RpPrimaryButton
 import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 import kotlin.math.min
 
 /**
@@ -750,6 +751,7 @@ private fun BackHomeButton(
     heightDp: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit
 ) {
+    UiTestAction(id = "control.back_home", enabled = enabled, text = "首页", onAction = onClick)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -850,6 +852,12 @@ private fun StateStepper(
     ) {
         ControlStep.entries.forEach { step ->
             val role = wsUi.roleOf(step)
+            UiTestAction(
+                id = "control.step.${step.name.lowercase()}",
+                enabled = enabled,
+                text = step.label,
+                onAction = { onStepClick(step) }
+            )
             val active = role == ControlStepperRole.ACTIVE
             val bg = when {
                 active -> when (step) {
@@ -934,6 +942,7 @@ private fun StopMotionButton(
     heightDp: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit
 ) {
+    UiTestAction(id = "control.stop", text = label, onAction = onClick)
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.9f).dp)
     val handheld = metrics.terminal == TerminalType.HANDHELD
     val cornerRadiusDp = metrics.cornerRadiusDp * 0.9f
@@ -1104,6 +1113,24 @@ private fun ViewStatus(
         if (connected) {
             val leaseAction = ControlLeaseUiPolicy.action(leaseState, connected)
             val leaseShape = RoundedCornerShape(50)
+            val leaseOnClick: () -> Unit = {
+                when (leaseAction.action) {
+                    ControlLeaseAction.RELEASE -> onReleaseControl()
+                    ControlLeaseAction.REQUEST -> onRequestControl()
+                }
+            }
+            UiTestAction(
+                id = "control.lease.action",
+                enabled = leaseAction.enabled,
+                text = leaseAction.label,
+                onAction = leaseOnClick
+            )
+            UiTestAction(
+                id = "control.lease.${leaseAction.action.name.lowercase()}",
+                enabled = leaseAction.enabled,
+                text = leaseAction.label,
+                onAction = leaseOnClick
+            )
             Text(
                 text = leaseAction.label,
                 color = if (leaseAction.enabled) RpColors.TextPrimary else RpColors.TextMuted,
@@ -1114,12 +1141,7 @@ private fun ViewStatus(
                     .clip(leaseShape)
                     .background(Color(0xD914171D))
                     .border(1.dp, RpColors.Edge.copy(alpha = 0.6f), leaseShape)
-                    .clickable(enabled = leaseAction.enabled) {
-                        when (leaseAction.action) {
-                            ControlLeaseAction.RELEASE -> onReleaseControl()
-                            ControlLeaseAction.REQUEST -> onRequestControl()
-                        }
-                    }
+                    .clickable(enabled = leaseAction.enabled) { leaseOnClick() }
                     .padding(horizontal = 9.dp, vertical = 3.dp)
             )
         }
@@ -1163,6 +1185,12 @@ private fun ModeBar(
             mode.options.forEach { option ->
                 val selected = option.selected
                 val kind = ControlMotionKind.fromPolicy(option.policy)
+                UiTestAction(
+                    id = "control.mode.${option.policy.lowercase()}",
+                    text = option.label,
+                    selected = selected,
+                    onAction = { onOptionClick(option) }
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
@@ -1514,6 +1542,12 @@ private fun ControlConfirmOverlay(
                 lineHeight = ((metrics.smallSp + 1.5f) * 1.5f).sp
             )
             Spacer(Modifier.height((metrics.smallSp * 0.15f).dp))
+            UiTestAction(id = "control.dialog.cancel", text = "取消", onAction = onCancel)
+            UiTestAction(
+                id = "control.dialog.confirm",
+                text = request.kind.confirmLabel,
+                onAction = onConfirm
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.55f).dp)
@@ -1737,6 +1771,11 @@ private fun ControlSafetyStatusMask(
             }
             when (kind) {
                 ControlMaskKind.DISCONNECTED -> {
+                    UiTestAction(
+                        id = "control.exit_disconnected",
+                        text = "退出控制页（不代表停止/失能）",
+                        onAction = onExitAfterDisconnect
+                    )
                     RpSecondaryButton(
                         text = "退出控制页（不代表停止/失能）",
                         onClick = onExitAfterDisconnect,
@@ -1751,6 +1790,12 @@ private fun ControlSafetyStatusMask(
                     }
                 }
                 ControlMaskKind.STOP_UNCONFIRMED -> {
+                    UiTestAction(
+                        id = "control.retry_stop",
+                        text = "再次发送停止",
+                        onAction = onRetryStop
+                    )
+                    UiTestAction(id = "control.resync", text = "同步状态", onAction = onResync)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp)
@@ -1778,6 +1823,11 @@ private fun ControlSafetyStatusMask(
                         horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp)
                     ) {
                         if (!p.danger) {
+                            UiTestAction(
+                                id = "control.dismiss_protection",
+                                text = "知道了",
+                                onAction = onDismissProtection
+                            )
                             RpSecondaryButton(
                                 text = "知道了",
                                 onClick = onDismissProtection,
@@ -1787,6 +1837,16 @@ private fun ControlSafetyStatusMask(
                             )
                         }
                         if (p.showRestartInference) {
+                            UiTestAction(
+                                id = "control.restart_inference",
+                                enabled = !restartInferencePending,
+                                text = if (restartInferencePending) {
+                                    "正在重新启动推理进程…"
+                                } else {
+                                    "重新启动推理进程"
+                                },
+                                onAction = onRestartInference
+                            )
                             RpPrimaryButton(
                                 text = if (restartInferencePending) "正在重新启动推理进程…" else "重新启动推理进程",
                                 onClick = onRestartInference,
@@ -1797,6 +1857,11 @@ private fun ControlSafetyStatusMask(
                                 loading = restartInferencePending
                             )
                         } else if (p.showResync || p.danger) {
+                            UiTestAction(
+                                id = "control.resync",
+                                text = "重新同步状态",
+                                onAction = onResync
+                            )
                             RpPrimaryButton(
                                 text = "重新同步状态",
                                 onClick = onResync,
@@ -1807,6 +1872,7 @@ private fun ControlSafetyStatusMask(
                         }
                     }
                     if (p.title.contains("已失能")) {
+                        UiTestAction(id = "control.end", text = "结束控制", onAction = onEndControl)
                         RpSecondaryButton(
                             text = "结束控制",
                             onClick = onEndControl,
@@ -1818,6 +1884,16 @@ private fun ControlSafetyStatusMask(
                 }
                 ControlMaskKind.STATE_UNKNOWN -> {
                     if (stateUnknown?.showRestartInference == true) {
+                        UiTestAction(
+                            id = "control.restart_inference",
+                            enabled = !restartInferencePending,
+                            text = if (restartInferencePending) {
+                                "正在重新启动推理进程…"
+                            } else {
+                                "重新启动推理进程"
+                            },
+                            onAction = onRestartInference
+                        )
                         RpPrimaryButton(
                             text = if (restartInferencePending) {
                                 "正在重新启动推理进程…"
@@ -1832,6 +1908,11 @@ private fun ControlSafetyStatusMask(
                             loading = restartInferencePending
                         )
                     } else {
+                        UiTestAction(
+                            id = "control.resync",
+                            text = "重新同步状态",
+                            onAction = onResync
+                        )
                         RpPrimaryButton(
                             text = "重新同步状态",
                             onClick = onResync,
@@ -1848,6 +1929,11 @@ private fun ControlSafetyStatusMask(
                 }
                 ControlMaskKind.STOPPED_LOCKED -> {
                     if (stopUi.connectionInterrupted) {
+                        UiTestAction(
+                            id = "control.exit_disconnected",
+                            text = "退出控制页（不代表停止/失能）",
+                            onAction = onExitAfterDisconnect
+                        )
                         RpSecondaryButton(
                             text = "退出控制页（不代表停止/失能）",
                             onClick = onExitAfterDisconnect,
@@ -1856,6 +1942,12 @@ private fun ControlSafetyStatusMask(
                             heightDp = metrics.buttonHeightDp * 0.95f
                         )
                     } else {
+                        UiTestAction(
+                            id = "control.unlock_stop",
+                            text = "解除停止",
+                            onAction = onUnlockStop
+                        )
+                        UiTestAction(id = "control.end", text = "结束控制", onAction = onEndControl)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp)
@@ -1993,6 +2085,7 @@ private fun EndControlEntryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    UiTestAction(id = "control.end", enabled = enabled, text = "结束控制", onAction = onClick)
     val shape = RoundedCornerShape(50)
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -2070,6 +2163,16 @@ private fun EndControlHoistOverlay(
                 text = "确认后将发送失能请求，只有机器人真实确认失能后才进入「控制已结束」。",
                 color = RpColors.TextMuted,
                 fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp
+            )
+            UiTestAction(
+                id = "control.end_hoist.cancel",
+                text = "取消",
+                onAction = onCancel
+            )
+            UiTestAction(
+                id = "control.end_hoist.confirm",
+                text = ControlConfirmKind.DISABLE_HANG_SUPPORT.confirmLabel,
+                onAction = onConfirm
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),

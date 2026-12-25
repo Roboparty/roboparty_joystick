@@ -72,6 +72,7 @@ import com.gamepad.controller.presentation.components.rp.RpPageBackButton
 import com.gamepad.controller.presentation.components.rp.accentColor
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 
 /**
  * MY-DEVICES 我的设备页（HTML DEV-01）。
@@ -330,6 +331,8 @@ private fun MyDevicesHeader(
     val navController = LocalMyDevicesNavController.current
     // 返回按钮固定显示 B 键帽但不再是可聚焦/可选中的目标。
     val backFocusedNow = false
+    UiTestAction(id = "mydevices.back", text = "返回", onAction = onBack)
+    UiTestAction(id = "mydevices.new_device", text = "连接新设备", onAction = onSearchNew)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -608,6 +611,11 @@ private fun DeviceCardAction(
     modifier: Modifier = Modifier
 ) {
     val focused = LocalMyDevicesNavController.current?.focusedId == id
+    UiTestAction(
+        id = "mydevices.$id",
+        text = text,
+        onAction = onClick
+    )
     Box(
         modifier = modifier
             .height((metrics.buttonHeightDp * 1.05f).dp)

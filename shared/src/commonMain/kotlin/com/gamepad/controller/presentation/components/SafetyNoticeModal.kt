@@ -51,6 +51,7 @@ import com.gamepad.controller.presentation.components.rp.RpKeycapHint
 import com.gamepad.controller.presentation.components.rp.rpFocusRing
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 
 /**
  * T-01 首次控制安全须知模态（HTML #safetyModalBackdrop）。
@@ -68,6 +69,25 @@ fun SafetyNoticeModal(
     modifier: Modifier = Modifier
 ) {
     if (!state.visible) return
+    SafetyNoticeCopy.items.forEachIndexed { index, item ->
+        UiTestAction(
+            id = "safety.check.$index",
+            text = item.title,
+            selected = index in state.checked,
+            onAction = { onToggle(index) }
+        )
+    }
+    UiTestAction(
+        id = "safety.cancel",
+        text = SafetyNoticeCopy.CANCEL_LABEL,
+        onAction = onCancel
+    )
+    UiTestAction(
+        id = "safety.confirm",
+        enabled = state.canConfirm,
+        text = SafetyNoticeCopy.CONFIRM_LABEL,
+        onAction = { if (state.canConfirm) onConfirm() }
+    )
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 1.45f).dp)
     BoxWithConstraints(
         modifier = modifier

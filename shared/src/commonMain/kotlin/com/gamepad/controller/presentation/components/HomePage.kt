@@ -63,6 +63,7 @@ import com.gamepad.controller.presentation.components.rp.rpCenteredTextStyle
 import com.gamepad.controller.presentation.stage.StageView
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 import kotlin.math.abs
 import kotlin.math.cos
 
@@ -273,6 +274,11 @@ private fun HomeStageAnnotations(
         }
 
         callouts.getOrNull(0)?.let { callout ->
+            UiTestAction(
+                id = "home.callout.0",
+                text = callout.title,
+                onAction = { onEvent(AppSessionEvent.CalloutClick(callout.action)) }
+            )
             FloatingCallout(
                 callout = callout,
                 metrics = metrics,
@@ -284,6 +290,11 @@ private fun HomeStageAnnotations(
             )
         }
         callouts.getOrNull(1)?.let { callout ->
+            UiTestAction(
+                id = "home.callout.1",
+                text = callout.title,
+                onAction = { onEvent(AppSessionEvent.CalloutClick(callout.action)) }
+            )
             FloatingCallout(
                 callout = callout,
                 metrics = metrics,
@@ -390,6 +401,11 @@ private fun HomeToolButton(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.6f).dp)
+    UiTestAction(
+        id = "home.tool.${tool.id.name.lowercase()}",
+        text = tool.label,
+        onAction = onClick
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,

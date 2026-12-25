@@ -43,6 +43,7 @@ import com.gamepad.controller.presentation.components.settings.navigation.Settin
 import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 
 const val ITEM_DEV_ADD = "settings-dev-add"
 const val ITEM_DEV_CLEAR = "settings-dev-clear"
@@ -90,6 +91,21 @@ fun VirtualRobotManagementSection(
             addName = TextFieldValue("")
         }
     }
+
+    UiTestAction(
+        id = "settings.developer.virtual.add.input",
+        text = addName.text,
+        kind = "input",
+        onInput = { value ->
+            val text = value.take(VirtualTargets.NAME_MAX_LENGTH)
+            addName = TextFieldValue(text, TextRange(text.length))
+        }
+    )
+    UiTestAction(
+        id = "settings.developer.virtual.add",
+        text = "添加",
+        onAction = { submitAdd() }
+    )
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -188,6 +204,11 @@ fun VirtualRobotManagementSection(
                 }
             }
             val clearFocused = contentFocusedId == ITEM_DEV_CLEAR
+            UiTestAction(
+                id = "settings.developer.virtual.clear",
+                text = "清除全部虚拟机器人",
+                onAction = { confirmClear = true }
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
@@ -226,6 +247,8 @@ fun VirtualRobotManagementSection(
                 message = "会删除全部本机虚拟机器人档案、配对提示和本机绑定；真实机器人绑定不受影响。",
                 confirmLabel = "确认清除",
                 metrics = metrics,
+                confirmTestId = "settings.developer.virtual.clear.confirm",
+                cancelTestId = "settings.developer.virtual.clear.cancel",
                 onCancel = { confirmClear = false },
                 onConfirm = {
                     confirmClear = false
@@ -359,6 +382,28 @@ private fun VirtualRobotCard(
         }
 
         if (renameTargetId == robot.id) {
+            UiTestAction(
+                id = "settings.developer.virtual.${robot.id}.rename.input",
+                text = renameValue.text,
+                kind = "input",
+                onInput = { value ->
+                    val text = value.take(VirtualTargets.NAME_MAX_LENGTH)
+                    onRenameValueChange(
+                        TextFieldValue(text, selection = TextRange(text.length))
+                    )
+                }
+            )
+            UiTestAction(
+                id = "settings.developer.virtual.${robot.id}.rename.save",
+                enabled = renameValue.text.trim().isNotEmpty(),
+                text = "保存",
+                onAction = onConfirmRename
+            )
+            UiTestAction(
+                id = "settings.developer.virtual.${robot.id}.rename.cancel",
+                text = "取消",
+                onAction = onCancelRename
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -397,6 +442,11 @@ private fun VirtualRobotCard(
             horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.45f).dp)
         ) {
             val pairId = "dev_pair_${robot.id}"
+            UiTestAction(
+                id = "settings.developer.virtual.${robot.id}.pair",
+                text = if (robot.paired) "重新配对" else "配对",
+                onAction = onStartPairing
+            )
             Box(modifier = Modifier.weight(1f).then(focusable(pairId, onStartPairing))) {
                 RpPrimaryButton(
                     text = if (robot.paired) "重新配对" else "配对",
@@ -408,6 +458,11 @@ private fun VirtualRobotCard(
                 )
             }
             val refreshId = "dev_refresh_${robot.id}"
+            UiTestAction(
+                id = "settings.developer.virtual.${robot.id}.refresh",
+                text = "刷新提示",
+                onAction = onRefreshPrompt
+            )
             Box(modifier = Modifier.weight(1f).then(focusable(refreshId, onRefreshPrompt))) {
                 RpSecondaryButton(
                     text = "刷新提示",
@@ -424,6 +479,11 @@ private fun VirtualRobotCard(
             horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.45f).dp)
         ) {
             val renameId = "dev_rename_${robot.id}"
+            UiTestAction(
+                id = "settings.developer.virtual.${robot.id}.rename",
+                text = "改名",
+                onAction = onBeginRename
+            )
             Box(modifier = Modifier.weight(1f).then(focusable(renameId, onBeginRename))) {
                 RpSecondaryButton(
                     text = "改名",
@@ -435,6 +495,11 @@ private fun VirtualRobotCard(
                 )
             }
             val removeId = "dev_remove_${robot.id}"
+            UiTestAction(
+                id = "settings.developer.virtual.${robot.id}.remove",
+                text = "删除",
+                onAction = onRemove
+            )
             Box(modifier = Modifier.weight(1f).then(focusable(removeId, onRemove))) {
                 RpSecondaryButton(
                     text = "删除",

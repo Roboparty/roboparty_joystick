@@ -62,6 +62,7 @@ import com.gamepad.controller.presentation.components.rp.RpSecondaryButton
 import com.gamepad.controller.presentation.components.rp.RpStageNote
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 
 private data class ConfirmModalState(
     val title: String,
@@ -105,6 +106,7 @@ fun ConfirmRoute(
             metrics = metrics,
             onBack = onBack,
             showBackKeycap = true,
+            backTestId = "confirm.back",
             leftWidthFraction = if (metrics.terminal == TerminalType.HANDHELD) 0.47f else 0.38f,
             background = {
                 stage(metrics, Modifier.fillMaxSize())
@@ -264,6 +266,12 @@ private fun ConfirmFooter(
     onDisconnect: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp)) {
+        UiTestAction(
+            id = "confirm.primary",
+            enabled = ui.primaryEnabled,
+            text = ui.primaryLabel,
+            onAction = onPrimary
+        )
         RpPrimaryButton(
             text = ui.primaryLabel,
             onClick = onPrimary,
@@ -283,6 +291,12 @@ private fun ConfirmFooter(
             horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.5f).dp)
         ) {
             if (ui.showRetry) {
+                UiTestAction(
+                    id = "confirm.retry",
+                    enabled = ui.retryEnabled && !ui.retrying,
+                    text = "重试",
+                    onAction = onRetry
+                )
                 RpSecondaryButton(
                     text = "重试",
                     onClick = onRetry,
@@ -294,6 +308,12 @@ private fun ConfirmFooter(
                     heightDp = metrics.buttonHeightDp
                 )
             }
+            UiTestAction(
+                id = "confirm.disconnect",
+                enabled = ui.showDisconnect,
+                text = "断开连接",
+                onAction = onDisconnect
+            )
             RpSecondaryButton(
                 text = "断开连接",
                 onClick = onDisconnect,
@@ -355,6 +375,11 @@ private fun DeviceDetailButton(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.7f).dp)
+    UiTestAction(
+        id = "confirm.device_detail",
+        text = "设备详情",
+        onAction = onClick
+    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.35f).dp),
@@ -449,6 +474,12 @@ private fun ConfirmStopButton(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
+    UiTestAction(
+        id = "confirm.stop",
+        enabled = !busy,
+        text = if (busy) "停止请求中…" else "停止运动",
+        onAction = onClick
+    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -526,6 +557,16 @@ private fun ConfirmModalOverlay(
             Spacer(Modifier.height((metrics.smallSp * 0.15f).dp))
             val secondary = modal.secondaryLabel
             if (secondary != null) {
+                UiTestAction(
+                    id = "confirm.modal.secondary",
+                    text = secondary,
+                    onAction = onSecondary
+                )
+                UiTestAction(
+                    id = "confirm.modal.primary",
+                    text = modal.primaryLabel,
+                    onAction = onPrimary
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.55f).dp)
@@ -546,6 +587,11 @@ private fun ConfirmModalOverlay(
                     )
                 }
             } else {
+                UiTestAction(
+                    id = "confirm.modal.primary",
+                    text = modal.primaryLabel,
+                    onAction = onPrimary
+                )
                 ConfirmModalPrimaryButton(
                     text = modal.primaryLabel,
                     danger = modal.primaryDanger,

@@ -72,6 +72,7 @@ import com.gamepad.controller.presentation.components.rp.accentColor
 import com.gamepad.controller.presentation.components.rp.rpCenteredTextStyle
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 
 /** 左侧导航常驻 + 右侧内容 pane（HTML .pane 结构，用于使用引导/设置/我的设备）。 */
 @Composable
@@ -270,6 +271,11 @@ private fun DeviceHeader(
 ) {
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.75f).dp)
     val focused = focus == HomeFocusKey.DEVICE_SWITCHER
+    UiTestAction(
+        id = "home.device_switcher",
+        text = home.deviceTitle,
+        onAction = onClick
+    )
     Column(verticalArrangement = Arrangement.spacedBy((metrics.navPaddingVerticalDp * 0.2f).dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -385,6 +391,12 @@ private fun PrimaryCta(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
+    UiTestAction(
+        id = "home.cta",
+        enabled = cta.enabled,
+        text = cta.label,
+        onAction = onClick
+    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy((metrics.baseSp * 0.55f).dp),
@@ -458,6 +470,11 @@ private fun HomeFeatureRow(
     compact: Boolean = false
 ) {
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.7f).dp)
+    UiTestAction(
+        id = "home.nav.${feature.id.name.lowercase()}",
+        text = feature.label,
+        onAction = onClick
+    )
     val rowHeight = if (compact) metrics.navRowHeightDp * 0.72f else metrics.navRowHeightDp
     val background = when {
         active && focused -> NavFocusedBg

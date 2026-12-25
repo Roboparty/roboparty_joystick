@@ -68,6 +68,7 @@ import com.gamepad.controller.presentation.components.settings.navigation.Settin
 import com.gamepad.controller.presentation.components.settings.navigation.settingsNavItem
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 
 /** 关于/开发者页共享布局参数（桌面测速探针与页面共用同一常量）。 */
 object AboutDeveloperLayout {
@@ -146,6 +147,23 @@ fun AboutAppPane(
     onVersionTap: () -> Unit
 ) {
     val rows = SettingsCenterPolicy.aboutRows(appVersion)
+    UiTestAction(
+        id = "settings.about.version",
+        text = "当前版本 $appVersion",
+        onAction = onVersionTap
+    )
+    if (showRobotInfoEntry) {
+        UiTestAction(
+            id = "settings.about.robot_info",
+            text = "查看机器人信息",
+            onAction = onOpenRobotInfo
+        )
+    }
+    UiTestAction(
+        id = "settings.about.safety",
+        text = "查看安全须知",
+        onAction = onOpenSafety
+    )
     SettingsCard(metrics = metrics) {
         Column(modifier = Modifier.fillMaxWidth()) {
             rows.forEachIndexed { index, (label, value) ->
@@ -293,6 +311,12 @@ fun DeveloperSettingsPane(
         val toggleMode = {
             if (developerModeEnabled) confirmDisable = true else onSetDeveloperMode(true)
         }
+        UiTestAction(
+            id = "settings.developer.toggle",
+            text = "开发者模式",
+            selected = developerModeEnabled,
+            onAction = toggleMode
+        )
         SettingsCard(
             metrics = metrics,
             focused = modeFocused,
@@ -346,6 +370,12 @@ fun DeveloperSettingsPane(
         // ---- 调试信息显示开关 ----
         val debugFocused = contentFocusedId == ITEM_DEV_SHOW_DEBUG
         val toggleDebug = { onSetShowVirtualDebug(!developerState.showVirtualDebug) }
+        UiTestAction(
+            id = "settings.developer.show_debug",
+            text = "显示模拟调试状态",
+            selected = developerState.showVirtualDebug,
+            onAction = toggleDebug
+        )
         SettingsCard(
             metrics = metrics,
             focused = debugFocused,
@@ -420,6 +450,8 @@ fun DeveloperSettingsPane(
                 message = "将断开当前虚拟机器人连接，并隐藏开发者页与虚拟设备；虚拟机器人记录会保留，重新开启后可继续使用。",
                 confirmLabel = "关闭开发者模式",
                 metrics = metrics,
+                confirmTestId = "settings.developer.disable.confirm",
+                cancelTestId = "settings.developer.disable.cancel",
                 onCancel = { confirmDisable = false },
                 onConfirm = {
                     confirmDisable = false
@@ -436,6 +468,8 @@ fun DeveloperConfirmDialog(
     message: String,
     confirmLabel: String,
     metrics: RpLayoutMetrics,
+    confirmTestId: String? = null,
+    cancelTestId: String? = null,
     onCancel: () -> Unit,
     onConfirm: () -> Unit
 ) {
@@ -488,6 +522,12 @@ fun DeveloperConfirmDialog(
                         Alignment.End
                     )
                 ) {
+                    if (cancelTestId != null) {
+                        UiTestAction(id = cancelTestId, text = "取消", onAction = onCancel)
+                    }
+                    if (confirmTestId != null) {
+                        UiTestAction(id = confirmTestId, text = confirmLabel, onAction = onConfirm)
+                    }
                     RpSecondaryButton(
                         text = "取消",
                         onClick = onCancel,

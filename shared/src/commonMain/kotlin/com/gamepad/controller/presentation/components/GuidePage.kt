@@ -63,6 +63,7 @@ import com.gamepad.controller.presentation.components.rp.RpPageBackButton
 import com.gamepad.controller.presentation.components.rp.rpCenteredTextStyle
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 
 /**
  * GUIDE 使用引导目录 / 主题阅读页 / 安全须知阅读页（GUIDE 与首页安全须知入口共用）。
@@ -155,6 +156,7 @@ private fun GuideHeader(
     metrics: RpLayoutMetrics,
     onBack: () -> Unit
 ) {
+    UiTestAction(id = "guide.back", text = backLabel, onAction = onBack)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -303,6 +305,11 @@ private fun GuideCardRow(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.65f).dp)
+    UiTestAction(
+        id = "guide.topic.${topic.storageKey}",
+        text = topic.title,
+        onAction = onClick
+    )
     val bringIntoView = remember(topic) { BringIntoViewRequester() }
     LaunchedEffect(focused) {
         if (focused) bringIntoView.bringIntoView()

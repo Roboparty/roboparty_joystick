@@ -85,6 +85,7 @@ import com.gamepad.controller.presentation.components.settings.CodePairingStage
 import com.gamepad.controller.presentation.components.settings.ColorPairingStage
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 import kotlinx.coroutines.delay
 
 /** 用于输入框/提示文案的配对目标展示名。 */
@@ -218,6 +219,7 @@ private fun PairingCheckingPage(
         subtitle = "正在检查设备配对状态",
         metrics = metrics,
         onBack = onBack,
+        backTestId = "pairing.back",
         background = background,
         modifier = modifier
     ) {
@@ -294,11 +296,22 @@ private fun ColorPairingPage(
             onBack = controller::returnToList,
             showBackKeycap = true,
             backEnabled = !state.busy,
+            backTestId = "pairing.back",
             leftWidthFraction = if (metrics.terminal == TerminalType.HANDHELD) 0.48f else 0.38f,
             background = background,
             headerTrailing = headerRing,
             rightContent = { rightModifier ->
                 Box(rightModifier.fillMaxSize()) {
+                    UiTestAction(
+                        id = "pairing.color.replay",
+                        enabled = state.canReplay,
+                        text = if (state.stage == ColorPairingStage.REPLAYING) {
+                            "正在请求闪灯…"
+                        } else {
+                            "重新闪灯"
+                        },
+                        onAction = controller::onReflash
+                    )
                     RpSecondaryButton(
                         text = if (state.stage == ColorPairingStage.REPLAYING) "正在请求闪灯…" else "重新闪灯",
                         onClick = controller::onReflash,
@@ -318,6 +331,18 @@ private fun ColorPairingPage(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.6f).dp)
                 ) {
+                    UiTestAction(
+                        id = "pairing.color.cancel",
+                        enabled = !state.busy,
+                        text = "取消",
+                        onAction = controller::returnToList
+                    )
+                    UiTestAction(
+                        id = "pairing.color.submit",
+                        enabled = state.canSubmit,
+                        text = "确认配对",
+                        onAction = controller::onSubmit
+                    )
                     RpSecondaryButton(
                         text = "取消",
                         onClick = controller::returnToList,
@@ -462,6 +487,7 @@ private fun ColorPairingPage(
                             ) {
                                 for (color in rowColors) {
                                     PairingColorKey(
+                                        testId = "pairing.color.$color",
                                         color = color,
                                         metrics = metrics,
                                         enabled = state.canAddColor,
@@ -478,6 +504,18 @@ private fun ColorPairingPage(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.45f).dp)
                     ) {
+                        UiTestAction(
+                            id = "pairing.color.undo",
+                            enabled = state.canUndo,
+                            text = "删除",
+                            onAction = controller::onUndo
+                        )
+                        UiTestAction(
+                            id = "pairing.color.clear",
+                            enabled = state.canClear,
+                            text = "清空",
+                            onAction = controller::onClear
+                        )
                         RpSecondaryButton(
                             text = "删除",
                             onClick = controller::onUndo,
@@ -496,6 +534,12 @@ private fun ColorPairingPage(
                             heightDp = metrics.buttonHeightDp * 0.88f
                         )
                     }
+                    UiTestAction(
+                        id = "pairing.color.switch_code",
+                        enabled = !state.busy,
+                        text = "使用 6 位配对码",
+                        onAction = { controller.onSwitchMethod(PairingMethod.CODE) }
+                    )
                     RpSecondaryButton(
                         text = "使用 6 位配对码",
                         onClick = { controller.onSwitchMethod(PairingMethod.CODE) },
@@ -580,6 +624,7 @@ private fun CodePairingPage(
             onBack = controller::returnToList,
             showBackKeycap = true,
             backEnabled = !state.busy,
+            backTestId = "pairing.back",
             leftWidthFraction = if (metrics.terminal == TerminalType.HANDHELD) 0.48f else 0.38f,
             background = background,
             headerTrailing = headerRing,
@@ -619,6 +664,18 @@ private fun CodePairingPage(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.6f).dp)
                 ) {
+                    UiTestAction(
+                        id = "pairing.code.cancel",
+                        enabled = !state.busy,
+                        text = "取消",
+                        onAction = controller::returnToList
+                    )
+                    UiTestAction(
+                        id = "pairing.code.submit",
+                        enabled = state.canSubmit,
+                        text = "确认配对",
+                        onAction = controller::onSubmit
+                    )
                     RpSecondaryButton(
                         text = "取消",
                         onClick = controller::returnToList,
@@ -694,6 +751,20 @@ private fun CodePairingPage(
                         fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
                         fontWeight = FontWeight.Medium
                     )
+                    UiTestAction(
+                        id = "pairing.code.input",
+                        enabled = state.canEdit,
+                        text = textValue.text,
+                        kind = "input",
+                        onInput = { value ->
+                            val filtered = value.filter { it in '0'..'9' }.take(6)
+                            textValue = TextFieldValue(
+                                text = filtered,
+                                selection = TextRange(filtered.length)
+                            )
+                            controller.onCodeChanged(filtered)
+                        }
+                    )
                     RpTextField(
                         value = textValue,
                         onValueChange = { updated ->
@@ -740,6 +811,12 @@ private fun CodePairingPage(
                         )
                     }
                     if (page.colorSupported) {
+                        UiTestAction(
+                            id = "pairing.code.switch_color",
+                            enabled = !state.busy,
+                            text = "改用灯色配对",
+                            onAction = { controller.onSwitchMethod(PairingMethod.COLOR) }
+                        )
                         RpSecondaryButton(
                             text = "改用灯色配对",
                             onClick = { controller.onSwitchMethod(PairingMethod.COLOR) },
@@ -779,10 +856,16 @@ private fun OccupiedPage(
         metrics = metrics,
         onBack = onBack,
         showBackKeycap = true,
+        backTestId = "pairing.back",
         leftWidthFraction = if (metrics.terminal == TerminalType.HANDHELD) 0.48f else 0.38f,
         background = background,
         modifier = modifier,
         footer = {
+            UiTestAction(
+                id = "pairing.occupied.back",
+                text = "返回设备列表",
+                onAction = onBack
+            )
             RpPrimaryButton(
                 text = "返回设备列表",
                 onClick = onBack,
@@ -889,6 +972,7 @@ private fun ColorSlot(
 
 @Composable
 private fun PairingColorKey(
+    testId: String,
     color: String,
     metrics: RpLayoutMetrics,
     enabled: Boolean,
@@ -896,6 +980,12 @@ private fun PairingColorKey(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
+    UiTestAction(
+        id = testId,
+        enabled = enabled,
+        text = PairingColors.label(color),
+        onAction = onClick
+    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -993,6 +1083,20 @@ private fun PairingModalOverlay(
                 modal.primaryAction != PairingModalAction.NONE
             val hasSecondary = !modal.secondaryLabel.isNullOrBlank() &&
                 modal.secondaryAction != PairingModalAction.NONE
+            if (hasPrimary) {
+                UiTestAction(
+                    id = "pairing.modal.primary",
+                    text = modal.primaryLabel.orEmpty(),
+                    onAction = { onAction(modal.primaryAction) }
+                )
+            }
+            if (hasSecondary) {
+                UiTestAction(
+                    id = "pairing.modal.secondary",
+                    text = modal.secondaryLabel.orEmpty(),
+                    onAction = { onAction(modal.secondaryAction) }
+                )
+            }
             if (hasPrimary && hasSecondary) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

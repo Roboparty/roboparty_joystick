@@ -193,6 +193,18 @@ class CommandCore(
         }
     )
 
+    private val uiCommands = UiCommandHandler(
+        backend = object : UiActionCommandBackend {
+            override fun nodes(prefix: String?) =
+                requireSession().uiNodes(prefix)
+                    ?: throw CommandNotReady("当前界面会话未注册 UI 动作节点")
+
+            override fun click(id: String) = requireSession().uiClick(id)
+
+            override fun input(id: String, text: String) = requireSession().uiInput(id, text)
+        }
+    )
+
     private val router = CommandRouter(entry, specs(), logger)
 
     fun dispatch(line: String): CommandReply = router.dispatch(Argv.split(line))
@@ -211,7 +223,7 @@ class CommandCore(
             batteryCommands.specs() + safetyCommands.specs() + stopCommands.specs() +
             diagnosticCommands.specs() + otaCommands.specs() + voiceCommands.specs() +
             volumeCommands.specs() + screenCommands.specs() + authCommands.specs() +
-            navigationCommands.specs() + listOf(
+            navigationCommands.specs() + uiCommands.specs() + listOf(
             CommandSpec(listOf("app", "info"), "app info", "版本、进程、配对概况", acceptsArgs = false) { appInfo() },
             CommandSpec(listOf("status"), "status", "连接 / 租约 / 配对 / 熄屏", acceptsArgs = false) { status() },
             CommandSpec(listOf("about"), "about [refresh]", "机器人关于信息（about refresh 触发刷新）") { about(it) },

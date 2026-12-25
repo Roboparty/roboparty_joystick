@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 
 /**
  * 流程页通用骨架（T-02/T-03a 及后续 T-03c/T-04/确认页复用）。
@@ -76,6 +77,7 @@ fun RpFlowScaffold(
     modifier: Modifier = Modifier,
     showBackKeycap: Boolean = true,
     backEnabled: Boolean = true,
+    backTestId: String? = null,
     leftWidthFraction: Float = if (metrics.terminal == TerminalType.HANDHELD) 0.44f else 0.36f,
     background: (@Composable () -> Unit)? = null,
     headerTrailing: (@Composable () -> Unit)? = null,
@@ -84,6 +86,14 @@ fun RpFlowScaffold(
     footer: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit
 ) {
+    if (backTestId != null) {
+        UiTestAction(
+            id = backTestId,
+            enabled = backEnabled,
+            text = "返回",
+            onAction = onBack
+        )
+    }
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()

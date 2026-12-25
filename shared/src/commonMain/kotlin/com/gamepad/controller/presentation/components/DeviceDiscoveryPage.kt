@@ -53,6 +53,7 @@ import com.gamepad.controller.presentation.components.rp.RpSignalBars
 import com.gamepad.controller.presentation.components.rp.RpTag
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 
 @Composable
 fun DeviceDiscoveryPage(
@@ -84,6 +85,7 @@ fun DeviceDiscoveryPage(
         onBack = onBack,
         showBackKeycap = true,
         backEnabled = !connecting,
+        backTestId = "discover.back",
         background = background,
         modifier = modifier,
         rightContentTopAlign = true,
@@ -103,6 +105,15 @@ fun DeviceDiscoveryPage(
         footer = {
             if (state.apSupported) {
                 val rescanFocused = LocalMyDevicesNavController.current?.isFocused("ap_rescan") == true
+                UiTestAction(
+                    id = "discover.rescan",
+                    enabled = !scanning && !connecting,
+                    text = if (scanning) "搜索中" else "重新搜索",
+                    onAction = {
+                        nav?.focus("ap_rescan")
+                        onRescan()
+                    }
+                )
                 RpSecondaryButton(
                     text = if (scanning) "搜索中" else "重新搜索",
                     onClick = {
@@ -272,6 +283,16 @@ private fun DeviceApCard(
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
     val cardId = "ap_card_${device.key}"
     val focused = LocalMyDevicesNavController.current?.isFocused(cardId) == true
+    UiTestAction(
+        id = if (device.isVirtual) {
+            "discover.virtual.item.${device.virtualId ?: device.key}"
+        } else {
+            "discover.item.${device.key}"
+        },
+        enabled = !busy,
+        text = device.ssid,
+        onAction = onClick
+    )
     Column(
         verticalArrangement = Arrangement.spacedBy(
             (metrics.smallSp * 0.22f).dp,
@@ -420,6 +441,15 @@ private fun ExpandedDeviceControls(
                 }
                 val connectId = "ap_connect_${device.key}"
                 val connectFocused = LocalMyDevicesNavController.current?.isFocused(connectId) == true
+                UiTestAction(
+                    id = "discover.connect.${device.virtualId ?: device.key}",
+                    enabled = !busy,
+                    text = if (connecting) "连接中" else "连接",
+                    onAction = {
+                        nav?.focus(connectId)
+                        onConnect(device.key)
+                    }
+                )
                 RpPrimaryButton(
                     text = if (connecting) "连接中" else "连接",
                     onClick = {
@@ -454,6 +484,10 @@ private fun VirtualLinkCard(
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
     val dotSize = (metrics.baseSp * 0.95f).dp
     val linkFocused = LocalMyDevicesNavController.current?.isFocused("ap_link") == true
+    UiTestAction(
+        id = "discover.link.virtual",
+        text = DiscoveryCopy.VIRTUAL_CONNECTION
+    )
     Column(
         verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.35f).dp),
         modifier = modifier
@@ -523,6 +557,13 @@ private fun ApLinkCard(
     val shape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
     val dotSize = (metrics.baseSp * 0.95f).dp
     val linkFocused = LocalMyDevicesNavController.current?.isFocused("ap_link") == true
+    UiTestAction(
+        id = "discover.link.ap",
+        enabled = enabled,
+        text = "AP 直连",
+        selected = selected,
+        onAction = onClick
+    )
     Column(
         verticalArrangement = Arrangement.spacedBy((metrics.smallSp * 0.35f).dp),
         modifier = modifier
@@ -618,6 +659,15 @@ private fun ConnectErrorBar(
             modifier = Modifier.weight(1f)
         )
         val retryFocused = LocalMyDevicesNavController.current?.isFocused("ap_retry") == true
+        UiTestAction(
+            id = "discover.retry",
+            enabled = retryEnabled,
+            text = "重试",
+            onAction = {
+                nav?.focus("ap_retry")
+                onRetry()
+            }
+        )
         RpSecondaryButton(
             text = "重试",
             onClick = {
