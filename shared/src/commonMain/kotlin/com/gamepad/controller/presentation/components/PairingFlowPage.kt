@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.data.auth.PairTiming
 import com.gamepad.controller.data.auth.PairingColors
@@ -396,14 +397,14 @@ private fun ColorPairingPage(
                         color = RpColors.TextPrimary,
                         fontSize = (metrics.baseSp + 3f * metrics.scale).sp,
                         fontWeight = FontWeight.SemiBold,
-                        lineHeight = ((metrics.baseSp + 3f) * 1.25f).sp
+                        lineHeight = 1.45.em
                     )
                     Text(
                         text = if (target?.virtual == true) "虚拟机器人配对提示只在 设置 → 开发者 页显示"
                         else "请查看胸前配对指示灯，勿与电量或告警灯混淆",
                         color = RpColors.TextSecondary,
                         fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
-                        lineHeight = ((metrics.smallSp + 1f) * 1.35f).sp
+                        lineHeight = 1.45.em
                     )
                     if (!page.notice.isNullOrBlank()) {
                         RpBanner(
@@ -437,7 +438,7 @@ private fun ColorPairingPage(
                             text = inlineError,
                             color = RpColors.DangerText,
                             fontSize = metrics.smallSp.sp,
-                            lineHeight = (metrics.smallSp * 1.35f).sp
+                            lineHeight = 1.45.em
                         )
                     }
                     Row(
@@ -729,14 +730,14 @@ private fun CodePairingPage(
                         color = RpColors.TextPrimary,
                         fontSize = (metrics.baseSp + 3f * metrics.scale).sp,
                         fontWeight = FontWeight.SemiBold,
-                        lineHeight = ((metrics.baseSp + 3f) * 1.25f).sp
+                        lineHeight = 1.45.em
                     )
                     Text(
                         text = if (target?.virtual == true) "配对提示只在 设置 → 开发者 页显示；请记下后在此填写。"
                         else "配对码打印在机器人服务日志中；连续输错 6 次将封禁 2 小时。",
                         color = RpColors.TextSecondary,
                         fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
-                        lineHeight = ((metrics.smallSp + 1f) * 1.35f).sp
+                        lineHeight = 1.45.em
                     )
                     if (!page.notice.isNullOrBlank()) {
                         RpBanner(
@@ -796,7 +797,7 @@ private fun CodePairingPage(
                             text = inlineError,
                             color = RpColors.DangerText,
                             fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
-                            lineHeight = (metrics.smallSp * 1.45f).sp
+                            lineHeight = 1.45.em
                         )
                     }
                     if (state.remainingAttempts != null &&
@@ -916,7 +917,7 @@ private fun OccupiedPage(
                 text = info.reason,
                 color = RpColors.TextSoft,
                 fontSize = (metrics.baseSp + 0.5f * metrics.scale).sp,
-                lineHeight = ((metrics.baseSp + 0.5f) * 1.55f).sp
+                lineHeight = 1.45.em
             )
         }
     }
@@ -1058,7 +1059,7 @@ private fun PairingModalOverlay(
                 text = modal.message,
                 color = RpColors.TextSoft,
                 fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
-                lineHeight = ((metrics.smallSp + 1.5f) * 1.5f).sp
+                lineHeight = 1.45.em
             )
             if (outcome != null) {
                 Column(

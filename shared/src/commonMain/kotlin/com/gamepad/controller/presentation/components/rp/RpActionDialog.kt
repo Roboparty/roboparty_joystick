@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -92,7 +93,7 @@ fun RpActionDialog(
                     text = message,
                     color = RpColors.TextSoft,
                     fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
-                    lineHeight = ((metrics.smallSp + 1.5f) * 1.5f).sp,
+                    lineHeight = 1.45.em,
                     modifier = Modifier.verticalScroll(rememberScrollState())
                 )
                 Spacer(Modifier.height((metrics.smallSp * 0.15f).dp))

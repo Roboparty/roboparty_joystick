@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.data.auth.ColorFlashPhase
 import com.gamepad.controller.data.auth.PairingColors
@@ -207,7 +208,7 @@ fun VirtualPairingLampContent(
                     text = "在配对页输入这 6 位配对码完成配对；成功或取消后窗口自动关闭",
                     color = RpColors.TextMuted,
                     fontSize = 11.sp,
-                    lineHeight = 16.sp,
+                    lineHeight = 1.45.em,
                     textAlign = TextAlign.Center
                 )
             }

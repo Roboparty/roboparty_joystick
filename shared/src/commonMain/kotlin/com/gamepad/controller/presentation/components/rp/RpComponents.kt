@@ -39,6 +39,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.domain.model.RobotBodyState
 import com.gamepad.controller.domain.model.TerminalType
@@ -81,7 +82,7 @@ fun RpKeycap(
             text = label,
             color = foreground,
             fontSize = fontSizeDp.sp,
-            lineHeight = fontSizeDp.sp,
+            lineHeight = 1.45.em,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             style = rpCenteredTextStyle(),

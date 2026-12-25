@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.gamepad.controller.data.model.enums.ConnectionStatus
@@ -428,7 +429,7 @@ private fun PrimaryCta(
                 text = cta.label,
                 color = RpColors.TextPrimary,
                 fontSize = (metrics.baseSp + 1f * metrics.scale).sp,
-                lineHeight = (metrics.baseSp + 2f * metrics.scale).sp,
+                lineHeight = 1.45.em,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -439,7 +440,7 @@ private fun PrimaryCta(
                     text = cta.subtitle,
                     color = RpColors.TextSecondary,
                     fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp,
-                    lineHeight = (metrics.smallSp + 0.5f * metrics.scale).sp,
+                    lineHeight = 1.45.em,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = rpCenteredTextStyle()
@@ -510,10 +511,7 @@ private fun HomeFeatureRow(
                     if (compact) metrics.baseSp - 0.5f
                     else metrics.baseSp + 0.5f * metrics.scale
                     ).sp,
-                lineHeight = (
-                    if (compact) metrics.baseSp
-                    else metrics.baseSp + 1.5f * metrics.scale
-                    ).sp,
+                lineHeight = 1.45.em,
                 fontWeight = if (compact) FontWeight.Medium else FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -524,7 +522,7 @@ private fun HomeFeatureRow(
                     text = feature.meta,
                     color = RpColors.TextSecondary,
                     fontSize = (metrics.smallSp - 1f * metrics.scale).coerceAtLeast(9f).sp,
-                    lineHeight = (metrics.smallSp - 0.5f * metrics.scale).sp,
+                    lineHeight = 1.45.em,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = rpCenteredTextStyle()

@@ -82,6 +82,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.gamepad.controller.domain.model.TerminalType
@@ -1539,7 +1540,7 @@ private fun ControlConfirmOverlay(
                 text = request.kind.body,
                 color = RpColors.TextSoft,
                 fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
-                lineHeight = ((metrics.smallSp + 1.5f) * 1.5f).sp
+                lineHeight = 1.45.em
             )
             Spacer(Modifier.height((metrics.smallSp * 0.15f).dp))
             UiTestAction(id = "control.dialog.cancel", text = "取消", onAction = onCancel)
@@ -1756,7 +1757,7 @@ private fun ControlSafetyStatusMask(
                 text = description,
                 color = RpColors.TextSoft,
                 fontSize = (metrics.smallSp + 1.0f * metrics.scale).sp,
-                lineHeight = ((metrics.smallSp + 1.0f) * 1.45f).sp,
+                lineHeight = 1.45.em,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
             if (kind == ControlMaskKind.STOPPED_LOCKED && stopUi.connectionInterrupted) {
@@ -2008,7 +2009,7 @@ private fun ConnectionInterruptedNotice(metrics: RpLayoutMetrics) {
                 "请使用现场独立硬件急停或吊绳确认安全。",
             color = RpColors.DangerFg,
             fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp,
-            lineHeight = ((metrics.smallSp - 0.5f) * 1.4f).sp
+            lineHeight = 1.45.em
         )
     }
 }
@@ -2157,7 +2158,7 @@ private fun EndControlHoistOverlay(
                 text = ControlConfirmKind.DISABLE_HANG_SUPPORT.body,
                 color = RpColors.TextSoft,
                 fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
-                lineHeight = ((metrics.smallSp + 1.5f) * 1.5f).sp
+                lineHeight = 1.45.em
             )
             Text(
                 text = "确认后将发送失能请求，只有机器人真实确认失能后才进入「控制已结束」。",

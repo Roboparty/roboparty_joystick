@@ -74,6 +74,7 @@ import com.gamepad.controller.presentation.platform.PlatformBackHandler
 import com.gamepad.controller.presentation.stage.StageView
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.UiTestAction
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
@@ -666,6 +667,12 @@ fun AppShell(
         }
 
         if (state.toastMessage != null && !state.controlSafetyMaskVisible) {
+            UiTestAction(
+                id = "app.toast",
+                enabled = false,
+                text = state.toastMessage,
+                kind = "status"
+            )
             val toastModifier = if (session.route == AppRoute.CONTROL) {
                 Modifier
                     .align(Alignment.BottomCenter)

@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.domain.model.ConfirmDisconnectDecision
 import com.gamepad.controller.domain.model.ConfirmDisconnectPolicy
@@ -363,7 +364,7 @@ private fun ConfirmErrorNotice(
                 text = description,
                 color = RpColors.DangerFg.copy(alpha = 0.9f),
                 fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                lineHeight = ((metrics.smallSp + 0.5f) * 1.45f).sp
+                lineHeight = 1.45.em
             )
         }
     }
@@ -552,7 +553,7 @@ private fun ConfirmModalOverlay(
                 text = modal.message,
                 color = RpColors.TextSoft,
                 fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
-                lineHeight = ((metrics.smallSp + 1.5f) * 1.5f).sp
+                lineHeight = 1.45.em
             )
             Spacer(Modifier.height((metrics.smallSp * 0.15f).dp))
             val secondary = modal.secondaryLabel

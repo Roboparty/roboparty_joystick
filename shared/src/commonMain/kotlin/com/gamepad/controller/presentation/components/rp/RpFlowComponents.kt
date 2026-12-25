@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.theme.RpColors
@@ -417,7 +418,7 @@ fun RpNoticeCard(
             text = text,
             color = RpColors.TextSoft,
             fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
-            lineHeight = (metrics.smallSp * 1.65f).sp,
+            lineHeight = 1.45.em,
             modifier = Modifier.weight(1f)
         )
     }

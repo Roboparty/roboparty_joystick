@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.domain.model.SafetyChecklistItem
 import com.gamepad.controller.domain.model.SafetyNoticeCopy
@@ -158,7 +159,7 @@ fun SafetyNoticeModal(
                         text = SafetyNoticeCopy.subtitle(state.robotName),
                         color = RpColors.TextSecondary,
                         fontSize = (metrics.smallSp + 2f * metrics.scale).sp,
-                        lineHeight = ((metrics.smallSp + 2f) * 1.4f).sp,
+                        lineHeight = 1.45.em,
                         maxLines = 2
                     )
                 }
@@ -306,7 +307,7 @@ private fun SafetyChecklistRow(
                 text = item.description,
                 color = RpColors.TextSoft,
                 fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
-                lineHeight = ((metrics.smallSp + 1.5f) * 1.42f).sp
+                lineHeight = 1.45.em
             )
         }
         if (metrics.hasGamepad) {

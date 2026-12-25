@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.domain.model.AppSessionEvent
 import com.gamepad.controller.domain.model.AppSessionState
@@ -434,7 +435,7 @@ private fun HomeToolButton(
                 text = tool.label,
                 color = if (focused || tool.pressed) RpColors.TextPrimary else RpColors.TextSecondary,
                 fontSize = metrics.smallSp.sp,
-                lineHeight = (metrics.smallSp * 1.15f).sp,
+                lineHeight = 1.45.em,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = rpCenteredTextStyle()

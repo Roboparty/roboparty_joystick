@@ -69,6 +69,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
@@ -516,7 +517,7 @@ private fun ApPasswordPage(
                     text = passwordError,
                     color = RpColors.DangerText,
                     fontSize = (metrics.smallSp + 1.5f * metrics.scale).sp,
-                    lineHeight = (metrics.smallSp * 1.45f).sp
+                    lineHeight = 1.45.em
                 )
             }
             Spacer(Modifier.height((metrics.smallSp * 0.15f).dp))
@@ -568,7 +569,7 @@ private fun ApPasswordPage(
                         text = "正在连接热点… 如系统弹出 Wi-Fi 确认框，请点击「连接」",
                         color = RpColors.BrandText,
                         fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                        lineHeight = (metrics.smallSp * 1.4f).sp,
+                        lineHeight = 1.45.em,
                         modifier = Modifier.weight(1f)
                     )
                 }

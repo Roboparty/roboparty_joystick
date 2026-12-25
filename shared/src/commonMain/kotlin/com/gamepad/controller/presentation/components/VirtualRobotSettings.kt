@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.data.virtual.VirtualTargets
 import com.gamepad.controller.domain.model.DeveloperUiState
@@ -126,7 +127,7 @@ fun VirtualRobotManagementSection(
                 text = "型号固定 RP1.3；添加后自动生成不过期的虚拟配对提示（灯色序列或 6 位码）",
                 color = RpColors.TextSecondary,
                 fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                lineHeight = (metrics.smallSp * 1.4f).sp
+                lineHeight = 1.45.em
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -381,7 +382,7 @@ private fun VirtualRobotCard(
                 text = "请记下后在配对页填写；默认不过期，只有点「刷新提示」才会换新序列/码",
                 color = RpColors.TextMuted,
                 fontSize = (metrics.smallSp - 0.5f * metrics.scale).sp,
-                lineHeight = (metrics.smallSp * 1.35f).sp
+                lineHeight = 1.45.em
             )
         }
 

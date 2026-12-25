@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -598,7 +599,7 @@ private fun SettingsTab(
             text = group.label,
             color = if (selected) RpColors.TextPrimary else RpColors.TextSecondary,
             fontSize = (metrics.baseSp - 0.5f * metrics.scale).sp,
-            lineHeight = (metrics.baseSp + 0.5f * metrics.scale).sp,
+            lineHeight = 1.45.em,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -644,7 +645,7 @@ private fun MotionSettingsPane(
                 text = "调整机器人移动时的最大允许速度；重新连接后高于 0.8 m/s 时将自动回退至安全默认值",
                 color = RpColors.TextSecondary,
                 fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
-                lineHeight = (metrics.smallSp * 1.45f).sp
+                lineHeight = 1.45.em
             )
         }
 
@@ -967,7 +968,7 @@ private fun ControllerSettingsPane(
                     text = "在关键状态变化与安全提示时提供轻量振动反馈",
                     color = RpColors.TextSecondary,
                     fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
-                    lineHeight = (metrics.smallSp * 1.45f).sp
+                    lineHeight = 1.45.em
                 )
             }
             Row(
@@ -1033,7 +1034,7 @@ private fun HighSpeedWarningDialog(
                     text = SettingsCenterPolicy.highSpeedWarningBody(targetTenths),
                     color = RpColors.TextSecondary,
                     fontSize = (metrics.baseSp - 1f * metrics.scale).coerceAtLeast(13f).sp,
-                    lineHeight = (metrics.baseSp * 1.45f).sp
+                    lineHeight = 1.45.em
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),

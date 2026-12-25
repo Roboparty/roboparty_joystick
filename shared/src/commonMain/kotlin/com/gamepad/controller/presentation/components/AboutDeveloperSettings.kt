@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -350,7 +351,7 @@ fun DeveloperSettingsPane(
                         text = "关闭会断开虚拟连接并隐藏开发者页与虚拟设备，虚拟机器人记录保留",
                         color = RpColors.TextSecondary,
                         fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                        lineHeight = (metrics.smallSp * 1.4f).sp
+                        lineHeight = 1.45.em
                     )
                 }
                 Row(
@@ -409,7 +410,7 @@ fun DeveloperSettingsPane(
                         text = "默认关闭；开启后在虚拟机器人卡片里显示连接/租约/帧计数/最近输入/停止回执",
                         color = RpColors.TextSecondary,
                         fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                        lineHeight = (metrics.smallSp * 1.4f).sp
+                        lineHeight = 1.45.em
                     )
                 }
                 RpToggleSwitch(
@@ -513,7 +514,7 @@ fun DeveloperConfirmDialog(
                     text = message,
                     color = RpColors.TextSecondary,
                     fontSize = (metrics.baseSp).sp,
-                    lineHeight = (metrics.baseSp * 1.45f).sp
+                    lineHeight = 1.45.em
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),

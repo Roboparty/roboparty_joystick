@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.domain.model.AppRoute
 import com.gamepad.controller.domain.model.AppSessionState
@@ -339,7 +340,7 @@ private fun GuideCardRow(
             text = topic.title,
             color = RpColors.TextPrimary,
             fontSize = (metrics.baseSp + 1.5f * metrics.scale).sp,
-            lineHeight = (metrics.baseSp + 2f * metrics.scale).sp,
+            lineHeight = 1.45.em,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -415,7 +416,7 @@ private fun GuideArticlesView(
                             text = article.body,
                             color = RpColors.TextSoft,
                             fontSize = (metrics.smallSp + 2f * metrics.scale).sp,
-                            lineHeight = ((metrics.smallSp + 2f) * 1.55f).sp
+                            lineHeight = 1.45.em
                         )
                     }
                 }
@@ -468,7 +469,7 @@ private fun GuideSafetyView(
                         text = doc.body,
                         color = RpColors.TextSoft,
                         fontSize = (metrics.smallSp + 2.5f * metrics.scale).sp,
-                        lineHeight = ((metrics.smallSp + 2.5f) * 1.55f).sp
+                        lineHeight = 1.45.em
                     )
                 }
             }

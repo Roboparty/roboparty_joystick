@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.domain.model.DiscoveredAp
 import com.gamepad.controller.domain.model.DiscoveryCopy
@@ -265,7 +266,7 @@ private fun DiscoverStateCard(
             text = description,
             color = RpColors.TextSecondary,
             fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
-            lineHeight = (metrics.smallSp * 1.55f).sp,
+            lineHeight = 1.45.em,
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -539,7 +540,7 @@ private fun VirtualLinkCard(
             text = "本机模拟 · 配对提示请到 设置 → 开发者 页查看",
             color = RpColors.TextSecondary,
             fontSize = metrics.smallSp.sp,
-            lineHeight = (metrics.smallSp * 1.35f).sp,
+            lineHeight = 1.45.em,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
@@ -623,7 +624,7 @@ private fun ApLinkCard(
             text = "直连机器人热点 · 连接期间通常无法联网",
             color = RpColors.TextSecondary,
             fontSize = metrics.smallSp.sp,
-            lineHeight = (metrics.smallSp * 1.35f).sp,
+            lineHeight = 1.45.em,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
@@ -655,7 +656,7 @@ private fun ConnectErrorBar(
             text = message,
             color = RpColors.DangerFg,
             fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-            lineHeight = (metrics.smallSp * 1.35f).sp,
+            lineHeight = 1.45.em,
             modifier = Modifier.weight(1f)
         )
         val retryFocused = LocalMyDevicesNavController.current?.isFocused("ap_retry") == true

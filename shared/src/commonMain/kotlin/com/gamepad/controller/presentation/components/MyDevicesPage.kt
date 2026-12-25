@@ -44,6 +44,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.domain.model.DeviceSummary
@@ -552,7 +553,7 @@ private fun CurrentDeviceCard(
                     text = MyDevicesPolicy.currentCardMeta(record, speedLabel),
                     color = RpColors.TextSecondary,
                     fontSize = (metrics.smallSp + 1f * metrics.scale).sp,
-                    lineHeight = ((metrics.smallSp + 1f) * 1.4f * metrics.scale).sp,
+                    lineHeight = 1.45.em,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -795,7 +796,7 @@ private fun HistoryDeviceRow(
                 text = record.metaLine,
                 color = RpColors.TextSecondary,
                 fontSize = (metrics.smallSp + 0.5f * metrics.scale).sp,
-                lineHeight = ((metrics.smallSp + 0.5f) * 1.35f * metrics.scale).sp,
+                lineHeight = 1.45.em,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
