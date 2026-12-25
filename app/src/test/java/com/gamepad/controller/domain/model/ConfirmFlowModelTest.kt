@@ -574,6 +574,33 @@ class ConfirmFlowModelTest {
         assertTrue(unknownMessage.contains("状态未知"))
     }
 
+    @Test
+    fun endControlWithConfirmedStopAllowsStaleOrExitedBodyState() {
+        val fresh = connectedState()
+        val inSession = ConfirmFlowReducer.reduce(fresh, ConfirmFlowEvent.StartControl)
+        for (bodyState in listOf(RobotBodyState.STALE, RobotBodyState.UNKNOWN, RobotBodyState.RESET)) {
+            assertEquals(
+                EndControlDecision.ALLOW,
+                EndControlSessionPolicy.decide(inSession, bodyState, stopConfirmed = true)
+            )
+            val ended = ConfirmFlowReducer.reduce(
+                inSession,
+                ConfirmFlowEvent.SessionEnded(bodyState, stopConfirmed = true)
+            )
+            assertEquals(ConfirmPageMode.SESSION_ENDED, ended.mode)
+            assertTrue(ended.sessionEnded)
+            assertFalse(ended.inSession)
+        }
+        assertEquals(
+            EndControlDecision.BLOCK_DISCONNECTED,
+            EndControlSessionPolicy.decide(
+                inSession.copy(connected = false),
+                RobotBodyState.STALE,
+                stopConfirmed = true
+            )
+        )
+    }
+
     // ==================== 断开策略 ====================
 
     @Test

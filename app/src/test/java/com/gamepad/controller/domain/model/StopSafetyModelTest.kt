@@ -647,28 +647,17 @@ class StopSafetyModelTest {
     )
 
     @Test
-    fun endControlRunsStopConfirmHoistConfirmDisableThenT23() {
+    fun endControlStopsAndCompletesWithoutHoistOrDisableConfirm() {
         var t = EndControlReducer.reduce(EndControlState(), startEvent())
         assertTrue(t.state.active)
         assertEquals(EndControlStep.STOPPING, t.state.step)
         assertEquals(listOf(EndControlEffect.SendStopRequest), t.effects)
 
-        t = EndControlReducer.reduce(t.state, EndControlEvent.StopConfirmed(RobotBodyState.DISABLED))
-        assertEquals(EndControlStep.AWAIT_HOIST_CONFIRM, t.state.step)
-        assertEquals(listOf(EndControlEffect.ShowHoistConfirm), t.effects)
-        assertTrue(t.state.awaitingHoistConfirm)
-
-        t = EndControlReducer.reduce(t.state, EndControlEvent.HoistConfirmed(RobotBodyState.ENABLED))
-        assertEquals(EndControlStep.DISABLING, t.state.step)
-        assertEquals(listOf(EndControlEffect.RequestDisable), t.effects)
-
-        t = EndControlReducer.reduce(t.state, EndControlEvent.DisableConfirmed(RobotBodyState.ENABLED))
-        assertEquals(EndControlStep.DISABLING, t.state.step)
-        assertTrue(t.effects.isEmpty())
-
-        t = EndControlReducer.reduce(t.state, EndControlEvent.DisableConfirmed(RobotBodyState.DISABLED))
+        // 停止确认意味着推理进程已被终止、电机析构失能：直接完成，不再弹确认。
+        t = EndControlReducer.reduce(t.state, EndControlEvent.StopConfirmed(RobotBodyState.INFERENCE))
         assertEquals(EndControlStep.COMPLETED, t.state.step)
         assertFalse(t.state.active)
+        assertFalse(t.state.awaitingHoistConfirm)
         assertEquals(listOf(EndControlEffect.CompleteSessionEnded), t.effects)
     }
 
@@ -678,11 +667,13 @@ class StopSafetyModelTest {
         assertEquals(EndControlStep.COMPLETED, t.state.step)
         assertEquals(listOf(EndControlEffect.CompleteSessionEnded), t.effects)
 
-        // After stop confirmation and hoist confirmation, confirmed-disabled goes straight to T-23.
-        t = EndControlReducer.reduce(EndControlState(), startEvent())
-        t = EndControlReducer.reduce(t.state, EndControlEvent.StopConfirmed(RobotBodyState.DISABLED))
-        t = EndControlReducer.reduce(t.state, EndControlEvent.HoistConfirmed(RobotBodyState.DISABLED))
+        // 停止已确认后即使 SkillState 过期/未知，也视为已失能直接进 T-23。
+        t = EndControlReducer.reduce(
+            EndControlState(),
+            startEvent(body = RobotBodyState.STALE, stopStage = StopStage.CONFIRMED, stateUnknown = true)
+        )
         assertEquals(EndControlStep.COMPLETED, t.state.step)
+        assertFalse(t.state.active)
         assertEquals(listOf(EndControlEffect.CompleteSessionEnded), t.effects)
     }
 
@@ -712,7 +703,7 @@ class StopSafetyModelTest {
     }
 
     @Test
-    fun endControlWaitsForInFlightStopAndHandlesFailureWithoutFakeDisabled() {
+    fun endControlWaitsForInFlightStopThenCompletes() {
         val waiting = EndControlReducer.reduce(
             EndControlState(),
             startEvent(stopStage = StopStage.REQUEST_SENT)
@@ -721,16 +712,28 @@ class StopSafetyModelTest {
         assertEquals(EndControlStep.STOPPING, waiting.state.step)
         assertTrue(waiting.effects.isEmpty())
 
-        var t = EndControlReducer.reduce(EndControlState(), startEvent())
-        t = EndControlReducer.reduce(t.state, EndControlEvent.StopConfirmed(RobotBodyState.DISABLED))
-        t = EndControlReducer.reduce(t.state, EndControlEvent.HoistConfirmed(RobotBodyState.ENABLED))
-        val failed = EndControlReducer.reduce(t.state, EndControlEvent.DisableFailed("robot rejected"))
+        val confirmed = EndControlReducer.reduce(
+            waiting.state,
+            EndControlEvent.StopConfirmed(RobotBodyState.INFERENCE)
+        )
+        assertEquals(EndControlStep.COMPLETED, confirmed.state.step)
+        assertFalse(confirmed.state.active)
+        assertEquals(listOf(EndControlEffect.CompleteSessionEnded), confirmed.effects)
+    }
+
+    @Test
+    fun endControlLegacyDisablePathHandlesFailureWithoutFakeDisabled() {
+        val disabling = EndControlState(active = true, step = EndControlStep.DISABLING)
+        val failed = EndControlReducer.reduce(
+            disabling,
+            EndControlEvent.DisableFailed("robot rejected")
+        )
         assertEquals(EndControlStep.BLOCKED, failed.state.step)
         assertFalse(failed.state.active)
         assertTrue(failed.effects.any { it is EndControlEffect.Blocked })
         assertFalse(failed.effects.any { it == EndControlEffect.CompleteSessionEnded })
 
-        val timedOut = EndControlReducer.reduce(t.state, EndControlEvent.DisableTimedOut)
+        val timedOut = EndControlReducer.reduce(disabling, EndControlEvent.DisableTimedOut)
         assertEquals(EndControlStep.BLOCKED, timedOut.state.step)
         assertTrue(timedOut.effects.contains(EndControlEffect.RequestResync))
         assertFalse(timedOut.effects.contains(EndControlEffect.CompleteSessionEnded))
@@ -738,17 +741,15 @@ class StopSafetyModelTest {
 
     @Test
     fun endControlHoistConfirmCancelReturnsIdleButCannotCancelInFlightDisable() {
-        var t = EndControlReducer.reduce(EndControlState(), startEvent())
-        t = EndControlReducer.reduce(t.state, EndControlEvent.StopConfirmed(RobotBodyState.DISABLED))
-        assertEquals(EndControlStep.AWAIT_HOIST_CONFIRM, t.state.step)
-        val cancelled = EndControlReducer.reduce(t.state, EndControlEvent.Cancel)
+        val awaiting = EndControlState(active = true, step = EndControlStep.AWAIT_HOIST_CONFIRM)
+        assertEquals(EndControlStep.AWAIT_HOIST_CONFIRM, awaiting.step)
+        assertTrue(awaiting.awaitingHoistConfirm)
+        val cancelled = EndControlReducer.reduce(awaiting, EndControlEvent.Cancel)
         assertEquals(EndControlStep.IDLE, cancelled.state.step)
         assertFalse(cancelled.state.active)
 
-        t = EndControlReducer.reduce(EndControlState(), startEvent())
-        t = EndControlReducer.reduce(t.state, EndControlEvent.StopConfirmed(RobotBodyState.DISABLED))
-        t = EndControlReducer.reduce(t.state, EndControlEvent.HoistConfirmed(RobotBodyState.ENABLED))
-        val still = EndControlReducer.reduce(t.state, EndControlEvent.Cancel)
+        val disabling = EndControlState(active = true, step = EndControlStep.DISABLING)
+        val still = EndControlReducer.reduce(disabling, EndControlEvent.Cancel)
         assertEquals(EndControlStep.DISABLING, still.state.step)
         assertTrue(still.state.active)
     }

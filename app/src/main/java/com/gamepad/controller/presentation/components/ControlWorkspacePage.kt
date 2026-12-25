@@ -1874,7 +1874,7 @@ private fun EndControlStepsHint(
     metrics: RpLayoutMetrics
 ) {
     val text = when (endControl.step) {
-        EndControlStep.STOPPING -> "结束控制流程：等待停止确认 → 吊绳确认 → 失能 → 控制结束"
+        EndControlStep.STOPPING -> "结束控制流程：等待停止确认 → 控制结束"
         EndControlStep.AWAIT_HOIST_CONFIRM -> "下一步：确认已挂好吊绳"
         EndControlStep.DISABLING, EndControlStep.AWAIT_DISABLE_CONFIRM ->
             "正在发送失能请求并等待机器人确认"

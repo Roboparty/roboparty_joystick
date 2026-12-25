@@ -59,8 +59,10 @@ data class EndControlTransition(
 )
 
 /**
- * 结束控制闭环：停止确认 → 吊绳确认 → 真实失能确认 → T-23。
- * 请求失败保持原态；超时进入状态未知并主动重同步；未确认失能绝不进入 T-23。
+ * 结束控制闭环：停止确认 → T-23。
+ * 停止请求会终止推理进程，推理节点析构 `deinit_motors()` 使电机失能；因此
+ * 停止已确认即视为已失能，不再要求吊绳/失能二次确认，也不依赖随后可能已
+ * 过期的 `SkillState`。请求失败保持原态；未确认停止/失能绝不进入 T-23。
  */
 object EndControlReducer {
 
@@ -70,10 +72,7 @@ object EndControlReducer {
             if (!state.active || state.step != EndControlStep.STOPPING) {
                 EndControlTransition(state)
             } else {
-                EndControlTransition(
-                    state.copy(step = EndControlStep.AWAIT_HOIST_CONFIRM, blockReason = null),
-                    listOf(EndControlEffect.ShowHoistConfirm)
-                )
+                completed(state)
             }
         }
         is EndControlEvent.HoistConfirmed -> when {
@@ -145,15 +144,6 @@ object EndControlReducer {
                 listOf(EndControlEffect.Blocked(BLOCK_NOT_SESSION))
             )
         }
-        if (event.stateUnknown ||
-            event.bodyState == RobotBodyState.UNKNOWN ||
-            event.bodyState == RobotBodyState.STALE
-        ) {
-            return EndControlTransition(
-                EndControlState(step = EndControlStep.BLOCKED, blockReason = BLOCK_UNKNOWN),
-                listOf(EndControlEffect.Blocked(BLOCK_UNKNOWN))
-            )
-        }
         if (event.protectFailed) {
             return EndControlTransition(
                 EndControlState(step = EndControlStep.BLOCKED, blockReason = BLOCK_PROTECT_FAILED),
@@ -166,26 +156,30 @@ object EndControlReducer {
                 listOf(EndControlEffect.Blocked(BLOCK_STOP_UNCONFIRMED))
             )
         }
-        if (event.bodyState == RobotBodyState.DISABLED) {
+        // 停止已确认（推理进程已被终止、电机由析构失能）或本体已明确失能：
+        // 即使随后 SkillState 过期也直接完成，不再弹失能/吊绳确认。
+        if (event.stopStage == StopStage.CONFIRMED ||
+            event.bodyState == RobotBodyState.DISABLED
+        ) {
+            return completed(state)
+        }
+        if (event.stateUnknown ||
+            event.bodyState == RobotBodyState.UNKNOWN ||
+            event.bodyState == RobotBodyState.STALE
+        ) {
             return EndControlTransition(
-                EndControlState(step = EndControlStep.COMPLETED),
-                listOf(EndControlEffect.CompleteSessionEnded)
+                EndControlState(step = EndControlStep.BLOCKED, blockReason = BLOCK_UNKNOWN),
+                listOf(EndControlEffect.Blocked(BLOCK_UNKNOWN))
             )
         }
         if (event.stopStage == StopStage.REQUEST_SENT || event.stopStage == StopStage.RECEIVED) {
-            // Stop already in flight; wait for its confirmed receipt before hoist confirmation.
+            // Stop already in flight; wait for its confirmed receipt to finish end control.
             return EndControlTransition(
                 state.copy(
                     active = true,
                     step = EndControlStep.STOPPING,
                     blockReason = null
                 )
-            )
-        }
-        if (event.stopStage == StopStage.CONFIRMED) {
-            return EndControlTransition(
-                EndControlState(active = true, step = EndControlStep.AWAIT_HOIST_CONFIRM),
-                listOf(EndControlEffect.ShowHoistConfirm)
             )
         }
         return EndControlTransition(

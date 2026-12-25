@@ -114,13 +114,13 @@ class StopCommandHandler(
         CommandSpec(
             listOf("stop", "end"),
             "stop end",
-            "结束控制：停止确认→吊绳确认→失能→T-23（与界面同实现）",
+            "结束控制：停止确认（或已失能）后直接进 T-23，不再弹吊绳/失能确认（与界面同实现）",
             acceptsArgs = false
         ) { backend.endControl() },
         CommandSpec(
             listOf("stop", "end-confirm"),
             "stop end-confirm",
-            "确认已挂好吊绳并继续结束控制",
+            "兼容旧结束控制吊绳确认（当前停止确认后直接结束，无待确认则返回未就绪）",
             acceptsArgs = false
         ) { backend.confirmHoist() },
         CommandSpec(

@@ -1602,31 +1602,62 @@ class RobotControlViewModel @Inject constructor(
     }
 
     private fun completeEndControlSession() {
-        val body = currentBodyStatus()
-        val before = _confirmState.value
-        val decision = EndControlSessionPolicy.decide(before, body.state)
-        if (decision != EndControlDecision.ALLOW) {
-            val reason = EndControlSessionPolicy.message(decision, body)
-            _endControlState.value = EndControlState(
-                step = EndControlStep.BLOCKED,
-                blockReason = reason
+        val seq = ++endControlDisableSeq
+        endControlDisableJob?.cancel()
+        endControlDisableJob = viewModelScope.launch {
+            cancelControlStateRequest()
+            zeroAllWorkspaceMotionInputs()
+            val stop = _stopFeedback.value
+            val stopConfirmed = StopSafetyPolicy.isConfirmed(stop) || stop.stoppedLocked
+            if (stopConfirmed || _uiState.value.isEstopping) {
+                val cleared = controlChannel.clearEstop()
+                if (seq != endControlDisableSeq) return@launch
+                if (!cleared) {
+                    val reason = "解除停止锁存失败，无法完成结束控制；请重试"
+                    _endControlState.value = EndControlState(
+                        step = EndControlStep.BLOCKED,
+                        blockReason = reason
+                    )
+                    showUiToast(reason, warn = true)
+                    return@launch
+                }
+                _stopFeedback.value = StopSafetyReducer.reduce(
+                    _stopFeedback.value,
+                    StopEvent.LockCleared
+                )
+                syncLegacyEstopState(_stopFeedback.value)
+            }
+            val body = currentBodyStatus()
+            val before = _confirmState.value
+            val decision = EndControlSessionPolicy.decide(before, body.state, stopConfirmed)
+            if (decision != EndControlDecision.ALLOW) {
+                val reason = EndControlSessionPolicy.message(decision, body)
+                _endControlState.value = EndControlState(
+                    step = EndControlStep.BLOCKED,
+                    blockReason = reason
+                )
+                showUiToast(reason, warn = true)
+                return@launch
+            }
+            if (seq != endControlDisableSeq) return@launch
+            val next = ConfirmFlowReducer.reduce(
+                before,
+                ConfirmFlowEvent.SessionEnded(body.state, stopConfirmed)
             )
-            showUiToast(reason, warn = true)
-            return
+            _confirmState.value = next
+            stopTimeoutJob?.cancel()
+            stopTimeoutJob = null
+            _stopFeedback.value = StopSafetyReducer.reduce(
+                _stopFeedback.value,
+                StopEvent.LockCleared
+            )
+            syncLegacyEstopState(_stopFeedback.value)
+            _endControlState.value = EndControlState()
+            endControlDisableJob = null
+            onControlWorkspaceLeft()
+            dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
+            showUiToast("机器人已失能，控制已结束")
         }
-        val next = ConfirmFlowReducer.reduce(before, ConfirmFlowEvent.SessionEnded(body.state))
-        _confirmState.value = next
-        stopTimeoutJob?.cancel()
-        stopTimeoutJob = null
-        _stopFeedback.value = StopSafetyReducer.reduce(
-            _stopFeedback.value,
-            StopEvent.LockCleared
-        )
-        syncLegacyEstopState(_stopFeedback.value)
-        _endControlState.value = EndControlState()
-        onControlWorkspaceLeft()
-        dispatchSession(AppSessionEvent.OpenRoute(AppRoute.CONFIRM))
-        showUiToast("机器人已失能，控制已结束")
     }
 
     private fun startEndControlDisable() {
@@ -3431,19 +3462,21 @@ class RobotControlViewModel @Inject constructor(
             if (!before.inSession) {
                 return CommandReply.notReady(EndControlReducer.BLOCK_NOT_SESSION)
             }
-            if (body.state == RobotBodyState.UNKNOWN || body.state == RobotBodyState.STALE ||
-                ui.stateUnknown
+            val stop = _stopFeedback.value
+            val stopConfirmed = StopSafetyPolicy.isConfirmed(stop)
+            if (!stopConfirmed &&
+                (body.state == RobotBodyState.UNKNOWN || body.state == RobotBodyState.STALE ||
+                    ui.stateUnknown)
             ) {
                 return CommandReply.notReady(EndControlReducer.BLOCK_UNKNOWN)
             }
             if (protectionBlocksEndControl()) {
                 return CommandReply.notReady(EndControlReducer.BLOCK_PROTECT_FAILED)
             }
-            val stop = _stopFeedback.value
             if (StopSafetyPolicy.isUnconfirmed(stop)) {
                 return CommandReply.notReady(EndControlReducer.BLOCK_STOP_UNCONFIRMED)
             }
-            if (body.state == RobotBodyState.DISABLED) {
+            if (body.state == RobotBodyState.DISABLED && !stopConfirmed) {
                 if (!endControlSession()) {
                     return CommandReply.notReady("当前没有进行中的控制会话")
                 }
@@ -3454,12 +3487,12 @@ class RobotControlViewModel @Inject constructor(
             if (state.step == EndControlStep.BLOCKED) {
                 return CommandReply.notReady(state.blockReason ?: "无法结束控制")
             }
-            if (state.step == EndControlStep.COMPLETED) {
+            if (state.step == EndControlStep.COMPLETED || _confirmState.value.sessionEnded) {
                 return CommandReply.ok("session ended; poll: confirm status")
             }
             return CommandReply.ok(
                 "end control started step=${state.step.name.lowercase()}; " +
-                    "wait stop confirmation/hoist confirmation; poll: stop status/confirm status"
+                    "wait stop confirmation; poll: stop status/confirm status"
             )
         }
 
@@ -3554,19 +3587,21 @@ class RobotControlViewModel @Inject constructor(
             if (!before.inSession) {
                 return CommandReply.notReady(EndControlReducer.BLOCK_NOT_SESSION)
             }
-            if (body.state == RobotBodyState.UNKNOWN || body.state == RobotBodyState.STALE ||
-                ui.stateUnknown
+            val stop = _stopFeedback.value
+            val stopConfirmed = StopSafetyPolicy.isConfirmed(stop)
+            if (!stopConfirmed &&
+                (body.state == RobotBodyState.UNKNOWN || body.state == RobotBodyState.STALE ||
+                    ui.stateUnknown)
             ) {
                 return CommandReply.notReady(EndControlReducer.BLOCK_UNKNOWN)
             }
             if (protectionBlocksEndControl()) {
                 return CommandReply.notReady(EndControlReducer.BLOCK_PROTECT_FAILED)
             }
-            val stop = _stopFeedback.value
             if (StopSafetyPolicy.isUnconfirmed(stop)) {
                 return CommandReply.notReady(EndControlReducer.BLOCK_STOP_UNCONFIRMED)
             }
-            if (body.state == RobotBodyState.DISABLED) {
+            if (body.state == RobotBodyState.DISABLED && !stopConfirmed) {
                 if (!endControlSession()) {
                     return CommandReply.notReady("当前没有进行中的控制会话")
                 }
@@ -3576,7 +3611,7 @@ class RobotControlViewModel @Inject constructor(
             val state = _endControlState.value
             return if (state.step == EndControlStep.BLOCKED) {
                 CommandReply.notReady(state.blockReason ?: "end control blocked")
-            } else if (state.step == EndControlStep.COMPLETED) {
+            } else if (state.step == EndControlStep.COMPLETED || _confirmState.value.sessionEnded) {
                 CommandReply.ok("session ended; poll: confirm status")
             } else {
                 CommandReply.ok("end control step=${state.step.name.lowercase()}; poll: stop status")

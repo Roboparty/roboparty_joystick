@@ -282,10 +282,14 @@ sealed interface ConfirmFlowEvent {
     data object StartControl : ConfirmFlowEvent
     data object OpenCurrentDevice : ConfirmFlowEvent
     /**
-     * 结束控制并进入 T-23。完整“停止确认→吊绳确认→失能”流程由后续票实现，
-     * 当前过渡 seam 要求调用方传入真实机器人本体状态，仅在已确认 DISABLED 时允许。
+     * 结束控制并进入 T-23。
+     * 停止已确认时推理进程已被终止、电机已失能，可跳过对随后可能过期的
+     * [robotBodyState] 的失能快照校验；其他路径仍要求确认 DISABLED。
      */
-    data class SessionEnded(val robotBodyState: RobotBodyState) : ConfirmFlowEvent
+    data class SessionEnded(
+        val robotBodyState: RobotBodyState,
+        val stopConfirmed: Boolean = false
+    ) : ConfirmFlowEvent
     /** 在首次安全须知弹窗中取消（仅失能态允许）：关闭会话态并回到 T-03。 */
     data object CancelSafety : ConfirmFlowEvent
     data object Disconnect : ConfirmFlowEvent
@@ -305,12 +309,14 @@ object EndControlSessionPolicy {
 
     fun decide(
         state: ConfirmFlowState,
-        robotBodyState: RobotBodyState
+        robotBodyState: RobotBodyState,
+        stopConfirmed: Boolean = false
     ): EndControlDecision = when {
         state.failure != null || state.mode == ConfirmPageMode.VALIDATION_ERROR ->
             EndControlDecision.BLOCK_VALIDATION_ERROR
         !state.connected -> EndControlDecision.BLOCK_DISCONNECTED
         !state.inSession -> EndControlDecision.BLOCK_NOT_IN_SESSION
+        stopConfirmed -> EndControlDecision.ALLOW
         robotBodyState == RobotBodyState.UNKNOWN || robotBodyState == RobotBodyState.STALE ->
             EndControlDecision.BLOCK_ROBOT_UNKNOWN
         robotBodyState != RobotBodyState.DISABLED ->
@@ -427,8 +433,11 @@ object ConfirmFlowReducer {
             else -> state.copy(mode = ConfirmPageMode.FIRST_CONFIRM)
         }
         is ConfirmFlowEvent.SessionEnded ->
-            if (EndControlSessionPolicy.decide(state, event.robotBodyState) !=
-                EndControlDecision.ALLOW
+            if (EndControlSessionPolicy.decide(
+                    state,
+                    event.robotBodyState,
+                    event.stopConfirmed
+                ) != EndControlDecision.ALLOW
             ) {
                 state
             } else {
