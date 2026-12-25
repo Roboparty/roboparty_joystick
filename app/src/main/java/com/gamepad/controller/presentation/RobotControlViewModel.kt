@@ -17,6 +17,9 @@ import com.gamepad.controller.command.DiagnosticCommandSnapshot
 import com.gamepad.controller.command.InjectedInput
 import com.gamepad.controller.command.LiveSession
 import com.gamepad.controller.command.UiNavigationSnapshot
+import com.gamepad.controller.presentation.ui.UiActionNode
+import com.gamepad.controller.presentation.ui.UiActionRegistry
+import com.gamepad.controller.presentation.ui.UiActionResult
 import com.gamepad.controller.command.SafetyCommandSnapshot
 import com.gamepad.controller.command.StopCommandSnapshot
 import com.gamepad.controller.data.auth.PairingSessionCoordinator
@@ -262,6 +265,9 @@ class RobotControlViewModel(
 
     /** 共享 UI 手势计时读取的平台时钟。 */
     val appClock: AppClock get() = clock
+
+    /** 本应用会话独立的 UI 语义动作注册表（不绘制、不占布局）。 */
+    val uiActionRegistry = UiActionRegistry()
 
     companion object {
         private const val TAG = "RobotControlVM"
@@ -2644,6 +2650,12 @@ class RobotControlViewModel(
             val state = _sessionState.value
             return UiNavigationSnapshot(state.route, state.settingsTab)
         }
+
+        override fun uiNodes(prefix: String?): List<UiActionNode> = uiActionRegistry.nodes(prefix)
+
+        override fun uiClick(id: String): UiActionResult = uiActionRegistry.click(id)
+
+        override fun uiInput(id: String, text: String): UiActionResult = uiActionRegistry.input(id, text)
     }
 
     init {

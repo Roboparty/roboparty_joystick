@@ -42,6 +42,9 @@ import com.gamepad.controller.domain.model.RobotValidationGate
 import com.gamepad.controller.domain.model.SAFETY_NOTICE_VERSION
 import com.gamepad.controller.domain.model.SpeedSyncState
 import com.gamepad.controller.domain.model.StopSafetyPolicy
+import com.gamepad.controller.presentation.ui.UiActionNode
+import com.gamepad.controller.presentation.ui.UiActionRegistry
+import com.gamepad.controller.presentation.ui.UiActionResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -52,7 +55,8 @@ import kotlinx.coroutines.launch
  */
 class DesktopLiveSession(
     private val controller: DesktopSessionController,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val uiActions: UiActionRegistry
 ) : LiveSession {
 
     private val session get() = controller.session
@@ -574,6 +578,12 @@ class DesktopLiveSession(
         route: AppRoute,
         settingsTab: String?
     ): UiNavigationSnapshot? = controller.commandNavigate(route, settingsTab)
+
+    override fun uiNodes(prefix: String?): List<UiActionNode> = uiActions.nodes(prefix)
+
+    override fun uiClick(id: String): UiActionResult = uiActions.click(id)
+
+    override fun uiInput(id: String, text: String): UiActionResult = uiActions.input(id, text)
 
     private fun endControl(confirmVariant: Boolean): CommandReply {
         val before = controller.confirmState

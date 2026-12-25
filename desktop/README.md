@@ -52,10 +52,14 @@ desktop/scripts/ctl --window tablet ui route discover
 - 断连/租约/停止：`virtual link status|drop|restore`；`virtual lease status|lost|busy|held|release|takeover|outcome|clear`；`virtual stop status|normal|fail|unreachable`。
 - 重置：`virtual reset [--id ID]` 清除指定/当前虚拟机器人全部模拟注入并恢复正常状态；`virtual clear` 同步清除其模拟状态。
 
-### 命令行切页/导航（`ui` 组）
+### 命令行切页/导航与 UI 语义动作（`ui` 组）
 
 - `ui status`：输出当前 `route=... settings_tab=...`。
 - `ui route <home|discover|settings|about|developer|mydevices|guide|safety|confirm|control> [--tab motion|controller|about|developer]`：走真实界面路由 reducer 切页；`about`/`developer` 是 `settings` 对应分组别名。Android adb 入口同样支持该组命令。
+- `ui nodes [prefix]`：列出当前窗口注册且可见的 UI 动作节点（`nodes=N`，每行 `id=... enabled=0|1 text=...`；文本转义/截断）；无节点返回 `ok nodes=0`。
+- `ui click <id>`：在窗口 UI 主调度线程调用真实控件回调（`ok clicked id=...`）；不存在返回 `reason=node_not_found` 并带相近 ID 提示，禁用返回 `reason=node_disabled`，回调异常返回 `reason=action_failed` 不崩溃。
+- `ui input <id> --text <value>`：给已注册文本输入控件走真实 `onValueChange`。
+- 注册表按窗口隔离：掌机/平板各自只看到本窗口当前页面节点；界面不绘制 ID、不占布局、无可见变化；命令仍只在本机 `127.0.0.1` 控制口暴露。关键页面/控件稳定 ID 与 Android 完全一致（见 `desktop/README.md` 对应命令表与测试）。
 
 ### 桌面能力边界
 

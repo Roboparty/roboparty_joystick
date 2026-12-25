@@ -76,6 +76,7 @@ import com.gamepad.controller.presentation.stage.toStageSceneState
 import com.gamepad.controller.presentation.stage.RobotStage
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayout
+import com.gamepad.controller.presentation.ui.LocalUiActionRegistry
 import kotlinx.coroutines.flow.SharedFlow
 
 /**
@@ -394,7 +395,8 @@ fun MainScreen(
 
     CompositionLocalProvider(
         LocalAppClock provides viewModel.appClock,
-        LocalRobotFrontPainter provides painterResource(id = R.drawable.rp1_front)
+        LocalRobotFrontPainter provides painterResource(id = R.drawable.rp1_front),
+        LocalUiActionRegistry provides viewModel.uiActionRegistry
     ) {
         AppShell(
             terminal = terminal,

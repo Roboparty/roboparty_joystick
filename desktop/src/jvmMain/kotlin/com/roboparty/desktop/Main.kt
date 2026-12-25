@@ -86,6 +86,8 @@ import com.gamepad.controller.presentation.components.VirtualPairingLampContent
 import com.gamepad.controller.presentation.platform.LocalAppClock
 import com.gamepad.controller.presentation.platform.LocalRobotFrontPainter
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.LocalUiActionRegistry
+import com.gamepad.controller.presentation.ui.UiActionRegistry
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -204,6 +206,8 @@ class DesktopWindowSession(
         FileHapticsSettingStorage(storage.open("haptics_settings"))
     )
     val trustStore = DesktopVirtualTrustStorage(storage.open("virtual_trust"))
+    /** 本窗口独立的 UI 语义动作注册表（不绘制、不占布局）。 */
+    val uiActionRegistry = UiActionRegistry()
 
     fun isVirtualPaired(profile: VirtualRobotProfile): Boolean {
         val host = VirtualTargets.host(profile.id)
@@ -599,7 +603,8 @@ private fun DesktopWindow(
     CompositionLocalProvider(
         LocalDensity provides Density(viewportScale, LocalDensity.current.fontScale),
         LocalAppClock provides session.clock,
-        LocalRobotFrontPainter provides null
+        LocalRobotFrontPainter provides null,
+        LocalUiActionRegistry provides session.uiActionRegistry
     ) {
         Box(modifier = Modifier.fillMaxSize().then(controlKeyModifier)) {
         AppShell(

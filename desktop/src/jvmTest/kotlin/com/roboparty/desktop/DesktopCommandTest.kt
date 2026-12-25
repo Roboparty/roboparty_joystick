@@ -650,6 +650,79 @@ class DesktopCommandTest {
     }
 
     @Test
+    fun `ui nodes and click are isolated per desktop window and run on each window ui thread`() {
+        val root = Files.createTempDirectory("rp-desktop-ui-actions")
+        val registry = DesktopCommandRegistry()
+        val handheld = createWindow(root, windowProfiles.first { it.id == "handheld" }, registry)
+        val tablet = createWindow(root, windowProfiles.first { it.id == "tablet" }, registry)
+        try {
+            val handheldClicks = AtomicReference<String>("none")
+            val tabletClicks = AtomicReference<String>("none")
+            handheld.session.uiActionRegistry.register(
+                id = "home.nav.settings",
+                text = "掌机设置"
+            ) { handheldClicks.set(Thread.currentThread().name) }
+            tablet.session.uiActionRegistry.register(
+                id = "home.nav.settings",
+                text = "平板设置"
+            ) { tabletClicks.set(Thread.currentThread().name) }
+            tablet.session.uiActionRegistry.register(
+                id = "tablet.only",
+                enabled = false,
+                text = "禁用项"
+            ) {}
+            handheld.session.uiActionRegistry.register(
+                id = "broken.action"
+            ) { error("window callback boom") }
+
+            val hNodes = registry.dispatch("handheld", "ui nodes")
+            assertEquals(CommandReply.OK, hNodes.code)
+            assertTrue(hNodes.body.contains("nodes=2"))
+            assertTrue(hNodes.body.contains("id=home.nav.settings enabled=1 text=掌机设置"))
+            assertFalse(hNodes.body.contains("tablet.only"))
+
+            val tNodes = registry.dispatch("tablet", "ui nodes")
+            assertTrue(tNodes.body.contains("nodes=2"))
+            assertTrue(tNodes.body.contains("id=home.nav.settings enabled=1 text=平板设置"))
+            assertTrue(tNodes.body.contains("id=tablet.only enabled=0 text=禁用项"))
+            val tabletOnly = registry.dispatch("tablet", "ui nodes tablet.only")
+            assertTrue(tabletOnly.body.startsWith("nodes=1\n"))
+            assertTrue(tabletOnly.body.contains("id=tablet.only enabled=0 text=禁用项"))
+            assertEquals("nodes=0", registry.dispatch("tablet", "ui nodes missing.").body)
+
+            val hClick = registry.dispatch("handheld", "ui click home.nav.settings")
+            assertEquals(CommandReply.OK, hClick.code)
+            assertEquals("clicked id=home.nav.settings", hClick.body)
+            assertEquals("desktop-ui-handheld", handheldClicks.get())
+            assertEquals("none", tabletClicks.get())
+
+            val tClick = registry.dispatch("tablet", "ui click home.nav.settings")
+            assertEquals(CommandReply.OK, tClick.code)
+            assertEquals("desktop-ui-tablet", tabletClicks.get())
+
+            val disabled = registry.dispatch("tablet", "ui click tablet.only")
+            assertEquals(CommandReply.NOT_READY, disabled.code)
+            assertTrue(disabled.body.contains("reason=node_disabled"))
+            val notFound = registry.dispatch("tablet", "ui click broken.action")
+            assertEquals(CommandReply.NOT_READY, notFound.code)
+            assertTrue(notFound.body.contains("reason=node_not_found"))
+            val failed = registry.dispatch("handheld", "ui click broken.action")
+            assertEquals(CommandReply.FAILED, failed.code)
+            assertTrue(failed.body.contains("reason=action_failed"))
+            assertTrue(failed.body.contains("window callback boom"))
+
+            // 路由仍按窗口独立。
+            assertEquals(CommandReply.OK, registry.dispatch("tablet", "ui route settings --tab about").code)
+            assertEquals("route=settings settings_tab=about", registry.dispatch("tablet", "ui status").body)
+            assertEquals("route=home settings_tab=none", registry.dispatch("handheld", "ui status").body)
+        } finally {
+            handheld.destroy()
+            tablet.destroy()
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `control config supports fixed port port file and off switch`() {
         val dir = java.nio.file.Paths.get("/tmp/rp-control-test")
         assertEquals(

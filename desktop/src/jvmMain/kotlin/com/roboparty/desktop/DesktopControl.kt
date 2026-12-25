@@ -281,7 +281,7 @@ fun createDesktopCommandCore(
     scope: CoroutineScope,
     entry: String
 ): CommandCore {
-    val live = DesktopLiveSession(controller, scope)
+    val live = DesktopLiveSession(controller, scope, session.uiActionRegistry)
     val bus = CommandBus().also { it.register(live) }
     val pairingUseCase = session.pairingUseCase
     val commandLogger = object : CommandLogger {
