@@ -80,10 +80,7 @@ interface AppSessionPlatform {
     fun identity(): DeviceIdentity? = null
     fun fullAbout(): FullAbout? = null
     fun publicAbout(): PublicAbout? = null
-    fun deviceIdentity(): DeviceIdentity? = identity()
     fun deviceBinding(): RobotBindingStore.Binding? = null
-    fun deviceConnectionMode(): String = connectionMode().orEmpty()
-    fun deviceAppVersion(): String = appVersion()
     fun fallbackRobotName(): String = serverHost().ifBlank { "机器人" }
     fun hasGamepad(): Boolean
     fun isConnectBusy(): Boolean
@@ -95,6 +92,8 @@ interface AppSessionPlatform {
     fun applyEndpointConfig(host: String?, port: Int?, clearError: Boolean = false)
     fun requestConnection(host: String, port: Int): ConnectionStartResult
     fun disconnectTransport()
+    /** 开始连接新端点/目标机器人或从虚拟端点切离时调用：平台应清理上一台机器人的 about/identity 派生缓存。 */
+    fun onEndpointChanged(host: String?, port: Int?) {}
     fun onConnectionEstablishedHook() {}
     fun onBindingRefresh() {}
     fun onEndpointsSwitchedOffVirtual() {}
@@ -112,6 +111,10 @@ interface AppSessionPlatform {
 
     /** 桌面虚拟连接建立时恒通过；真实/命令受控检查仍走 RobotValidationGate。 */
     fun validateStrictOnConnect(): Boolean = false
+    /** 进入控制被拒绝的 toast 是否按 warning 处理（Android base=false，桌面 base=true）。 */
+    fun enterControlRejectedToastWarning(): Boolean = false
+    /** 「我的设备」主按钮 OPEN_CONFIRM 在未连接（openConfirmCurrentDevice=false）时是否回退到确认页（Android base=false，桌面 base=true）。 */
+    fun openConfirmFallbackNavigatesToConfirm(): Boolean = false
     fun confirmRetryAllowed(): Boolean = true
     fun confirmRetryDelayMs(): Long = 0L
     fun onValidationFailureHaptic() {}

@@ -136,9 +136,6 @@ class DesktopSessionController(
         override fun identity(): DeviceIdentity? = null
         override fun fullAbout(): FullAbout? = null
         override fun publicAbout(): PublicAbout? = null
-        override fun deviceIdentity(): DeviceIdentity? = null
-        override fun deviceConnectionMode(): String = if (connected) "虚拟连接" else ""
-        override fun deviceAppVersion(): String = session.appInfo.versionName
         override fun fallbackRobotName(): String = currentDisplayName() ?: "机器人"
         override fun hasGamepad(): Boolean =
             desktopInput?.hasGamepad?.value
@@ -151,6 +148,11 @@ class DesktopSessionController(
         override fun applyEndpointConfig(host: String?, port: Int?, clearError: Boolean) {
             session.settings.serverHost = host
             session.settings.serverPort = port
+        }
+
+        override fun onEndpointChanged(host: String?, port: Int?) {
+            connectedHost = null
+            virtualTelemetry = VirtualRobotTelemetry()
         }
 
         override fun requestConnection(host: String, port: Int): ConnectionStartResult {
@@ -200,8 +202,19 @@ class DesktopSessionController(
             return session.bindingStore.bindingFor(host, port) ?: session.bindingStore.load()
         }
         override fun validateStrictOnConnect(): Boolean = false
+        override fun enterControlRejectedToastWarning(): Boolean = true
+        override fun openConfirmFallbackNavigatesToConfirm(): Boolean = true
         override fun confirmRetryAllowed(): Boolean = connected
         override fun confirmRetryDelayMs(): Long = 0L
+
+        override fun onToast(message: String, warning: Boolean) {
+            if (warning) {
+                hapticsController.trigger(
+                    HapticsEvent.FAIL_OR_BLOCK,
+                    sessionController.hapticsEnabled.value
+                )
+            }
+        }
 
         override fun onHaptic(event: HapticsEvent) {
             hapticsController.trigger(event, sessionController.hapticsEnabled.value)

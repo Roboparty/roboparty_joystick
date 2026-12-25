@@ -12,7 +12,9 @@ import com.gamepad.controller.data.auth.PairingUseCase
 import com.gamepad.controller.data.auth.PairedApp
 import com.gamepad.controller.data.auth.RobotBindingStore
 import com.gamepad.controller.data.auth.KeyValueRobotBindingStorage
+import com.gamepad.controller.data.model.AboutIdentity
 import com.gamepad.controller.data.model.DeviceIdentity
+import com.gamepad.controller.data.model.FullAbout
 import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.data.network.WifiConnectOutcome
 import com.gamepad.controller.data.network.WifiFailureReason
@@ -37,6 +39,7 @@ import com.gamepad.controller.domain.model.DiscoveryScanPhase
 import com.gamepad.controller.domain.model.DiscoveryScreen
 import com.gamepad.controller.domain.model.HapticsEvent
 import com.gamepad.controller.domain.model.MyDevicesDialogKind
+import com.gamepad.controller.domain.model.MyDevicesPrimaryAction
 import com.gamepad.controller.domain.model.PairingPageMode
 import com.gamepad.controller.domain.model.PairingTarget
 import com.gamepad.controller.domain.model.RobotBodyState
@@ -52,11 +55,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotSame
+import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class AppSessionControllerTest {
@@ -68,8 +76,11 @@ class AppSessionControllerTest {
 
     private class MemoryKeyValueStorage : KeyValueStorage {
         private val map = linkedMapOf<String, Any>()
-        override fun getString(key: String, defaultValue: String?): String? =
-            map[key] as? String ?: defaultValue
+        val stringReads = mutableMapOf<String, Int>()
+        override fun getString(key: String, defaultValue: String?): String? {
+            stringReads[key] = (stringReads[key] ?: 0) + 1
+            return map[key] as? String ?: defaultValue
+        }
         override fun putString(key: String, value: String?) {
             if (value == null) map.remove(key) else map[key] = value
         }
@@ -89,6 +100,7 @@ class AppSessionControllerTest {
     private class MemoryPlatformStorage : PlatformStorage {
         private val stores = mutableMapOf<String, MemoryKeyValueStorage>()
         override fun open(name: String): KeyValueStorage = stores.getOrPut(name) { MemoryKeyValueStorage() }
+        fun reads(name: String, key: String): Int = stores[name]?.stringReads?.get(key) ?: 0
     }
 
     private class MemoryAckStorage : SafetyAcknowledgementStorage {
@@ -158,6 +170,17 @@ class AppSessionControllerTest {
         var validationProtocol: Int? = null
         var validationFeatures: Set<String> = emptySet()
         var strictConnect = false
+        var identityValue: DeviceIdentity? = null
+        var fullAboutValue: FullAbout? = null
+        var publicAboutValue: com.gamepad.controller.data.model.PublicAbout? = null
+        var robotNameValue: String? = null
+        var identityForHost: (String) -> DeviceIdentity? = { null }
+        var fullAboutForHost: (String) -> FullAbout? = { null }
+        var robotNameForHost: (String) -> String? = { null }
+        var requestResultOverride: ConnectionStartResult? = null
+        var enterControlRejectWarning = false
+        var openConfirmFallback = false
+        val endpointChanges = mutableListOf<Pair<String?, Int?>>()
         val storage = storage
 
         override fun terminalType(): TerminalType = terminal
@@ -173,7 +196,10 @@ class AppSessionControllerTest {
         override fun activeConnectionHost(): String? = connectedHost
         override fun bodyStatus(): RobotBodyStatusUi = body
         override fun batterySocPercent(): Float? = battery
-        override fun robotName(): String? = null
+        override fun robotName(): String? = robotNameValue
+        override fun identity(): DeviceIdentity? = identityValue
+        override fun fullAbout(): FullAbout? = fullAboutValue
+        override fun publicAbout(): com.gamepad.controller.data.model.PublicAbout? = publicAboutValue
         override fun hasGamepad(): Boolean = terminal != TerminalType.TABLET
         override fun isConnectBusy(): Boolean = busy || connectedHost != null
         override fun apSupported(): Boolean = apSupportedValue
@@ -185,10 +211,14 @@ class AppSessionControllerTest {
         }
 
         override fun requestConnection(host: String, port: Int): ConnectionStartResult {
+            requestResultOverride?.let { return it }
             if (!VirtualTargets.isVirtualHost(host)) return ConnectionStartResult.FAILED
             connectedHost = host
             serverHostValue = host
             serverPortValue = port
+            identityValue = identityForHost(host)
+            fullAboutValue = fullAboutForHost(host)
+            robotNameValue = robotNameForHost(host)
             return ConnectionStartResult.CONNECTED
         }
 
@@ -197,6 +227,17 @@ class AppSessionControllerTest {
             connectedHost = null
             serverHostValue = "10.0.0.1"
         }
+
+        override fun onEndpointChanged(host: String?, port: Int?) {
+            endpointChanges += host to port
+            identityValue = null
+            fullAboutValue = null
+            publicAboutValue = null
+            robotNameValue = null
+        }
+
+        override fun enterControlRejectedToastWarning(): Boolean = enterControlRejectWarning
+        override fun openConfirmFallbackNavigatesToConfirm(): Boolean = openConfirmFallback
 
         override fun onEndpointsSwitchedOffVirtual() { endpointSwitchesOffVirtual += Unit }
         override fun validationIdentity(): DeviceIdentity? = validationIdentity
@@ -323,6 +364,7 @@ class AppSessionControllerTest {
             runBlocking {
                 pairingUseCase.submitColors(session.sessionId, current.pairingColors)
             }
+            controller.refreshBindings()
         }
 
         fun dispose() {
@@ -700,8 +742,6 @@ class AppSessionControllerTest {
             AppDerivedInput(
                 connectionStatus = ConnectionStatus.CONNECTED,
                 connected = true,
-                serverHost = "virtual://1",
-                serverPort = 9000,
                 connectionError = null,
                 displayHost = "virtual://1",
                 displayPort = 9000,
@@ -760,8 +800,6 @@ class AppSessionControllerTest {
             AppDerivedInput(
                 connectionStatus = ConnectionStatus.CONNECTED,
                 connected = true,
-                serverHost = "virtual://1",
-                serverPort = 9000,
                 connectionError = null,
                 displayHost = "virtual://1",
                 displayPort = 9000,
@@ -817,9 +855,170 @@ class AppSessionControllerTest {
             assertTrue(b.controller.deriveModels().candidates.isNotEmpty())
             assertTrue(a.controller.isVirtualPaired(a.virtualRobots.all().first()).not())
             assertFalse(b.controller.isVirtualPaired(b.virtualRobots.all().first()))
+            val aModels = a.controller.deriveModels()
+            val bModels = b.controller.deriveModels()
+            assertEquals(listOf("掌机", "平板?"), aModels.candidates.map { it.name })
+            assertEquals(listOf("平板"), bModels.candidates.map { it.name })
+            a.platform.battery = 66f
+            assertEquals(66f, a.controller.deriveModels().batterySocPercent)
+            assertNull(b.controller.deriveModels().batterySocPercent)
         } finally {
             a.dispose()
             b.dispose()
+        }
+    }
+
+    @Test
+    fun `switching endpoint clears stale about and safety notice keys by new robot`() {
+        val h = Harness()
+        try {
+            h.unlockDeveloper()
+            assertTrue(h.controller.addVirtualRobot("机器人A"))
+            assertTrue(h.controller.addVirtualRobot("机器人B"))
+            val robotA = h.virtualRobots.all().first { it.name == "机器人A" }
+            val robotB = h.virtualRobots.all().first { it.name == "机器人B" }
+            h.pairVirtual(robotA)
+            h.pairVirtual(robotB)
+            val hostA = VirtualTargets.host(robotA.id)
+            val hostB = VirtualTargets.host(robotB.id)
+            val identityA = DeviceIdentity(serial = "SN-A", hostname = "客厅A", model = "RP-A")
+            val identityB = DeviceIdentity(serial = "SN-B", hostname = "客厅B", model = "RP-B")
+            val aboutA = FullAbout(
+                identity = AboutIdentity(serial = "SN-A", hostname = "客厅A", model = "RP-A", softwareSn = "SW-A"),
+                firmwareVersion = "1.0-A"
+            )
+            val aboutB = FullAbout(
+                identity = AboutIdentity(serial = "SN-B", hostname = "客厅B", model = "RP-B", softwareSn = "SW-B"),
+                firmwareVersion = "1.0-B"
+            )
+            h.platform.identityForHost = { host -> if (host == hostA) identityA else if (host == hostB) identityB else null }
+            h.platform.fullAboutForHost = { host -> if (host == hostA) aboutA else if (host == hostB) aboutB else null }
+            h.platform.robotNameForHost = { host -> if (host == hostA) "客厅A" else if (host == hostB) "客厅B" else null }
+
+            assertTrue(h.controller.connectPairedVirtual(robotA.id))
+            assertEquals("SN-A", h.controller.deriveModels().deviceSummary.serial)
+            assertEquals("客厅A", h.controller.currentRobotNameForSafety())
+            assertEquals("SN-A", h.controller.currentRobotIdForSafety())
+            h.controller.onConfirmPrimary()
+            assertTrue(h.controller.safetyNotice.value.visible)
+            assertEquals("SN-A", h.controller.safetyNotice.value.robotId)
+            listOf(0, 1, 2).forEach(h.controller::onSafetyToggle)
+            h.controller.onSafetyConfirm()
+            assertTrue(h.acks.hasAcknowledged("SN-A", SAFETY_NOTICE_VERSION))
+
+            // 断开后旧 about/identity 可能仍残留；切到 B 即使连接尚未建立也必须先清掉。
+            h.controller.disconnectCurrent()
+            assertEquals("SN-A", h.platform.identityValue?.serial)
+            h.platform.requestResultOverride = ConnectionStartResult.FAILED
+            assertEquals(
+                ConnectionStartResult.FAILED,
+                h.controller.connectTo(hostB, VirtualTargets.DEFAULT_PORT)
+            )
+            assertEquals(hostB to VirtualTargets.DEFAULT_PORT, h.platform.endpointChanges.last())
+            assertNull(h.platform.identityValue)
+            assertNull(h.platform.fullAboutValue)
+            assertNotEquals("SN-A", h.controller.deriveModels().deviceSummary.serial)
+            assertNotEquals("SN-A", h.controller.currentRobotIdForSafety())
+            h.platform.requestResultOverride = null
+
+            assertTrue(h.controller.connectPairedVirtual(robotB.id))
+            assertEquals("SN-B", h.controller.deriveModels().deviceSummary.serial)
+            assertEquals("客厅B", h.controller.currentRobotNameForSafety())
+            assertEquals("SN-B", h.controller.currentRobotIdForSafety())
+            h.controller.onConfirmPrimary()
+            assertTrue(h.controller.safetyNotice.value.visible)
+            assertEquals("SN-B", h.controller.safetyNotice.value.robotId)
+            assertFalse(h.acks.hasAcknowledged("SN-B", SAFETY_NOTICE_VERSION))
+            listOf(0, 1, 2).forEach(h.controller::onSafetyToggle)
+            h.controller.onSafetyConfirm()
+            assertTrue(h.acks.hasAcknowledged("SN-B", SAFETY_NOTICE_VERSION))
+            assertTrue(h.acks.hasAcknowledged("SN-A", SAFETY_NOTICE_VERSION))
+        } finally {
+            h.dispose()
+        }
+    }
+
+    @Test
+    fun `platform capabilities keep enter control toast warning and open confirm fallback semantics`() {
+        val h = Harness()
+        try {
+            // 默认（Android base 语义）：OPEN_CONFIRM 未连接时 no-op，拒绝进入控制为普通 toast。
+            h.controller.onMyDevicesPrimaryAction(MyDevicesPrimaryAction.OPEN_CONFIRM)
+            assertEquals(AppRoute.HOME, h.controller.sessionState.value.route)
+            assertFalse(h.controller.enterControlSession(cinematic = false))
+            assertFalse(h.platform.toasts.last().warning)
+            assertFalse(h.platform.haptics.contains(HapticsEvent.FAIL_OR_BLOCK))
+
+            // 桌面 base 语义：OPEN_CONFIRM 回退到确认页，拒绝进入控制为 warning toast。
+            h.platform.openConfirmFallback = true
+            h.platform.enterControlRejectWarning = true
+            h.controller.onMyDevicesPrimaryAction(MyDevicesPrimaryAction.OPEN_CONFIRM)
+            assertEquals(AppRoute.CONFIRM, h.controller.sessionState.value.route)
+            h.controller.navigateRoute(AppRoute.HOME)
+            assertFalse(h.controller.enterControlSession(cinematic = false))
+            assertTrue(h.platform.toasts.last().warning)
+            assertTrue(h.platform.haptics.contains(HapticsEvent.FAIL_OR_BLOCK))
+        } finally {
+            h.dispose()
+        }
+    }
+
+    @Test
+    fun `derived models cache avoids repeated binding reads and invalidates on input changes`() {
+        val h = Harness()
+        try {
+            h.unlockDeveloper()
+            assertTrue(h.controller.addVirtualRobot("缓存"))
+            val robot = h.virtualRobots.all().single()
+            h.pairVirtual(robot)
+            h.controller.refreshBindings()
+
+            val readsBefore = h.storage.reads(RobotBindingStore.PREFS_NAME, "bindings_v2")
+            val first = h.controller.deriveModels()
+            repeat(50) {
+                h.controller.deriveModels()
+                assertTrue(h.controller.isVirtualPaired(robot))
+            }
+            assertEquals(readsBefore, h.storage.reads(RobotBindingStore.PREFS_NAME, "bindings_v2"))
+            assertSame(first, h.controller.deriveModels())
+
+            h.platform.battery = 42f
+            val updated = h.controller.deriveModels()
+            assertNotSame(first, updated)
+            assertEquals(42f, updated.batterySocPercent)
+
+            h.controller.navigateRoute(AppRoute.SETTINGS)
+            val routed = h.controller.deriveModels()
+            assertNotSame(updated, routed)
+            assertEquals(AppRoute.SETTINGS, h.controller.sessionState.value.route)
+
+            h.controller.removeVirtualRobot(robot.id)
+            assertTrue(h.controller.bindings.value.isEmpty())
+            assertTrue(h.controller.deriveModels().candidates.isEmpty())
+        } finally {
+            h.dispose()
+        }
+    }
+
+    @Test
+    fun `state revision bump is atomic under concurrent updates`() {
+        val h = Harness()
+        try {
+            val initial = h.controller.stateRevision.value
+            val threads = 8
+            val perThread = 250
+            val start = CountDownLatch(1)
+            val workers = (0 until threads).map {
+                Thread {
+                    start.await()
+                    repeat(perThread) { h.controller.navigateRoute(AppRoute.HOME) }
+                }.also { it.start() }
+            }
+            start.countDown()
+            workers.forEach { it.join() }
+            assertEquals(initial + threads * perThread, h.controller.stateRevision.value)
+        } finally {
+            h.dispose()
         }
     }
 

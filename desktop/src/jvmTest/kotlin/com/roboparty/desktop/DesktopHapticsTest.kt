@@ -10,8 +10,13 @@ import com.gamepad.controller.platform.AppLogger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 
 class DesktopHapticsTest {
@@ -126,5 +131,47 @@ class DesktopHapticsTest {
             tabletController.close()
         }
         assertFalse(logger.lines.any { it.contains("FakeRumble") })
+    }
+
+    @Test
+    fun `desktop warning toast triggers fail or block haptics and normal toast does not`() {
+        val logger = RecordingLogger()
+        val hub = DesktopGamepadHub(null, logger, { it() })
+        hub.setFakeConnected(true)
+        val haptics = DesktopHapticsController(
+            logger,
+            TerminalType.HANDHELD,
+            DesktopHapticsVibrator(hub, logger, ManualScheduler()::schedule)
+        )
+        val dir = Files.createTempDirectory("rp-desktop-toast-haptics")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val profile = windowProfiles.first { it.id == "handheld" }
+        val session = DesktopWindowSession(profile, dir)
+        val controller = DesktopSessionController(
+            session = session,
+            profile = profile,
+            scope = scope,
+            hapticsController = haptics
+        )
+        try {
+            controller.showToast("普通提示")
+            assertTrue(haptics.statusLine().contains("last_event=none"))
+
+            controller.showToast("警告提示", warning = true)
+            assertTrue(haptics.statusLine().contains("last_event=state_fail_or_block"))
+            assertTrue(haptics.statusLine().contains("last_result=vibrated"))
+            assertTrue(logger.lines.any { it.contains("FakeRumble") })
+
+            // 关闭振动开关后 warning toast 走统一策略静默降级。
+            controller.setHapticsEnabled(false)
+            controller.showToast("再次警告", warning = true)
+            assertTrue(haptics.statusLine().contains("last_result=suppressed_disabled"))
+        } finally {
+            controller.closeDesktopExtras()
+            haptics.close()
+            hub.close()
+            scope.cancel()
+            dir.toFile().deleteRecursively()
+        }
     }
 }

@@ -7,11 +7,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,48 +21,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.gamepad.controller.BuildConfig
 import com.gamepad.controller.R
-import com.gamepad.controller.data.model.enums.ConnectionStatus
 import com.gamepad.controller.domain.model.AppRoute
 import com.gamepad.controller.domain.model.AppSessionEvent
-import com.gamepad.controller.domain.model.AppSessionState
 import com.gamepad.controller.domain.model.ConfirmPageMode
-import com.gamepad.controller.domain.model.DeviceSummaryFactory
-import com.gamepad.controller.domain.model.DeviceDetailModelFactory
-import com.gamepad.controller.domain.model.DeviceInfoInput
-import com.gamepad.controller.domain.model.GlobalStatusInputFactory
-import com.gamepad.controller.domain.model.GlobalStatusPolicy
-import com.gamepad.controller.domain.model.HomeConfirmStatus
-import com.gamepad.controller.domain.model.HomeInput
 import com.gamepad.controller.domain.model.GamepadHardwarePolicy
-import com.gamepad.controller.domain.model.HomeUiModelFactory
-import com.gamepad.controller.domain.model.MyDevicesDialogAction
-import com.gamepad.controller.domain.model.MyDevicesDialogState
-import com.gamepad.controller.domain.model.MyDevicesPolicy
 import com.gamepad.controller.domain.model.MyDevicesPrimaryAction
 import com.gamepad.controller.domain.model.ProtectionState
 import com.gamepad.controller.domain.model.RawInput
-import com.gamepad.controller.domain.model.RobotBodyStateMapper
 import com.gamepad.controller.domain.model.SessionDirection
-import com.gamepad.controller.domain.model.SettingsCenterPolicy
-import com.gamepad.controller.domain.model.SpeedUiAvailability
 import com.gamepad.controller.domain.model.StopSafetyPolicy
-import com.gamepad.controller.domain.model.TakeoverOutcome
-import com.gamepad.controller.domain.model.TakeoverRequest
-import com.gamepad.controller.domain.model.TakeoverStatus
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.presentation.RobotControlViewModel
-import com.gamepad.controller.presentation.components.rp.RpBanner
-import com.gamepad.controller.presentation.components.rp.RpBannerLevel
 import com.gamepad.controller.presentation.loadtest.LoadTestController
 import com.gamepad.controller.presentation.loadtest.LoadTestScreen
 import com.gamepad.controller.presentation.platform.LocalAppClock
@@ -112,6 +86,7 @@ fun MainScreen(
     val developerUiState by viewModel.developerUiStateFlow.collectAsState()
     val pairingPage by viewModel.pairingPage.collectAsState()
     val skillUiState by viewModel.skillUiState.collectAsState()
+    val stateRevision by viewModel.stateRevision.collectAsState()
 
     // 隐藏负载测试页：默认不展示，广播 loadtest start 后才覆盖正常壳层。
     if (loadTestState.visible) {
@@ -162,7 +137,25 @@ fun MainScreen(
         )
     }
 
-    val derivedModels = viewModel.derivedModels()
+    val derivedModels = remember(
+        stateRevision,
+        uiState,
+        telemetry,
+        skillState,
+        robotIdentity,
+        robotBinding,
+        bindings,
+        debugBatterySoc,
+        session,
+        aboutState,
+        confirmState,
+        stopFeedback,
+        developerUiState,
+        terminal,
+        effectiveHasGamepad
+    ) {
+        viewModel.derivedModels()
+    }
     val appVersion = aboutState.appVersion.ifBlank { BuildConfig.VERSION_NAME }
     val deviceSummary = derivedModels.deviceSummary
     val deviceDetailModel = derivedModels.deviceDetailModel

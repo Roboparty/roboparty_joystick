@@ -339,13 +339,8 @@ class RobotControlViewModel(
         override fun firmwareVersion(): String? =
             _aboutState.value.fullAbout?.firmwareVersion?.takeIf { it.isNotBlank() }
         override fun identity(): DeviceIdentity? = controlChannel.identity.value
-        override fun deviceIdentity(): DeviceIdentity? = controlChannel.identity.value
         override fun fullAbout(): FullAbout? = _aboutState.value.fullAbout
         override fun publicAbout(): PublicAbout? = _aboutState.value.publicAbout
-        override fun deviceConnectionMode(): String =
-            if (isConnected()) _aboutState.value.connectionMode else ""
-        override fun deviceAppVersion(): String =
-            _aboutState.value.appVersion.ifBlank { currentAppVersion() }
         override fun fallbackRobotName(): String =
             _uiState.value.serverHost.ifBlank { "机器人" }
         override fun hasGamepad(): Boolean = GamepadHardwarePolicy.effectiveHasGamepad(
@@ -391,13 +386,20 @@ class RobotControlViewModel(
             }
         }
 
+        override fun onEndpointChanged(host: String?, port: Int?) {
+            resetAboutForEndpointChange()
+        }
+
         override fun onConnectionEstablishedHook() {
             refreshAbout()
         }
 
         override fun onEndpointsSwitchedOffVirtual() {
-            _aboutState.value = AboutState(appVersion = currentAppVersion())
+            resetAboutForEndpointChange()
         }
+
+        override fun enterControlRejectedToastWarning(): Boolean = false
+        override fun openConfirmFallbackNavigatesToConfirm(): Boolean = false
 
         override fun handleControlRouteBack() {
             if (controlController.controlWorkspaceDialog.value != null) {
@@ -550,6 +552,7 @@ class RobotControlViewModel(
     val uiToast: StateFlow<String?> get() = sessionController.uiToast
     val uiToastWarning: StateFlow<Boolean> get() = sessionController.uiToastWarning
     val hapticsEnabled: StateFlow<Boolean> get() = sessionController.hapticsEnabled
+    val stateRevision: StateFlow<Long> get() = sessionController.stateRevision
 
     fun setHapticsEnabled(enabled: Boolean) = sessionController.setHapticsEnabled(enabled)
 
@@ -1778,6 +1781,13 @@ class RobotControlViewModel(
     private var aboutJob: Job? = null
 
     private fun currentAppVersion(): String = appInfo.versionName
+
+    /** 端点/目标机器人切换时清掉上一台机器人的 about/identity 派生，避免安全须知沿用旧 robotId。 */
+    private fun resetAboutForEndpointChange() {
+        aboutJob?.cancel()
+        aboutJob = null
+        _aboutState.value = AboutState(appVersion = currentAppVersion())
+    }
 
     /**
      * 读取当前机器人的关于信息：

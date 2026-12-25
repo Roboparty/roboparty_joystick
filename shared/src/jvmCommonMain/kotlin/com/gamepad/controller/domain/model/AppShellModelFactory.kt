@@ -15,8 +15,6 @@ import com.gamepad.controller.data.virtual.VirtualRobotProfile
 data class AppDerivedInput(
     val connectionStatus: ConnectionStatus,
     val connected: Boolean,
-    val serverHost: String,
-    val serverPort: Int,
     val connectionError: String?,
     val displayHost: String,
     val displayPort: Int,

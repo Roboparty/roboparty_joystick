@@ -148,6 +148,12 @@ class AppSessionController(
     val bindings: StateFlow<List<RobotBindingStore.Binding>> = _bindings.asStateFlow()
     private val _robotBinding = MutableStateFlow<RobotBindingStore.Binding?>(null)
     val robotBinding: StateFlow<RobotBindingStore.Binding?> = _robotBinding.asStateFlow()
+    // 绑定/选中记录只在 refreshBindings 或绑定变更时从存储重读；派生模型/配对判断不再反复解析。
+    private var allBindingsCache: List<RobotBindingStore.Binding> = emptyList()
+    private var activeBindingCache: RobotBindingStore.Binding? = null
+    private val isPairedPredicate: (VirtualRobotProfile) -> Boolean = { isVirtualPaired(it) }
+    private var lastDerivedInput: com.gamepad.controller.domain.model.AppDerivedInput? = null
+    private var lastDerivedModels: com.gamepad.controller.domain.model.AppDerivedModels? = null
 
     private val _profiles = MutableStateFlow(virtualRobots.all())
     val profiles: StateFlow<List<VirtualRobotProfile>> = _profiles.asStateFlow()
@@ -167,7 +173,7 @@ class AppSessionController(
     val stateRevision: StateFlow<Long> = _stateRevision.asStateFlow()
 
     private fun bump() {
-        _stateRevision.value = _stateRevision.value + 1L
+        _stateRevision.update { it + 1L }
     }
 
     val developerModeEnabled: StateFlow<Boolean> = developerController.enabledFlow
@@ -230,8 +236,9 @@ class AppSessionController(
     private var lastDiscoverySnapshot: DiscoveryUiState? = null
 
     init {
+        reloadBindingCache()
         _bindings.value = loadVisibleBindings()
-        _robotBinding.value = loadVisibleActiveBinding()
+        _robotBinding.value = activeVisibleBinding()
         recomputeDeveloperUiState()
         syncDiscoveryCandidates()
 
@@ -277,29 +284,42 @@ class AppSessionController(
 
     fun isVirtualPaired(profile: VirtualRobotProfile): Boolean {
         val host = VirtualTargets.host(profile.id)
-        return bindingStore.loadAll().any { it.virtualId == profile.id || it.host == host }
+        return allBindingsCache.any { it.virtualId == profile.id || it.host == host }
+    }
+
+    private fun reloadBindingCache() {
+        allBindingsCache = bindingStore.loadAll()
+        activeBindingCache = bindingStore.load()
     }
 
     private fun loadVisibleBindings(): List<RobotBindingStore.Binding> =
-        bindingStore.loadAll().filter {
+        allBindingsCache.filter {
             developerController.enabled || it.virtualId.isBlank()
         }
 
-    private fun visibleBindings(): List<RobotBindingStore.Binding> = loadVisibleBindings()
-
     private fun activeVisibleBinding(): RobotBindingStore.Binding? {
-        val visible = visibleBindings()
+        val visible = _bindings.value
         if (visible.isEmpty()) return null
-        val activeKey = bindingStore.load()?.let { RobotBindingStore.bindingKey(it) }
+        val activeKey = activeBindingCache?.let { RobotBindingStore.bindingKey(it) }
         return visible.firstOrNull { RobotBindingStore.bindingKey(it) == activeKey }
             ?: visible.first()
     }
 
+    private fun bindingForCached(host: String, port: Int): RobotBindingStore.Binding? {
+        if (allBindingsCache.isEmpty()) return null
+        return allBindingsCache.firstOrNull { it.host == host && it.port == port }
+            ?: allBindingsCache.firstOrNull {
+                it.host == host && it.port == RobotBindingStore.DEFAULT_PORT
+            }
+            ?: activeBindingCache
+    }
+
     private fun connectedBinding(): RobotBindingStore.Binding? {
         val host = platform.activeConnectionHost() ?: return null
-        return bindingStore.loadAll().firstOrNull {
+        allBindingsCache.firstOrNull {
             it.host == host || RobotBindingStore.bindingKey(it) == host
-        } ?: bindingStore.bindingFor(host, platform.serverPort())
+        }?.let { return it }
+        return bindingForCached(host, platform.serverPort())
     }
 
     private fun currentDeviceBinding(connected: Boolean, inSession: Boolean): RobotBindingStore.Binding? {
@@ -310,15 +330,15 @@ class AppSessionController(
     private fun currentBindingKey(): String? {
         val host = platform.serverHost()
         val port = platform.serverPort()
-        val binding = bindingStore.bindingFor(host, port)
-            ?: if (platform.isConnected()) bindingStore.load() else null
+        val binding = bindingForCached(host, port)
+            ?: if (platform.isConnected()) activeBindingCache else null
         return binding?.let { RobotBindingStore.bindingKey(it) }
     }
 
     private fun findBindingByKey(key: String): RobotBindingStore.Binding? {
         val trimmed = key.trim()
         if (trimmed.isEmpty()) return null
-        val visible = visibleBindings()
+        val visible = _bindings.value
         return visible.firstOrNull { RobotBindingStore.bindingKey(it) == trimmed }
             ?: visible.firstOrNull {
                 it.serial == trimmed || it.host == trimmed || "${it.host}:${it.port}" == trimmed
@@ -333,8 +353,6 @@ class AppSessionController(
         val input = com.gamepad.controller.domain.model.AppDerivedInput(
             connectionStatus = platform.connectionStatus(),
             connected = connected,
-            serverHost = platform.serverHost(),
-            serverPort = platform.serverPort(),
             connectionError = platform.connectionError(),
             displayHost = platform.displayHost(),
             displayPort = platform.displayPort(),
@@ -351,11 +369,11 @@ class AppSessionController(
             confirmState = confirm,
             controlState = controlController.state.value,
             stopFeedback = controlController.stopFeedback.value,
-            robotIdentity = platform.deviceIdentity(),
+            robotIdentity = platform.identity(),
             fullAbout = platform.fullAbout(),
             publicAbout = platform.publicAbout(),
-            deviceConnectionMode = platform.deviceConnectionMode(),
-            deviceAppVersion = platform.deviceAppVersion(),
+            deviceConnectionMode = platform.connectionMode().orEmpty(),
+            deviceAppVersion = platform.appVersion(),
             deviceBinding = binding,
             currentBinding = binding,
             visibleBindings = _bindings.value,
@@ -365,14 +383,19 @@ class AppSessionController(
             debugStates = _debugStates.value,
             connectedHost = platform.activeConnectionHost(),
             offlineBindingsShowRobotInfo = platform.offlineBindingsShowRobotInfo(),
-            isPaired = ::isVirtualPaired
+            isPaired = isPairedPredicate
         )
-        return com.gamepad.controller.domain.model.AppShellModelFactory.derive(input)
+        val cached = lastDerivedModels
+        if (cached != null && input == lastDerivedInput) return cached
+        val models = com.gamepad.controller.domain.model.AppShellModelFactory.derive(input)
+        lastDerivedInput = input
+        lastDerivedModels = models
+        return models
     }
 
     fun currentRobotIdForSafety(): String {
         val summary = deriveModels().deviceSummary
-        val binding = connectedBinding() ?: _robotBinding.value
+        val binding = _robotBinding.value ?: connectedBinding()
         val host = platform.displayHost()
         val port = platform.displayPort()
         return listOf(
@@ -622,8 +645,9 @@ class AppSessionController(
     }
 
     fun enterControlSession(cinematic: Boolean): Boolean {
+        val rejectedWarning = platform.enterControlRejectedToastWarning()
         if (!platform.isConnected()) {
-            showToast("当前设备不可进入控制", warning = true)
+            showToast("当前设备不可进入控制", warning = rejectedWarning)
             return false
         }
         val flow = _confirmState.value
@@ -632,7 +656,7 @@ class AppSessionController(
             return false
         }
         if (!flow.canStartControl) {
-            showToast("当前设备不可进入控制", warning = true)
+            showToast("当前设备不可进入控制", warning = rejectedWarning)
             return false
         }
         if (!flow.inSession) {
@@ -829,6 +853,8 @@ class AppSessionController(
     private fun startNewConnection(host: String, port: Int): ConnectionStartResult {
         resetForNewConnection()
         platform.applyEndpointConfig(host, port, clearError = true)
+        platform.onEndpointChanged(host, port)
+        refreshBindings()
         val result = platform.requestConnection(host, port)
         if (result == ConnectionStartResult.CONNECTED) {
             notifyConnectionEstablished()
@@ -856,7 +882,6 @@ class AppSessionController(
 
     private fun recomputeDeveloperUiState() {
         val connectedHost = if (platform.isConnected()) platform.serverHost() else null
-        val bindings = _bindings.value
         val debug = _debugStates.value
         _developerUiState.value = VirtualRobotPresentation.developerState(
             developerModeEnabled = developerController.enabled,
@@ -991,13 +1016,14 @@ class AppSessionController(
     }
 
     private fun switchEndpointsOffVirtual() {
-        val real = bindingStore.loadAll().firstOrNull { it.virtualId.isBlank() }
+        val real = allBindingsCache.firstOrNull { it.virtualId.isBlank() }
         if (real != null) {
             val selected = pairingUseCase.selectBinding(RobotBindingStore.bindingKey(real)) ?: real
             platform.applyEndpointConfig(selected.host, selected.port, clearError = true)
         } else {
             platform.applyEndpointConfig(null, null, clearError = true)
         }
+        platform.onEndpointChanged(platform.serverHost(), platform.serverPort())
         platform.onEndpointsSwitchedOffVirtual()
         refreshBindings()
     }
@@ -1093,25 +1119,18 @@ class AppSessionController(
     // ==================== 我的设备/信任设备 ====================
 
     fun refreshBindings(markBinding: RobotBindingStore.Binding? = null) {
+        reloadBindingCache()
         val visible = loadVisibleBindings()
         _bindings.value = visible
         val host = platform.serverHost()
         val port = platform.serverPort()
         _robotBinding.value = markBinding
             ?: visible.firstOrNull { it.host == host && it.port == port }
-            ?: loadVisibleActiveBinding()
+            ?: activeVisibleBinding()
         recomputeDeveloperUiState()
         syncDiscoveryCandidates()
         platform.onBindingRefresh()
         bump()
-    }
-
-    private fun loadVisibleActiveBinding(): RobotBindingStore.Binding? {
-        val visible = loadVisibleBindings()
-        if (visible.isEmpty()) return null
-        val activeKey = bindingStore.load()?.let { RobotBindingStore.bindingKey(it) }
-        return visible.firstOrNull { RobotBindingStore.bindingKey(it) == activeKey }
-            ?: visible.first()
     }
 
     private fun currentDeviceSafetySnapshot(): DeviceSafetySnapshot {
@@ -1135,7 +1154,7 @@ class AppSessionController(
         when (action) {
             MyDevicesPrimaryAction.OPEN_VALIDATION_ERROR,
             MyDevicesPrimaryAction.OPEN_CONFIRM -> {
-                if (!openConfirmCurrentDevice()) {
+                if (!openConfirmCurrentDevice() && platform.openConfirmFallbackNavigatesToConfirm()) {
                     navigateRoute(AppRoute.CONFIRM)
                 }
             }
@@ -1812,16 +1831,11 @@ class AppSessionController(
 
     fun applyEndpointFromPlatform(host: String?, port: Int?, clearError: Boolean = true) {
         platform.applyEndpointConfig(host, port, clearError)
+        platform.onEndpointChanged(host, port)
     }
 
     fun refreshBindingsFromPlatform() {
         refreshBindings()
-    }
-
-    fun cancelPairingEntryFromPlatform() {
-        pairingEntryJob?.cancel()
-        pairingEntryJob = null
-        platform.cancelPairingEntry()
     }
 
     fun clearPairingNoticeFromPlatform() {

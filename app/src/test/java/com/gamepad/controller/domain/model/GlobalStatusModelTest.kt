@@ -3,6 +3,7 @@
 
 package com.gamepad.controller.domain.model
 
+import com.gamepad.controller.data.model.enums.ConnectionStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -216,13 +217,45 @@ class GlobalStatusModelTest {
 
     // ---------------- Factory mapping from real state ----------------
 
+
+    private fun globalStatusInput(
+        connected: Boolean = true,
+        inSession: Boolean = true,
+        uiState: UiState = UiState(),
+        stopFeedback: StopFeedbackState = StopFeedbackState(),
+        skillState: SkillState? = null,
+        validationError: Boolean = false,
+        batterySocPercent: Float? = null,
+        onControl: Boolean = false
+    ): GlobalStatusInput = ControlGlobalStatusFactory.from(
+        state = RobotControlState(
+            connectionStatus = if (connected) {
+                ConnectionStatus.CONNECTED
+            } else {
+                ConnectionStatus.DISCONNECTED
+            },
+            inference = uiState.inference,
+            protectFailed = uiState.protectFailed,
+            protectionState = uiState.protectionState,
+            stateUnknown = uiState.stateUnknown,
+            stateSyncError = uiState.stateSyncError,
+            controlStopLatched = uiState.controlStopLatched
+        ),
+        stopFeedback = stopFeedback,
+        skillState = skillState,
+        inSession = inSession,
+        validationError = validationError,
+        batterySocPercent = batterySocPercent,
+        onControl = onControl
+    )
+
     @Test
     fun factoryMapsStopProtectionUnknownLockedAndValidationState() {
         val stopPending = StopSafetyReducer.reduce(
             StopFeedbackState(),
             StopEvent.Requested("s1", 100L)
         )
-        val pending = GlobalStatusInputFactory.from(
+        val pending = globalStatusInput(
             connected = true,
             inSession = true,
             uiState = UiState(),
@@ -239,7 +272,7 @@ class GlobalStatusModelTest {
             stopPending,
             StopEvent.TimedOut("s1", 200L)
         )
-        val timedOut = GlobalStatusInputFactory.from(
+        val timedOut = globalStatusInput(
             connected = true,
             inSession = true,
             uiState = UiState(),
@@ -252,7 +285,7 @@ class GlobalStatusModelTest {
         assertTrue(timedOut.stopUnconfirmed)
 
         val protectedUi = UiState(protectionState = ProtectionState.PROTECT_FAILED)
-        val protectFailed = GlobalStatusInputFactory.from(
+        val protectFailed = globalStatusInput(
             connected = true,
             inSession = true,
             uiState = protectedUi,
@@ -265,7 +298,7 @@ class GlobalStatusModelTest {
         assertTrue(protectFailed.protectFailed)
         assertEquals("失能失败 · 请现场排查", GlobalStatusPolicy.derive(protectFailed).alert?.text)
 
-        val stale = GlobalStatusInputFactory.from(
+        val stale = globalStatusInput(
             connected = true,
             inSession = true,
             uiState = UiState(),
@@ -280,7 +313,7 @@ class GlobalStatusModelTest {
         assertFalse(stale.inferenceTerminated)
         assertNull(GlobalStatusPolicy.derive(stale).alert)
 
-        val staleError = GlobalStatusInputFactory.from(
+        val staleError = globalStatusInput(
             connected = true,
             inSession = true,
             uiState = UiState(stateSyncError = true),
@@ -296,7 +329,7 @@ class GlobalStatusModelTest {
             GlobalStatusPolicy.derive(staleError).alert?.kind
         )
 
-        val stoppedInference = GlobalStatusInputFactory.from(
+        val stoppedInference = globalStatusInput(
             connected = true,
             inSession = true,
             uiState = UiState(
@@ -319,7 +352,7 @@ class GlobalStatusModelTest {
         assertEquals("推理进程已终止", stoppedStatus.stateLabelOverride)
         assertTrue(stoppedStatus.stateFault)
 
-        val runningStale = GlobalStatusInputFactory.from(
+        val runningStale = globalStatusInput(
             connected = true,
             inSession = true,
             uiState = UiState(
@@ -338,7 +371,7 @@ class GlobalStatusModelTest {
         assertFalse(runningStale.inferenceTerminated)
         assertNull(GlobalStatusPolicy.derive(runningStale).alert)
 
-        val unknownState = GlobalStatusInputFactory.from(
+        val unknownState = globalStatusInput(
             connected = true,
             inSession = true,
             uiState = UiState(),
@@ -350,7 +383,7 @@ class GlobalStatusModelTest {
         )
         assertTrue(unknownState.stateUnknown)
 
-        val uninitialized = GlobalStatusInputFactory.from(
+        val uninitialized = globalStatusInput(
             connected = true,
             inSession = true,
             uiState = UiState(),
@@ -363,7 +396,7 @@ class GlobalStatusModelTest {
         assertFalse(uninitialized.stateUnknown)
         assertTrue(uninitialized.validationError)
 
-        val latched = GlobalStatusInputFactory.from(
+        val latched = globalStatusInput(
             connected = true,
             inSession = true,
             uiState = UiState(controlStopLatched = true),
@@ -375,7 +408,7 @@ class GlobalStatusModelTest {
         )
         assertTrue(latched.stoppedLocked)
 
-        val disconnected = GlobalStatusInputFactory.from(
+        val disconnected = globalStatusInput(
             connected = false,
             inSession = true,
             uiState = UiState(stateUnknown = true),
