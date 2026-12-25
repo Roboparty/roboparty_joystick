@@ -24,6 +24,7 @@ kotlin {
                 implementation(libs.compose.ui)
                 implementation(libs.compose.material.icons.extended)
                 implementation(libs.kotlinx.coroutines.core)
+                implementation(libs.jamepad)
                 implementation(compose.desktop.currentOs)
             }
         }

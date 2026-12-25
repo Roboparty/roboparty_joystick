@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.presentation.theme.RpColors
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.LocalTextInputFocus
 import com.gamepad.controller.presentation.ui.UiTestAction
 
 /**
@@ -260,11 +262,17 @@ fun RpTextField(
     trailingIcon: (@Composable () -> Unit)? = null
 ) {
     var focused by remember { mutableStateOf(false) }
+    val focusTracker = LocalTextInputFocus.current
+    val focusKey = remember { Any() }
+    DisposableEffect(focusTracker) {
+        onDispose { focusTracker.onFocusChanged(focusKey, false) }
+    }
     val shape = RoundedCornerShape((metrics.cornerRadiusDp * 0.9f).dp)
     val fieldModifier = modifier
         .height((metrics.buttonHeightDp * 1.15f).dp)
         .onFocusChanged {
             focused = it.isFocused
+            focusTracker.onFocusChanged(focusKey, it.isFocused)
             onFocusedChanged?.invoke(it.isFocused)
         }
         .let { base ->

@@ -5,6 +5,7 @@ package com.gamepad.controller.presentation
 
 import com.gamepad.controller.data.service.VirtualControlChannel
 import com.gamepad.controller.data.model.enums.GamepadButton
+import com.gamepad.controller.data.model.packet.AxesState
 import com.gamepad.controller.data.virtual.VirtualRobotManager
 import com.gamepad.controller.data.virtual.VirtualRobotStorage
 import com.gamepad.controller.data.virtual.VirtualTargets
@@ -243,6 +244,56 @@ class RobotControlControllerTest {
             val ws = h.controller.currentControlWorkspaceUi()
             assertFalse(ws.canDrive)
             assertEquals("连接已中断 · 状态未知", ws.alert)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `cancel event zeros held control input latches recenter without firing key action`() = runBlocking {
+        val h = Harness()
+        try {
+            h.connect()
+            h.controller.handleRawInput(
+                RawInput(
+                    deviceId = 7,
+                    axes = AxesState(lx = 0.8f, ly = -0.5f),
+                    eventTime = TestClock.uptimeMs()
+                )
+            )
+            waitUntil { h.controller.sticks.leftX > 0.7f }
+            h.controller.handleRawInput(
+                RawInput(
+                    deviceId = 7,
+                    button = GamepadButton.A,
+                    isActionDown = true,
+                    eventTime = TestClock.uptimeMs()
+                )
+            )
+            h.controller.handleRawInput(
+                RawInput(
+                    deviceId = 7,
+                    eventTime = TestClock.uptimeMs(),
+                    isCancelEvent = true
+                )
+            )
+            assertTrue(h.controller.requiresRecenter)
+            assertEquals(0f, h.controller.sticks.leftX, 0.0001f)
+            assertTrue(h.controller.state.value.pressedButtons.isEmpty())
+
+            // 中性轴帧清除回中门闩，之后的新轴输入恢复生效。
+            h.controller.handleRawInput(
+                RawInput(deviceId = 7, axes = AxesState.ZERO, eventTime = TestClock.uptimeMs())
+            )
+            waitUntil { !h.controller.requiresRecenter }
+            h.controller.handleRawInput(
+                RawInput(
+                    deviceId = 7,
+                    axes = AxesState(ly = -0.8f),
+                    eventTime = TestClock.uptimeMs()
+                )
+            )
+            waitUntil { h.controller.sticks.leftY < -0.7f }
         } finally {
             h.close()
         }

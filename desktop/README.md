@@ -95,3 +95,18 @@ desktop/scripts/ctl --window tablet ui route discover
 - `native/include/`：桌面原生编译所需 Khronos EGL/GLES3 与日志兼容头文件。
 - `scripts/ctl`：本机控制口 CLI 包装（`--help` 为唯一用法来源）。
 - `src/jvmTest/kotlin/com/roboparty/desktop/`：存储/几何/会话/控制/命令与 HTTP+CLI 语义测试。
+
+## 键盘、外接手柄与振动（Linux 已验证键盘/适配器/假 rumble；真实外接手柄与 rumble 未验证）
+
+- 桌面输入统一通过共享 `GamepadInputService` 适配器输出与 Android 相同的 `RawInput`/`AxesState`，走同一 `InputMerger` / `AbComboArbiter` / `SettingsNavGesture` / 控制链路；窗口失焦发送取消事件释放全部按住的按键/摇杆（不触发单键确认/返回），文本输入框聚焦时键盘不透传手柄映射。
+- 键位（`ctl --window <handheld|tablet> input desktop keys` 可查看；`input desktop key <KEY> [--state down|up|tap]` 走同一适配器映射）：
+  - 十字键/方向：`Up`/`Down`/`Left`/`Right`（方向键）
+  - 左摇杆：`W`(上) `S`(下) `A`(左) `D`(右)
+  - 右摇杆：`I`(上) `K`(下) `J`(左) `L`(右)
+  - A/B/X/Y：`Z`=A、`X`=B、`C`=X、`V`=Y
+  - LB/RB：`Q`/`E`；LT/RT：`R`/`F`；START/SELECT：`Enter`/`Backspace`
+  - A+B 组合停止：同时按住 `Z` + `X` 满 1 秒
+- 外接手柄使用 Jamepad/SDL2 封装（`com.badlogicgames.jamepad:jamepad:2.30.0.0`，原生库随依赖打包），热插拔轮询并按标准键位/轴输出 `RawInput`；Linux 无外接手柄时自动降级为空源并记录 `DesktopGamepad` 日志，键盘仍完整可用。真实外接手柄与真实 rumble 本次无硬件未验证。
+- 形态策略：掌机窗口始终按真机自带实体按键 `hasGamepad=true` 显示键帽/焦点形态；平板窗口仅检测到外接手柄时 `hasGamepad=true` 显示键帽，键盘输入不改变平板形态。`input desktop status` 输出 `focused/builtin_gamepad/external_gamepad/has_gamepad/text_focus/pressed/axes` 及最近一次振动结果便于验证。
+- 振动保持共享 `HapticsEngine` 策略（设置开关 + 掌机终端 + 冷却 + 无马达静默降级）：桌面 `DesktopHapticsVibrator` 把“振/停”时序用 `HapticsRumbleMapper` 分段映射到外接手柄左右马达 rumble；无手柄时返回失败并记录 `Haptics` 日志，不改变业务状态。
+- 调试/自动化语义入口（仅桌面本机控制口，无硬件环境验证用）：`input desktop focus <on|off>`、`input desktop key <KEY> [--state down|up|tap]`、`input desktop fake-gamepad <on|off>`（假外接手柄热插拔；rumble 写入日志 `FakeRumble` 假接收器）、`input desktop keys`。

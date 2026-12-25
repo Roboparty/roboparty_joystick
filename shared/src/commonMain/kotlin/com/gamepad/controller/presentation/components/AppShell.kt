@@ -54,6 +54,7 @@ import com.gamepad.controller.domain.model.MyDevicesPrimaryAction
 import com.gamepad.controller.domain.model.MyDevicesPrimaryActionUi
 import com.gamepad.controller.domain.model.MyDevicesState
 import com.gamepad.controller.domain.model.RawInput
+import com.gamepad.controller.domain.model.RawInputOrigin
 import com.gamepad.controller.domain.model.RobotBodyStatusUi
 import com.gamepad.controller.domain.model.SafetyNoticeState
 import com.gamepad.controller.domain.model.SessionDirection
@@ -339,6 +340,12 @@ fun AppShell(
         coroutineScope {
             launch {
                 inputFlow.collect { input ->
+                    if (input.isCancelEvent) {
+                        mainNavGesture.reset()
+                        homeRightStickX = 0f
+                        homeRightStickY = 0f
+                        return@collect
+                    }
                     if (input.isAxisEvent) {
                         val onHomeStage = currentSession.route == AppRoute.HOME &&
                             currentSession.overlay == AppOverlay.NONE &&
@@ -367,7 +374,9 @@ fun AppShell(
                         !currentSession.subpageNavFocused &&
                         currentSession.overlay != AppOverlay.DEVICE_DROPDOWN
                     if (discoverOwnsNav || settingsOwnsNav || myDevicesOwnsNav) return@collect
-                    if (!currentHasGamepad) {
+                    val allowNavigation = currentHasGamepad ||
+                        input.origin == RawInputOrigin.KEYBOARD
+                    if (!allowNavigation) {
                         if (NavGestureEvent.Estop in events) actions.onEstop()
                         return@collect
                     }
@@ -387,10 +396,6 @@ fun AppShell(
                         currentSession.overlay != AppOverlay.DEVICE_DROPDOWN
                     if (discoverOwnsNav || settingsOwnsNav || myDevicesOwnsNav) continue
                     val events = mainNavGesture.tick(clock.uptimeMs())
-                    if (!currentHasGamepad) {
-                        if (NavGestureEvent.Estop in events) actions.onEstop()
-                        continue
-                    }
                     handleEvents(events)
                 }
             }

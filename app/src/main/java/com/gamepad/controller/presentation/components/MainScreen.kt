@@ -44,6 +44,7 @@ import com.gamepad.controller.domain.model.GlobalStatusInputFactory
 import com.gamepad.controller.domain.model.GlobalStatusPolicy
 import com.gamepad.controller.domain.model.HomeConfirmStatus
 import com.gamepad.controller.domain.model.HomeInput
+import com.gamepad.controller.domain.model.GamepadHardwarePolicy
 import com.gamepad.controller.domain.model.HomeUiModelFactory
 import com.gamepad.controller.domain.model.MyDevicesDialogAction
 import com.gamepad.controller.domain.model.MyDevicesDialogState
@@ -143,17 +144,21 @@ fun MainScreen(
             configuration.screenWidthDp
         )
     }
+    val effectiveHasGamepad = GamepadHardwarePolicy.effectiveHasGamepad(
+        terminal,
+        uiState.hasPhysicalGamepad
+    )
     val metrics = remember(
         configuration.screenWidthDp,
         configuration.screenHeightDp,
         terminal,
-        uiState.hasPhysicalGamepad
+        effectiveHasGamepad
     ) {
         RpLayout.resolve(
             configuration.screenWidthDp.toFloat(),
             configuration.screenHeightDp.toFloat(),
             terminal,
-            hasGamepad = uiState.hasPhysicalGamepad
+            hasGamepad = effectiveHasGamepad
         )
     }
 
@@ -283,7 +288,7 @@ fun MainScreen(
         firmwareVersion,
         connectionMode,
         homeSpeedLimitLabel,
-        uiState.hasPhysicalGamepad,
+        effectiveHasGamepad,
         batterySoc,
         bodyStatus,
         uiState.leaseState,
@@ -311,7 +316,7 @@ fun MainScreen(
                 appBlocked = uiState.appBlocked,
                 appVersion = appVersion,
                 terminalType = terminal,
-                hasGamepad = uiState.hasPhysicalGamepad,
+                hasGamepad = effectiveHasGamepad,
                 detailMode = session.detailMode,
                 confirmStatus = homeConfirmStatus,
                 confirmInSession = confirmState.inSession,

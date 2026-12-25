@@ -184,6 +184,10 @@ fun MyDevicesRoute(
 
     LaunchedEffect(settingsInputEvents) {
         settingsInputEvents?.collect { input ->
+            if (input.isCancelEvent) {
+                gesture.reset()
+                return@collect
+            }
             val now = clock.uptimeMs()
             val events = when {
                 input.isButtonEvent && input.button != null ->

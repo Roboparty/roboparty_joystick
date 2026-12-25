@@ -62,7 +62,7 @@ class GamepadInputManager(
 
     override fun rawInputFlow(): Flow<RawInput> = _rawInputFlow.asStateFlow()
 
-    fun setInputCallback(callback: ((RawInput) -> Unit)?) {
+    override fun setInputCallback(callback: ((RawInput) -> Unit)?) {
         inputCallback = callback
     }
 

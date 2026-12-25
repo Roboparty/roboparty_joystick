@@ -10,25 +10,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.focusable
 import androidx.compose.ui.zIndex
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import com.gamepad.controller.domain.model.RawInput
-import com.gamepad.controller.data.model.enums.GamepadButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,6 +60,7 @@ import com.gamepad.controller.domain.model.DiscoveryEvent
 import com.gamepad.controller.domain.model.DiscoveryScanPhase
 import com.gamepad.controller.domain.model.DiscoveryUiState
 import com.gamepad.controller.domain.model.PairingTarget
+import com.gamepad.controller.domain.model.RawInputOrigin
 import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.VirtualPairingLampPolicy
 import com.gamepad.controller.domain.model.VirtualRobotPresentation
@@ -77,15 +73,22 @@ import com.gamepad.controller.presentation.components.AppShell
 import com.gamepad.controller.presentation.components.AppShellState
 import com.gamepad.controller.presentation.components.ControlWorkspaceRoute
 import com.gamepad.controller.presentation.components.DeviceDiscoveryPage
+import com.gamepad.controller.presentation.components.LocalMyDevicesNavController
+import com.gamepad.controller.presentation.components.MyDevicesNavController
 import com.gamepad.controller.presentation.components.NoticeBanner
 import com.gamepad.controller.presentation.components.PairingFlowPage
+import com.gamepad.controller.presentation.components.settings.navigation.NavDirection
+import com.gamepad.controller.presentation.components.settings.navigation.NavGestureEvent
+import com.gamepad.controller.presentation.components.settings.navigation.SettingsNavGesture
 import com.gamepad.controller.presentation.components.TakeoverOutcomeBanner
 import com.gamepad.controller.presentation.components.TakeoverRequestBanner
 import com.gamepad.controller.presentation.components.VirtualPairingLampContent
 import com.gamepad.controller.presentation.platform.LocalAppClock
 import com.gamepad.controller.presentation.platform.LocalRobotFrontPainter
 import com.gamepad.controller.presentation.theme.RpLayoutMetrics
+import com.gamepad.controller.presentation.ui.LocalTextInputFocus
 import com.gamepad.controller.presentation.ui.LocalUiActionRegistry
+import com.gamepad.controller.presentation.ui.TextInputFocusTracker
 import com.gamepad.controller.presentation.ui.UiActionRegistry
 import com.gamepad.controller.presentation.stage.ControlRobotStage
 import com.gamepad.controller.presentation.stage.DesktopNativePaths
@@ -321,6 +324,20 @@ fun main(args: Array<String>) {
         }
         started
     }
+    val gamepadLogger = sessions.first().logger
+    val gamepadHub = DesktopGamepadHub(
+        source = runCatching { JamepadDesktopGamepadSource(gamepadLogger) }.getOrElse { error ->
+            gamepadLogger.warn(
+                "DesktopGamepad",
+                "Jamepad source init failed; gamepad disabled, keyboard still works: " +
+                    "${error.javaClass.simpleName}: ${error.message}"
+            )
+            EmptyDesktopGamepadSource()
+        },
+        logger = gamepadLogger
+    )
+    gamepadHub.start()
+    Runtime.getRuntime().addShutdownHook(Thread { runCatching { gamepadHub.close() } })
     val screens = detectDesktopScreens()
     val handheldProfile = windowProfiles.first { it.id == "handheld" }
     val tabletProfile = windowProfiles.first { it.id == "tablet" }
@@ -349,7 +366,33 @@ fun main(args: Array<String>) {
             exitApplication()
         }
         sessions.filter { it.profile.id in openWindows.value }.forEach { session ->
+            key(session.profile.id) {
             val profile = session.profile
+            val textInputFocus = remember(session) { TextInputFocusTracker() }
+            val inputService = remember(session) {
+                DesktopWindowInput(
+                    windowId = profile.id,
+                    builtInGamepad = profile.terminal == TerminalType.HANDHELD,
+                    hub = gamepadHub,
+                    logger = session.logger,
+                    clock = session.clock,
+                    textInputFocus = textInputFocus
+                )
+            }
+            val haptics = remember(session, inputService) {
+                DesktopHapticsController(
+                    logger = session.logger,
+                    terminal = profile.terminal,
+                    vibrator = DesktopHapticsVibrator(gamepadHub, session.logger)
+                )
+            }
+            DisposableEffect(inputService) {
+                inputService.startListening()
+                onDispose { inputService.stopListening() }
+            }
+            DisposableEffect(haptics) {
+                onDispose { haptics.close() }
+            }
             Window(
                 onCloseRequest = {
                     openWindows.value = openWindows.value - profile.id
@@ -366,7 +409,14 @@ fun main(args: Array<String>) {
                         (positions[profile.id]?.second ?: 40).dp
                     )
                 ),
-                resizable = false
+                resizable = false,
+                onPreviewKeyEvent = { event ->
+                    when (event.type) {
+                        KeyEventType.KeyDown -> inputService.handleKeyEvent(event.key, true).consumed
+                        KeyEventType.KeyUp -> inputService.handleKeyEvent(event.key, false).consumed
+                        else -> false
+                    }
+                }
             ) {
                 GamepadControllerTheme {
                     DesktopWindow(
@@ -374,9 +424,13 @@ fun main(args: Array<String>) {
                         awtWindow = window,
                         initialPage = initialPages[profile.id] ?: DesktopPage.HOME,
                         initialPosition = positions[profile.id] ?: (40 to 40),
-                        commandRegistry = controlRegistry
+                        commandRegistry = controlRegistry,
+                        inputService = inputService,
+                        hapticsController = haptics,
+                        textInputFocus = textInputFocus
                     )
                 }
+            }
             }
         }
     }
@@ -436,6 +490,67 @@ private fun DesktopDiscoveryContent(
     metrics: RpLayoutMetrics,
     assetDir: String
 ) {
+    val navController = remember { MyDevicesNavController() }
+    val navGesture = remember { SettingsNavGesture() }
+    val clock = controller.session.clock
+    val pairingVisible = controller.pairingPage.isFlowVisible
+    val screen = controller.discoveryState.screen
+    val currentPairingVisible by rememberUpdatedState(pairingVisible)
+    val currentHasGamepad by rememberUpdatedState(metrics.hasGamepad)
+
+    fun handleNav(events: List<NavGestureEvent>) {
+        events.forEach { event ->
+            when (event) {
+                is NavGestureEvent.Direction -> {
+                    if (!currentPairingVisible) {
+                        if (event.direction == NavDirection.LEFT &&
+                            !navController.move(event.direction)
+                        ) {
+                            controller.onDiscoveryBack()
+                        } else {
+                            navController.move(event.direction)
+                        }
+                    }
+                }
+                NavGestureEvent.Confirm -> {
+                    if (!currentPairingVisible) navController.confirmFocused()
+                }
+                NavGestureEvent.Back -> controller.onDiscoveryBack()
+                NavGestureEvent.PreviousTab, NavGestureEvent.NextTab -> Unit
+                NavGestureEvent.Estop -> controller.onEstop()
+            }
+        }
+    }
+
+    LaunchedEffect(controller) {
+        controller.settingsInputEvents.collect { input ->
+            if (input.isCancelEvent) {
+                navGesture.reset()
+                return@collect
+            }
+            if (!currentHasGamepad && input.origin != RawInputOrigin.KEYBOARD) return@collect
+            val now = clock.uptimeMs()
+            val button = input.button
+            val events = when {
+                input.isButtonEvent && button != null ->
+                    navGesture.onButton(button, input.isActionDown, now)
+                input.isAxisEvent -> navGesture.onAxes(input.axes, now)
+                else -> emptyList()
+            }
+            handleNav(events)
+        }
+    }
+    LaunchedEffect(controller) {
+        while (true) {
+            delay(25L)
+            handleNav(navGesture.tick(clock.uptimeMs()))
+        }
+    }
+    LaunchedEffect(screen, pairingVisible) {
+        navController.clearFocus()
+        navGesture.reset()
+    }
+
     val background: @Composable () -> Unit = {
         HomeRobotStage(
             assetDir = assetDir,
@@ -444,42 +559,44 @@ private fun DesktopDiscoveryContent(
             modifier = Modifier.fillMaxSize()
         )
     }
-    if (controller.pairingPage.isFlowVisible) {
-        PairingFlowPage(
-            page = controller.pairingPage,
-            controller = controller.pairingPageController,
-            metrics = metrics,
-            background = background,
-            modifier = Modifier.fillMaxSize()
-        )
-    } else {
-        DeviceDiscoveryPage(
-            state = controller.discoveryState,
-            metrics = metrics,
-            background = background,
-            onBack = controller::onDiscoveryBack,
-            onRescan = controller::requestScan,
-            onCardClick = { key -> controller.applyDiscovery(DiscoveryEvent.CardClick(key)) },
-            onLinkSelect = { link -> controller.applyDiscovery(DiscoveryEvent.SelectLink(link)) },
-            onConnect = { key ->
-                controller.applyDiscovery(
-                    DiscoveryEvent.ConnectClick(
-                        ssid = key,
-                        savedPassword = null,
-                        robotConnected = false
+    CompositionLocalProvider(LocalMyDevicesNavController provides navController) {
+        if (controller.pairingPage.isFlowVisible) {
+            PairingFlowPage(
+                page = controller.pairingPage,
+                controller = controller.pairingPageController,
+                metrics = metrics,
+                background = background,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            DeviceDiscoveryPage(
+                state = controller.discoveryState,
+                metrics = metrics,
+                background = background,
+                onBack = controller::onDiscoveryBack,
+                onRescan = controller::requestScan,
+                onCardClick = { key -> controller.applyDiscovery(DiscoveryEvent.CardClick(key)) },
+                onLinkSelect = { link -> controller.applyDiscovery(DiscoveryEvent.SelectLink(link)) },
+                onConnect = { key ->
+                    controller.applyDiscovery(
+                        DiscoveryEvent.ConnectClick(
+                            ssid = key,
+                            savedPassword = null,
+                            robotConnected = false
+                        )
                     )
-                )
-            },
-            onRetry = {
-                controller.applyDiscovery(
-                    DiscoveryEvent.RetryConnect(
-                        savedPassword = null,
-                        robotConnected = false
+                },
+                onRetry = {
+                    controller.applyDiscovery(
+                        DiscoveryEvent.RetryConnect(
+                            savedPassword = null,
+                            robotConnected = false
+                        )
                     )
-                )
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
@@ -489,15 +606,19 @@ private fun DesktopWindow(
     awtWindow: java.awt.Window,
     initialPage: DesktopPage,
     initialPosition: Pair<Int, Int>,
-    commandRegistry: DesktopCommandRegistry
+    commandRegistry: DesktopCommandRegistry,
+    inputService: DesktopWindowInput,
+    hapticsController: DesktopHapticsController,
+    textInputFocus: TextInputFocusTracker
 ) {
     val profile = session.profile
-    val metrics = remember(profile) {
+    val hasGamepad by inputService.hasGamepad.collectAsState()
+    val metrics = remember(profile, hasGamepad) {
         RpLayout.resolve(
             widthDp = profile.configWidthDp.toFloat(),
             heightDp = profile.configHeightDp.toFloat(),
             terminal = profile.terminal,
-            hasGamepad = profile.hasGamepad
+            hasGamepad = hasGamepad
         )
     }
     val viewportScale = rememberViewportScale(awtWindow, profile, initialPosition, session.logger)
@@ -509,8 +630,18 @@ private fun DesktopWindow(
         resolved ?: ""
     }
     val scope = rememberCoroutineScope()
-    val controller = remember(session) {
-        DesktopSessionController(session = session, profile = profile, scope = scope)
+    val controller = remember(session, inputService, hapticsController) {
+        DesktopSessionController(
+            session = session,
+            profile = profile,
+            scope = scope,
+            desktopInput = inputService,
+            hapticsController = hapticsController
+        )
+    }
+    DisposableEffect(controller, inputService) {
+        inputService.setInputCallback { input -> controller.onRawInput(input) }
+        onDispose { inputService.setInputCallback(null) }
     }
     DisposableEffect(controller) {
         val core = createDesktopCommandCore(
@@ -528,12 +659,29 @@ private fun DesktopWindow(
         val focusListener = object : java.awt.event.WindowAdapter() {
             override fun windowGainedFocus(e: java.awt.event.WindowEvent?) {
                 commandRegistry.setActive(profile.id)
+                inputService.setWindowFocused(true)
+            }
+
+            override fun windowLostFocus(e: java.awt.event.WindowEvent?) {
+                inputService.setWindowFocused(false)
             }
         }
         awtWindow.addWindowFocusListener(focusListener)
+        if (awtWindow.isFocused) {
+            commandRegistry.setActive(profile.id)
+            inputService.setWindowFocused(true)
+        } else {
+            javax.swing.SwingUtilities.invokeLater {
+                if (awtWindow.isDisplayable && awtWindow.isFocused) {
+                    commandRegistry.setActive(profile.id)
+                    inputService.setWindowFocused(true)
+                }
+            }
+        }
         onDispose {
             awtWindow.removeWindowFocusListener(focusListener)
             commandRegistry.unregister(profile.id)
+            inputService.setWindowFocused(false)
         }
     }
     LaunchedEffect(initialPage) {
@@ -588,43 +736,15 @@ private fun DesktopWindow(
         }
     }
 
-    val keyFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(controller.sessionState.route) {
-        runCatching { keyFocusRequester.requestFocus() }
-    }
-    val controlKeyModifier = Modifier
-        .focusRequester(keyFocusRequester)
-        .focusable()
-        .onPreviewKeyEvent { event ->
-            if (controller.sessionState.route != AppRoute.CONTROL) return@onPreviewKeyEvent false
-            val button = when (event.key) {
-                Key.A -> GamepadButton.A
-                Key.B -> GamepadButton.B
-                else -> return@onPreviewKeyEvent false
-            }
-            val down = when (event.type) {
-                KeyEventType.KeyDown -> true
-                KeyEventType.KeyUp -> false
-                else -> return@onPreviewKeyEvent false
-            }
-            controller.controlController.handleRawInput(
-                RawInput(
-                    deviceId = DESKTOP_KEYBOARD_DEVICE_ID,
-                    button = button,
-                    isActionDown = down,
-                    eventTime = session.clock.uptimeMs()
-                )
-            )
-            true
-        }
     CompositionLocalProvider(
         LocalDensity provides Density(viewportScale, LocalDensity.current.fontScale),
         LocalAppClock provides session.clock,
         LocalRobotFrontPainter provides null,
         LocalUiActionRegistry provides session.uiActionRegistry,
+        LocalTextInputFocus provides textInputFocus,
         LocalDesktopStageTracker provides session.stageTracker
     ) {
-        Box(modifier = Modifier.fillMaxSize().then(controlKeyModifier)) {
+        Box(modifier = Modifier.fillMaxSize()) {
         AppShell(
             terminal = profile.terminal,
             metrics = metrics,
@@ -765,8 +885,6 @@ private fun DesktopWindow(
         }
     }
 }
-
-private const val DESKTOP_KEYBOARD_DEVICE_ID = 90001
 
 /** 命令在桌面 UI/主调度线程（Swing EDT）执行，保证与界面共享状态无并发访问。 */
 private fun runOnSwingEdt(block: () -> CommandReply): CommandReply {

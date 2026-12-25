@@ -588,6 +588,15 @@ class RobotControlController(
             axes.lt <= AxesState.TRIGGER_EPSILON && axes.rt <= AxesState.TRIGGER_EPSILON
 
     fun handleRawInput(input: RawInput) {
+        if (input.isCancelEvent) {
+            lastRawAxes = AxesState.ZERO
+            if (settingsModalActive) {
+                _settingsInputEvents.tryEmit(input)
+            } else {
+                zeroInputsForFocusLoss()
+            }
+            return
+        }
         if (input.isAxisEvent) lastRawAxes = input.axes
         if (!appForeground) return
         if (settingsModalActive) {
@@ -1296,6 +1305,7 @@ class RobotControlController(
         resyncTimeoutJob?.cancel()
         resyncTimeoutJob = null
         inputMerger.reset()
+        lastRawAxes = AxesState.ZERO
         publish()
         _stopFeedback.value = StopSafetyReducer.reduce(
             _stopFeedback.value,
@@ -1314,6 +1324,23 @@ class RobotControlController(
                 pressedButtons = emptySet(),
                 leaseState = LeaseState.IDLE
             )
+        }
+    }
+
+    /** 焦点丢失：立即归零控制输入并要求回中，不触发任何按键动作。 */
+    private fun zeroInputsForFocusLoss() {
+        val action = ControlInputSafetyPolicy.onLoss(InputLossCause.INPUT_INTERRUPTED)
+        lastRawAxes = AxesState.ZERO
+        inputMerger.reset()
+        virtualTurnLeft = false
+        virtualTurnRight = false
+        virtualYawX = 0f
+        publish()
+        updateState { it.copy(pressedButtons = emptySet()) }
+        if (action.resetAbCombo) resetAbCombo()
+        if (action.requireNeutralBeforeResume) inputRecenterGate.latch()
+        if (_state.value.connectionStatus == ConnectionStatus.CONNECTED) {
+            sendZeroControlPacketNow()
         }
     }
 

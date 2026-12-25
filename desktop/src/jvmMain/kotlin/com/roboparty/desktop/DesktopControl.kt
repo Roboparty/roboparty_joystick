@@ -517,7 +517,8 @@ fun createDesktopCommandCore(
         logger = commandLogger,
         stageBackend = object : StageCommandBackend {
             override fun snapshot() = session.stageTracker.snapshot()
-        }
+        },
+        inputDebugBackend = DesktopInputDebugBackend(controller)
     )
 }
 

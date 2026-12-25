@@ -177,6 +177,10 @@ fun DeviceDiscoveryRoute(
     }
     LaunchedEffect(Unit) {
         viewModel.settingsInputEvents.collect { input ->
+            if (input.isCancelEvent) {
+                navGesture.reset()
+                return@collect
+            }
             val now = SystemClock.uptimeMillis()
             val button = input.button
             val events = when {

@@ -46,7 +46,6 @@ import com.gamepad.controller.data.network.WifiConnector
 import com.gamepad.controller.data.network.WifiFailureReason
 import com.gamepad.controller.data.network.WifiScanOutcome
 import com.gamepad.controller.data.network.WifiStatusFormatter
-import com.gamepad.controller.data.service.GamepadInputManager
 import com.gamepad.controller.data.service.OtaManager
 import com.gamepad.controller.data.service.RoutedControlChannel
 import com.gamepad.controller.data.service.StickLatencyProbe
@@ -3083,8 +3082,8 @@ class RobotControlViewModel(
     }
 
     private fun setupInputListener() {
-        // 使用回调方式保证同步性，避免与 Flow 订阅重复处理
-        (gamepadInputService as? GamepadInputManager)?.setInputCallback { input ->
+        // 使用接口回调保证同步性，避免与 Flow 订阅重复处理；Android/桌面实现一致。
+        gamepadInputService.setInputCallback { input ->
             handleRawInput(input)
         }
     }
@@ -3493,7 +3492,7 @@ class RobotControlViewModel(
         controlDispatcher.close()
         controlChannel.disconnect()
         // 解除单例持有的 ViewModel 引用，防止内存泄漏
-        (gamepadInputService as? GamepadInputManager)?.setInputCallback(null)
+        gamepadInputService.setInputCallback(null)
         gamepadInputService.setDeviceChangeListener(null)
         gamepadInputService.stopListening()
     }

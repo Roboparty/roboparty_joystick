@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +81,7 @@ fun VirtualRobotManagementSection(
     var renameTargetId by remember { mutableStateOf<String?>(null) }
     var renameValue by remember { mutableStateOf(TextFieldValue("")) }
     var confirmClear by remember { mutableStateOf(false) }
+    val addInputFocusRequester = remember { FocusRequester() }
     val actionShape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
     val contentFocusedId = navController.focusedContentId.takeIf {
         navController.pane == SettingsPane.CONTENT
@@ -99,7 +101,8 @@ fun VirtualRobotManagementSection(
         onInput = { value ->
             val text = value.take(VirtualTargets.NAME_MAX_LENGTH)
             addName = TextFieldValue(text, TextRange(text.length))
-        }
+        },
+        onAction = { runCatching { addInputFocusRequester.requestFocus() } }
     )
     UiTestAction(
         id = "settings.developer.virtual.add",
@@ -138,7 +141,8 @@ fun VirtualRobotManagementSection(
                     },
                     placeholder = "名称（可留空用默认名，1–20 字符）",
                     metrics = metrics,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    focusRequester = addInputFocusRequester
                 )
                 val addFocused = contentFocusedId == ITEM_DEV_ADD
                 Box(

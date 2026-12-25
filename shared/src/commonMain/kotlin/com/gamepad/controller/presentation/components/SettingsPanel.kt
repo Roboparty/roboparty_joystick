@@ -69,6 +69,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.gamepad.controller.domain.model.DeveloperUiState
 import com.gamepad.controller.domain.model.RawInput
+import com.gamepad.controller.domain.model.RawInputOrigin
 import com.gamepad.controller.domain.model.SettingsCenterEffect
 import com.gamepad.controller.domain.model.SettingsCenterEvent
 import com.gamepad.controller.domain.model.SettingsCenterPolicy
@@ -305,7 +306,6 @@ fun SettingsCenter(
             if (event == NavGestureEvent.Back) currentOnOverlayDismiss()
             return
         }
-        if (!currentHasGamepad) return
         if (state.highSpeedWarningTenths != null) {
             navController.handle(event)
             return
@@ -323,6 +323,12 @@ fun SettingsCenter(
 
     LaunchedEffect(settingsInputEvents) {
         settingsInputEvents?.collect { input ->
+            if (input.isCancelEvent) {
+                gesture.reset()
+                return@collect
+            }
+            val allowNavigation = currentHasGamepad || input.origin == RawInputOrigin.KEYBOARD
+            if (!allowNavigation) return@collect
             val now = clock.uptimeMs()
             val events = when {
                 input.isButtonEvent && input.button != null ->

@@ -38,6 +38,7 @@ import com.gamepad.controller.domain.model.DiscoveryEvent
 import com.gamepad.controller.domain.model.DiscoveryScanPhase
 import com.gamepad.controller.domain.model.DiscoveryUiState
 import com.gamepad.controller.domain.model.GlobalStatusInput
+import com.gamepad.controller.domain.model.GamepadHardwarePolicy
 import com.gamepad.controller.domain.model.GlobalStatusPolicy
 import com.gamepad.controller.domain.model.GlobalStatusUi
 import com.gamepad.controller.domain.model.HomeConfirmStatus
@@ -97,7 +98,13 @@ import kotlinx.coroutines.launch
 class DesktopSessionController(
     val session: DesktopWindowSession,
     val profile: WindowProfile,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    val desktopInput: DesktopWindowInput? = null,
+    private val hapticsController: DesktopHapticsController = DesktopHapticsController(
+        session.logger,
+        profile.terminal,
+        UnavailableHapticsVibrator()
+    )
 ) : AppShellActions {
 
     var sessionState by mutableStateOf(AppSessionState())
@@ -160,7 +167,7 @@ class DesktopSessionController(
             inSession = { confirmState.inSession },
             skillBusy = { false },
             onToast = { message, warn -> showToast(message, warn) },
-            onHaptic = { },
+            onHaptic = { event -> hapticsController.trigger(event, hapticsOn) },
             onStateChanged = { state ->
                 controlState = state
                 connectionStatus = state.connectionStatus
@@ -374,7 +381,8 @@ class DesktopSessionController(
                     appBlocked = if (connected) controlState.appBlocked else false,
                     appVersion = session.appInfo.versionName,
                     terminalType = profile.terminal,
-                    hasGamepad = profile.hasGamepad,
+                    hasGamepad = desktopInput?.hasGamepad?.value
+                        ?: GamepadHardwarePolicy.effectiveHasGamepad(profile.terminal, profile.hasGamepad),
                     detailMode = sessionState.detailMode,
                     confirmStatus = confirmStatus,
                     confirmInSession = confirmState.inSession,
@@ -1323,7 +1331,23 @@ class DesktopSessionController(
         showToast(if (enabled) "已开启振动提示" else "已关闭振动提示")
     }
 
-    override val settingsInputEvents: SharedFlow<RawInput>? get() = null
+    override val settingsInputEvents: SharedFlow<RawInput>
+        get() = controlController.settingsInputEvents
+
+    override fun setSettingsModalActive(active: Boolean) {
+        controlController.setSettingsModalActive(active)
+    }
+
+    fun onRawInput(input: RawInput) {
+        controlController.handleRawInput(input)
+    }
+
+    fun hapticsStatusLine(): String = hapticsController.statusLine()
+
+    fun closeDesktopExtras() {
+        desktopInput?.stopListening()
+        hapticsController.close()
+    }
 
     override fun onEstop() {
         controlController.triggerEstop()
