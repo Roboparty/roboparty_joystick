@@ -179,8 +179,7 @@ import com.gamepad.controller.domain.model.TerminalType
 import com.gamepad.controller.domain.model.UiIntent
 import com.gamepad.controller.domain.model.UiState
 import com.gamepad.controller.domain.model.VirtualRobotCandidate
-import com.gamepad.controller.domain.model.VirtualRobotDebugUi
-import com.gamepad.controller.domain.model.VirtualRobotUiItem
+import com.gamepad.controller.domain.model.VirtualRobotPresentation
 import com.gamepad.controller.domain.service.ControlChannel
 import com.gamepad.controller.domain.service.StopReceipt
 import com.gamepad.controller.domain.service.StopReceiptStage
@@ -314,15 +313,17 @@ class RobotControlViewModel(
     private var virtualPairingReturnHost: String? = null
     private var virtualPairingReturnPort: Int? = null
 
-    private fun currentVirtualCandidates(): List<VirtualRobotCandidate> =
-        if (!developerModeStore.enabled) emptyList()
-        else virtualRobots.all().map { profile ->
-            val host = VirtualTargets.host(profile.id)
-            val paired = bindingStore.loadAll().any {
-                it.virtualId == profile.id || it.host == host
+    private fun currentVirtualCandidates(): List<VirtualRobotCandidate> {
+        val bindings = bindingStore.loadAll()
+        return VirtualRobotPresentation.candidates(
+            developerModeEnabled = developerModeStore.enabled,
+            profiles = virtualRobots.all(),
+            isPaired = { profile ->
+                val host = VirtualTargets.host(profile.id)
+                bindings.any { it.virtualId == profile.id || it.host == host }
             }
-            VirtualRobotCandidate(profile.id, profile.name, paired)
-        }
+        )
+    }
 
     /** 开发者页增删改名/开关变化时同步 T-02 搜索列表里的虚拟项（不依赖 Wi-Fi 扫描）。 */
     private fun syncVirtualDiscovery() {
@@ -407,6 +408,7 @@ class RobotControlViewModel(
             val profile = virtualRobots.add(name.trim())
             showUiToast("已添加 ${VirtualTargets.displayName(profile.name)}")
             recomputeDeveloperUiState()
+            syncVirtualDiscovery()
             true
         } catch (e: IllegalArgumentException) {
             showUiToast(e.message ?: "名称无效", warn = true)
@@ -433,6 +435,7 @@ class RobotControlViewModel(
             refreshBindings()
             if (VirtualTargets.isVirtualHost(_uiState.value.serverHost)) refreshAbout()
             recomputeDeveloperUiState()
+            syncVirtualDiscovery()
             true
         } catch (e: IllegalArgumentException) {
             showUiToast(e.message ?: "名称无效", warn = true)
@@ -452,6 +455,7 @@ class RobotControlViewModel(
         if (VirtualTargets.isVirtualHost(currentHost)) switchEndpointsOffVirtual()
         refreshBindings()
         recomputeDeveloperUiState()
+        syncVirtualDiscovery()
         showUiToast("已删除 ${VirtualTargets.displayName(profile.name)}")
     }
 
@@ -468,6 +472,7 @@ class RobotControlViewModel(
         if (VirtualTargets.isVirtualHost(currentHost)) switchEndpointsOffVirtual()
         refreshBindings()
         recomputeDeveloperUiState()
+        syncVirtualDiscovery()
         showUiToast("已清除全部虚拟机器人")
     }
 
@@ -689,41 +694,19 @@ class RobotControlViewModel(
         val showDebug = developerModeStore.showVirtualDebug
         val bindings = _bindings.value
         val ui = _uiState.value
-        val connected = ui.connectionStatus == ConnectionStatus.CONNECTED
-        val robots = virtualRobots.all().map { profile ->
-            val host = VirtualTargets.host(profile.id)
-            val paired = bindings.any { it.virtualId == profile.id || it.host == host }
-            val connectedHere = connected && ui.serverHost == host
-            val debug = if (showDebug) {
-                val state = virtualRobots.debug(profile.id)
-                VirtualRobotDebugUi(
-                    connected = state.connected,
-                    lease = state.lease,
-                    bodyState = state.bodyState,
-                    lastInput = state.lastInput,
-                    frameCount = state.frameCount,
-                    lastStopReceipt = state.lastStopReceipt
-                )
-            } else {
-                null
-            }
-            VirtualRobotUiItem(
-                id = profile.id,
-                name = profile.name,
-                displayName = VirtualTargets.displayName(profile.name),
-                model = profile.model,
-                paired = paired,
-                connected = connectedHere,
-                pairingMethod = profile.pairingMethod,
-                pairingCode = profile.pairingCode,
-                pairingColors = profile.pairingColors,
-                debug = debug
-            )
+        val connectedHost = ui.serverHost.takeIf {
+            ui.connectionStatus == ConnectionStatus.CONNECTED
         }
-        _developerUiState.value = DeveloperUiState(
-            enabled = enabled,
+        _developerUiState.value = VirtualRobotPresentation.developerState(
+            developerModeEnabled = enabled,
             showVirtualDebug = showDebug,
-            robots = robots
+            profiles = virtualRobots.all(),
+            isPaired = { profile ->
+                val host = VirtualTargets.host(profile.id)
+                bindings.any { it.virtualId == profile.id || it.host == host }
+            },
+            connectedHost = connectedHost,
+            debugState = { id -> virtualRobots.debug(id) }
         )
     }
 

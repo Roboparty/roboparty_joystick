@@ -3,8 +3,6 @@
 
 package com.gamepad.controller.data.network
 
-import java.util.Locale
-
 /** 解析并校验后的 `wifi connect` 请求；密码不会出现在 toString/日志里。 */
 data class WifiConnectRequest(
     val ssid: String,
@@ -105,7 +103,7 @@ data class WifiNetworkInfo(
 /** ScanResult.capabilities 到安全类型的纯映射。 */
 object WifiNetworkSecurity {
     fun classify(capabilities: String): String {
-        val cap = capabilities.uppercase(Locale.ROOT)
+        val cap = capabilities.uppercase()
         val types = mutableListOf<String>()
         if ("WPA3" in cap || "SAE" in cap) types += "WPA3"
         if ("WPA2" in cap || ("RSN" in cap && "WPA3" !in cap)) types += "WPA2"

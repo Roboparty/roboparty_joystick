@@ -3,7 +3,6 @@
 
 package com.gamepad.controller.data.virtual
 
-import android.content.Context
 import com.gamepad.controller.data.auth.PairTiming
 import com.gamepad.controller.data.auth.PairingColors
 import com.gamepad.controller.data.model.AboutHardware
@@ -12,6 +11,9 @@ import com.gamepad.controller.data.model.AboutKeys
 import com.gamepad.controller.data.model.DeviceIdentity
 import com.gamepad.controller.data.model.FullAbout
 import com.gamepad.controller.data.model.PublicAbout
+import com.gamepad.controller.platform.AppClock
+import com.gamepad.controller.platform.KeyValueStorage
+import com.gamepad.controller.platform.PlatformStorage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,25 +21,20 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.random.Random
 
-internal interface VirtualRobotStorage {
+/** 虚拟机器人档案持久化接缝：Android 走 SharedPreferences，桌面走 profile 文件。 */
+interface VirtualRobotStorage {
     fun read(): String?
     fun write(json: String)
 }
 
-private class SharedPreferencesVirtualRobotStorage(
-    context: Context
+/** 复用共享 [KeyValueStorage] 的档案存储，命名空间/键与旧版 Android 保持不变。 */
+class KeyValueVirtualRobotStorage(
+    private val storage: KeyValueStorage
 ) : VirtualRobotStorage {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
-    override fun read(): String? = prefs.getString(KEY_ROBOTS, null)
+    override fun read(): String? = storage.getString(VirtualRobotManager.KEY_ROBOTS, null)
 
     override fun write(json: String) {
-        prefs.edit().putString(KEY_ROBOTS, json).apply()
-    }
-
-    private companion object {
-        const val PREFS_NAME = "virtual_robots"
-        const val KEY_ROBOTS = "profiles_v1"
+        storage.putString(VirtualRobotManager.KEY_ROBOTS, json)
     }
 }
 
@@ -48,13 +45,14 @@ private class SharedPreferencesVirtualRobotStorage(
  *   写入带 virtualId 的绑定记录。
  * - 配对提示（序列/6 位码）默认自动创建，不过期；只有手动刷新才生成新的。
  */
-class VirtualRobotManager internal constructor(
+class VirtualRobotManager(
     private val storage: VirtualRobotStorage,
-    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val clock: () -> Long,
     private val random: Random = Random.Default
 ) {
-    constructor(context: Context) : this(
-        SharedPreferencesVirtualRobotStorage(context)
+    constructor(platformStorage: PlatformStorage, clock: AppClock) : this(
+        KeyValueVirtualRobotStorage(platformStorage.open(PREFS_NAME)),
+        { clock.nowMs() }
     )
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -383,6 +381,8 @@ class VirtualRobotManager internal constructor(
         const val SERVER_NAME = "virtual-simulator"
         const val SERVER_VERSION = "virtual-1.0"
         const val PROTOCOL_VERSION = 2
+        const val PREFS_NAME = "virtual_robots"
+        const val KEY_ROBOTS = "profiles_v1"
         private val CODE_PATTERN = Regex("""\d{6}""")
     }
 }

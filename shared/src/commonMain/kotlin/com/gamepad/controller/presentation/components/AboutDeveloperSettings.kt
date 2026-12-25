@@ -269,7 +269,13 @@ fun DeveloperSettingsPane(
     navController: SettingsNavController,
     onSetDeveloperMode: (Boolean) -> Unit,
     onSetShowVirtualDebug: (Boolean) -> Unit,
-    virtualRobotsContent: @Composable () -> Unit = {}
+    onAddVirtualRobot: (String) -> Boolean = { false },
+    onRenameVirtualRobot: (String, String) -> Boolean = { _, _ -> false },
+    onRemoveVirtualRobot: (String) -> Unit = {},
+    onClearVirtualRobots: () -> Unit = {},
+    onRefreshVirtualPrompt: (String) -> Unit = {},
+    onStartVirtualPairing: (String) -> Unit = {},
+    virtualRobotsContent: (@Composable () -> Unit)? = null
 ) {
     var confirmDisable by remember { mutableStateOf(false) }
     val actionShape = RoundedCornerShape(metrics.cornerRadiusDp.dp)
@@ -384,7 +390,21 @@ fun DeveloperSettingsPane(
             }
         }
 
-        virtualRobotsContent()
+        if (virtualRobotsContent != null) {
+            virtualRobotsContent()
+        } else {
+            VirtualRobotManagementSection(
+                developerState = developerState,
+                metrics = metrics,
+                navController = navController,
+                onAddVirtualRobot = onAddVirtualRobot,
+                onRenameVirtualRobot = onRenameVirtualRobot,
+                onRemoveVirtualRobot = onRemoveVirtualRobot,
+                onClearVirtualRobots = onClearVirtualRobots,
+                onRefreshVirtualPrompt = onRefreshVirtualPrompt,
+                onStartVirtualPairing = onStartVirtualPairing
+            )
+        }
     }
 
     if (confirmDisable) {
@@ -501,6 +521,12 @@ fun AboutDeveloperSettingsPage(
     onAboutVersionLeft: () -> Unit,
     onSetDeveloperMode: (Boolean) -> Unit,
     onSetShowVirtualDebug: (Boolean) -> Unit,
+    onAddVirtualRobot: (String) -> Boolean = { false },
+    onRenameVirtualRobot: (String, String) -> Boolean = { _, _ -> false },
+    onRemoveVirtualRobot: (String) -> Unit = {},
+    onClearVirtualRobots: () -> Unit = {},
+    onRefreshVirtualPrompt: (String) -> Unit = {},
+    onStartVirtualPairing: (String) -> Unit = {},
     onReloadProbe: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -619,7 +645,13 @@ fun AboutDeveloperSettingsPage(
                         metrics = metrics,
                         navController = navController,
                         onSetDeveloperMode = onSetDeveloperMode,
-                        onSetShowVirtualDebug = onSetShowVirtualDebug
+                        onSetShowVirtualDebug = onSetShowVirtualDebug,
+                        onAddVirtualRobot = onAddVirtualRobot,
+                        onRenameVirtualRobot = onRenameVirtualRobot,
+                        onRemoveVirtualRobot = onRemoveVirtualRobot,
+                        onClearVirtualRobots = onClearVirtualRobots,
+                        onRefreshVirtualPrompt = onRefreshVirtualPrompt,
+                        onStartVirtualPairing = onStartVirtualPairing
                     )
                     else -> Unit
                 }

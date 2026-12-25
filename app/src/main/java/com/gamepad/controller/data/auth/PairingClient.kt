@@ -29,14 +29,6 @@ private data class PairStartRequest(
 )
 
 @Serializable
-data class PairTiming(
-    @SerialName("prepareS") val prepareS: Double = 3.0,
-    @SerialName("onS") val onS: Double = 1.5,
-    @SerialName("gapS") val gapS: Double = 0.5,
-    @SerialName("count") val count: Int = 4
-)
-
-@Serializable
 data class PairStartSession(
     val sessionId: String = "",
     val method: String = "code",

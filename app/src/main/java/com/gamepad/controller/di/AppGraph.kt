@@ -79,7 +79,9 @@ class AppGraph(context: Context) {
     val safetyAcknowledgementStore: SafetyAcknowledgementStore by lazy {
         SafetyAcknowledgementStore(appContext)
     }
-    val virtualRobotManager: VirtualRobotManager by lazy { VirtualRobotManager(appContext) }
+    val virtualRobotManager: VirtualRobotManager by lazy {
+        VirtualRobotManager(platformStorage, appClock)
+    }
 
     val gatewayLookup: GatewayLookup by lazy { GatewayLookup(appContext) }
     val wifiConnector: WifiConnector by lazy { WifiConnector(appContext) }

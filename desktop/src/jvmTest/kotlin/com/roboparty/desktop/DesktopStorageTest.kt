@@ -4,6 +4,7 @@
 package com.roboparty.desktop
 
 import com.gamepad.controller.data.settings.DeveloperModeStore
+import com.gamepad.controller.data.virtual.VirtualRobotManager
 import com.gamepad.controller.domain.model.DeveloperModeController
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
@@ -152,4 +153,135 @@ class DesktopStorageTest {
         assertEquals(746, tablet.configHeightDp)
         assertFalse(tablet.hasGamepad)
     }
+
+    @Test
+    fun `virtual robot profiles are isolated per window profile and persisted`() {
+        val root = Files.createTempDirectory("rp-desktop-virtual-robots")
+        try {
+            val handheldDir = root.resolve("profiles").resolve("handheld")
+            val tabletDir = root.resolve("profiles").resolve("tablet")
+            val handheld = VirtualRobotManager(FilePlatformStorage(handheldDir), DesktopClock())
+            val tablet = VirtualRobotManager(FilePlatformStorage(tabletDir), DesktopClock())
+
+            val first = handheld.add("掌机虚拟")
+            handheld.add("掌机第二台")
+            tablet.add("平板虚拟")
+
+            assertEquals(listOf("掌机虚拟", "掌机第二台"), handheld.all().map { it.name })
+            assertEquals(listOf("平板虚拟"), tablet.all().map { it.name })
+
+            val reloadedHandheld = VirtualRobotManager(FilePlatformStorage(handheldDir), DesktopClock())
+            val reloadedTablet = VirtualRobotManager(FilePlatformStorage(tabletDir), DesktopClock())
+            assertEquals(listOf("掌机虚拟", "掌机第二台"), reloadedHandheld.all().map { it.name })
+            assertEquals(listOf("平板虚拟"), reloadedTablet.all().map { it.name })
+            assertEquals(first.pairingCode, reloadedHandheld.get(first.id)?.pairingCode)
+            assertTrue(Files.isRegularFile(handheldDir.resolve("virtual_robots.properties")))
+            assertTrue(Files.isRegularFile(tabletDir.resolve("virtual_robots.properties")))
+
+            assertEquals("改名后", reloadedHandheld.rename(first.id, "改名后")?.name)
+            assertTrue(reloadedHandheld.remove("2"))
+            assertEquals(listOf("改名后"), reloadedHandheld.all().map { it.name })
+            assertEquals(1, reloadedHandheld.clear().size)
+            assertTrue(reloadedHandheld.all().isEmpty())
+            assertEquals(listOf("平板虚拟"), reloadedTablet.all().map { it.name })
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+
+    @Test
+    fun `work area subtracts taskbar insets and keeps placements inside`() {
+        val area = DesktopGeometry.workArea(
+            DesktopRect(0, 0, 1920, 1080),
+            DesktopInsets(top = 32, bottom = 48)
+        )
+        assertEquals(DesktopRect(0, 32, 1920, 1000), area)
+        val (x, y) = DesktopGeometry.placeInArea(area, 808f, 479f)
+        assertTrue(x >= 0 && x + 808 <= 1920)
+        assertTrue(y >= 32 && y + 479 <= 1032)
+        val (cx, cy) = DesktopGeometry.clampFramePosition(5000, -500, 808, 492, area, margin = 8)
+        assertTrue(cx >= 8 && cx + 808 <= 1920 - 8)
+        assertTrue(cy >= 32 + 8 && cy + 492 <= 1032 - 8)
+    }
+
+    @Test
+    fun `initial placements support negative monitors and clamp inside work areas`() {
+        val left = DesktopRect(-1920, 0, 1920, 1040)
+        val right = DesktopRect(0, 0, 2560, 1440)
+        val positions = DesktopGeometry.computePositions(
+            screens = listOf(right, left),
+            handheldWidthDp = 808f,
+            handheldHeightDp = 479f,
+            tabletWidthDp = 1280f,
+            tabletHeightDp = 824f
+        )
+        val handheld = positions.getValue("handheld")
+        val tablet = positions.getValue("tablet")
+        assertTrue(handheld.first >= -1920 && handheld.first + 808 <= 0)
+        assertTrue(handheld.second >= 0 && handheld.second + 479 <= 1040)
+        assertTrue(tablet.first >= 0 && tablet.first + 1280 <= 2560)
+        assertTrue(tablet.second >= 0 && tablet.second + 824 <= 1440)
+
+        val clamp = DesktopGeometry.clampFramePosition(-2500, 900, 808, 492, left, margin = 8)
+        assertTrue(clamp.first >= -1920 + 8 && clamp.first + 808 <= -8)
+        assertTrue(clamp.second >= 8 && clamp.second + 492 <= 1040 - 8)
+    }
+
+    @Test
+    fun `frame size keeps content at device viewport dp across display scales`() {
+        val insets = DesktopInsets(top = 37)
+        val (frameW, frameH) = DesktopGeometry.frameSize(808.42f, 454.74f, insets)
+        assertEquals(808, frameW)
+        assertEquals(455 + 37, frameH)
+
+        val scale1 = DesktopGeometry.physicalViewportSize(808.42f, 454.74f, 1f)
+        val scale15 = DesktopGeometry.physicalViewportSize(808.42f, 454.74f, 1.5f)
+        val scale2 = DesktopGeometry.physicalViewportSize(808.42f, 454.74f, 2f)
+        assertEquals(808 to 455, scale1)
+        assertEquals(1213 to 682, scale15)
+        assertEquals(1617 to 909, scale2)
+        assertTrue(scale1.first < scale15.first && scale15.first < scale2.first)
+    }
+
+    @Test
+    fun `initial page resolves only from args or environment`() {
+        assertEquals(
+            DesktopPage.SETTINGS,
+            resolveInitialPage("handheld", emptyArray(), emptyMap())
+        )
+        assertEquals(
+            DesktopPage.DISCOVERY,
+            resolveInitialPage("handheld", arrayOf("--page", "discovery"), emptyMap())
+        )
+        assertEquals(
+            DesktopPage.DISCOVERY,
+            resolveInitialPage("tablet", arrayOf("--tablet-page=nearby"), emptyMap())
+        )
+        assertEquals(
+            DesktopPage.SETTINGS,
+            resolveInitialPage(
+                "tablet",
+                arrayOf("--page", "discovery", "--tablet-page", "settings"),
+                emptyMap()
+            )
+        )
+        assertEquals(
+            DesktopPage.DISCOVERY,
+            resolveInitialPage(
+                "handheld",
+                emptyArray(),
+                mapOf("ROBOPARTY_DESKTOP_PAGE" to "nearby")
+            )
+        )
+        assertEquals(
+            DesktopPage.SETTINGS,
+            resolveInitialPage(
+                "handheld",
+                arrayOf("--page", "discovery"),
+                mapOf("ROBOPARTY_DESKTOP_HANDHELD_PAGE" to "settings")
+            )
+        )
+    }
+
 }
