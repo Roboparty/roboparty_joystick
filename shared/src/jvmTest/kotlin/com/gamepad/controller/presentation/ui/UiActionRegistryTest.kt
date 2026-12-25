@@ -162,6 +162,33 @@ class UiActionRegistryTest {
     }
 
     @Test
+    fun `input succeeds after onInput is added to existing registration`() {
+        val registry = UiActionRegistry()
+        var received = ""
+        val handle = registry.register(
+            id = "settings.developer.virtual.add.input",
+            kind = "input"
+        )
+
+        assertTrue(
+            registry.input("settings.developer.virtual.add.input", "客厅机器人") is UiActionResult.NotInput
+        )
+
+        registry.update(
+            handle = handle,
+            enabled = true,
+            text = "",
+            onInput = { received = it }
+        )
+
+        assertEquals(
+            UiActionResult.Ok("settings.developer.virtual.add.input"),
+            registry.input("settings.developer.virtual.add.input", "客厅机器人")
+        )
+        assertEquals("客厅机器人", received)
+    }
+
+    @Test
     fun `multiple sessions and windows keep independent registries`() {
         val handheld = UiActionRegistry()
         val tablet = UiActionRegistry()

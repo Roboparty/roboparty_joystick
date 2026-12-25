@@ -36,7 +36,7 @@ private val RpDarkColorScheme = darkColorScheme(
     outlineVariant = RpColors.Line
 )
 
-private val RpTypography = Typography(
+internal val RpTypography = Typography(
     bodyLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,

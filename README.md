@@ -131,7 +131,7 @@ desktop/scripts/ctl --window handheld ui click home.nav.settings
 | Desktop runtime | JVM 21 + Compose Hot Reload 1.3.0 |
 | Build | Gradle 8.13, AGP 8.11.1 |
 | Min API | 28 (Android 9.0) |
-| Target API | 35 (Android 15, compileSdk 35) |
+| Target API | 34 (Android 14; compileSdk 35) |
 
 <!--
 ## Project Structure

@@ -131,7 +131,7 @@ desktop/scripts/ctl --window handheld ui click home.nav.settings
 | 桌面运行时 | JVM 21 + Compose Hot Reload 1.3.0 |
 | 构建 | Gradle 8.13、AGP 8.11.1 |
 | 最低 API | 28（Android 9.0） |
-| 目标 API | 35（Android 15，compileSdk 35） |
+| 目标 API | 34（Android 14；compileSdk 35） |
 
 <!--
 ## 项目结构

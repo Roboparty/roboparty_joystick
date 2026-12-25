@@ -227,12 +227,12 @@ fun UiTestAction(
     val currentOnInput by rememberUpdatedState(onInput)
     val holder = remember(registry, id) { UiActionHandleHolder() }
     val inputSupported = onInput != null
-    DisposableEffect(registry, id) {
-        val inputWrapper: ((String) -> Unit)? = if (inputSupported) {
-            { value -> currentOnInput?.invoke(value) }
-        } else {
-            null
-        }
+    val inputWrapper: ((String) -> Unit)? = if (inputSupported) {
+        { value -> currentOnInput?.invoke(value) }
+    } else {
+        null
+    }
+    DisposableEffect(registry, id, inputSupported) {
         holder.handle = registry.register(
             id = id,
             enabled = currentEnabled,
@@ -253,7 +253,8 @@ fun UiTestAction(
                 handle = handle,
                 enabled = currentEnabled,
                 text = currentText,
-                selected = currentSelected
+                selected = currentSelected,
+                onInput = inputWrapper
             )
         }
     }

@@ -522,13 +522,13 @@ fun createDesktopCommandCore(
     )
 }
 
-/** 桌面地址默认值与 Android ConnectionConfig 默认值保持一致（仅显示/配置用途）。 */
+/** 桌面不内置现场地址：未配置时地址为空字符串，由 config 命令显式设置。 */
 private class DesktopCommandEndpoints(
     private val settings: SettingsStore
 ) : CommandEndpoints {
-    override val serverHost: String get() = settings.serverHost ?: DEFAULT_HOST
+    override val serverHost: String get() = settings.serverHost.orEmpty()
     override val serverPort: Int get() = settings.serverPort ?: DEFAULT_CONTROL_PORT
-    override val otaHost: String get() = settings.otaHost ?: DEFAULT_HOST
+    override val otaHost: String get() = settings.otaHost.orEmpty()
     override val otaPort: Int get() = settings.otaPort ?: DEFAULT_OTA_PORT
 
     override fun setServerHost(value: String?) {
@@ -558,7 +558,6 @@ private class DesktopCommandEndpoints(
     }
 
     private companion object {
-        const val DEFAULT_HOST = "10.43.21.32"
         const val DEFAULT_CONTROL_PORT = 9000
         const val DEFAULT_OTA_PORT = 9001
     }

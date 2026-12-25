@@ -130,12 +130,6 @@ dependencies {
     implementation(libs.compose.material.icons.extended)
     debugImplementation(libs.compose.ui.tooling)
 
-    // --- Navigation Compose ---
-    implementation(libs.navigation.compose)
-
-    // --- Lottie ---
-    implementation("com.airbnb.android:lottie-compose:6.6.7")
-
     // --- Coroutines ---
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.core)
